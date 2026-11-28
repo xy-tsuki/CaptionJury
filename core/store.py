@@ -35,6 +35,8 @@ DEFAULTS = {
     "proof_url": "https://api.deepseek.com",
     "proof_model": "deepseek-flash",
     "glossary": "",
+    # 翻译方式：proof 沿用校对 AI（proof_mode 决定接口还是 Agent），google 谷歌翻译，baidu 百度翻译（密钥存在 keysaidutr.key）
+    "tr_engine": "proof",
     "lang": "mix",
     # 新建页的模式：fast 只用主模型；accurate 多模型对照 + AI 校对；custom 自己选 opt 和 compare
     "mode": "accurate",

@@ -15,7 +15,9 @@ from pathlib import Path
 import webview
 from webview.dom import DOMEventHandler
 
-from core import bench, deepseek, download, lines, models, pipeline, runtime, store, subtitles
+import queue
+
+from core import bench, deepseek, download, lines, models, pipeline, runtime, store, subtitles, translate
 from core.version import VERSION
 
 # 打包成 exe 后，界面文件在 PyInstaller 解出的目录（sys._MEIPASS）里
@@ -79,8 +81,159 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._send_file(path)
 
 
+TR_KEY = "baidutr"  # 百度翻译的 APP ID 和密钥，经 DPAPI 加密存在 keys\baidutr.key（两行：APP ID、密钥）
+
+
+class _Stop(Exception):
+    """用户取消了翻译。"""
+
+
+class Translator:
+    """校对页的「翻译」：在后台线程里翻一个任务，进度页一样轮询 state。
+
+    走 Agent 时停下来等用户粘贴（state["agent"] 里有 k，提示词在 prompt）。翻译用的是任务的一份副本，
+    翻完再读一遍最新的任务，只把原文没变的句子的译文写进去，翻译期间用户在校对页的修改不会被盖掉。
+    """
+    batch, attempts, name = None, 1, "Agent"  # 当 Agent 用时（和 deepseek.Chat 的用法一样）
+
+    def __init__(self):
+        self.state = {"running": False}
+        self.prompt = None
+        self.box = queue.Queue()
+        self.cancel = False
+
+    # Agent：把提示词交给用户，等粘贴回来
+    def ask(self, system, payload, history=()):
+        while not self.box.empty():
+            self.box.get_nowait()
+        self.prompt = deepseek.prompt_text(system, payload)
+        self.state["agent"] = {"k": secrets.token_hex(4)}
+        try:
+            while True:
+                self.check()
+                try:
+                    got = self.box.get(timeout=0.3)
+                except queue.Empty:
+                    continue
+                self.check()
+                if got is None:
+                    raise _Stop()
+                return got
+        finally:
+            self.state.pop("agent", None)
+            self.prompt = None
+
+    def check(self):
+        if self.cancel:
+            raise _Stop()
+
+    def submit(self, text):
+        if not self.state.get("agent"):
+            return "现在没有在等翻译结果"
+        try:
+            reply = deepseek.parse_reply(text)
+        except ValueError as e:
+            return str(e)
+        why = translate.check_shape(reply)
+        if why:
+            return why
+        self.box.put((reply, text))
+        return None
+
+    def stop(self):
+        self.cancel = True
+        self.box.put(None)
+
+    def start(self, jid, target, only, ids, engine):
+        if self.state.get("running"):
+            return "正在翻译，结束后再试"
+        cfg = store.load_config()
+        engine = engine or cfg.get("tr_engine", "proof")
+        if engine not in translate.ENGINES:
+            return "不认识这个翻译方式"
+        if engine == "proof" and cfg.get("proof_mode") != "agent" and not store.has_key():
+            return f"还没有保存 {deepseek.label(cfg)} 的密钥，请先在设置里填写，或者换成免费翻译接口"
+        if engine == "baidu" and not store.has_key(TR_KEY):
+            return "还没有保存百度翻译的 APP ID 和密钥，请先在设置的「翻译」里填写"
+        job = store.load_job(jid)
+        todo = translate.pick(job["segments"], target, only, set(ids) if ids else None)
+        if not todo:
+            return "没有需要翻译的句子"
+        self.cancel = False
+        label = (deepseek.label(cfg) if engine == "proof" else translate.ENGINES[engine])
+        self.state = {"running": True, "jid": jid, "done": 0, "total": len(todo), "engine": label, "error": None, "result": None}
+        threading.Thread(target=self._run, args=(jid, target, todo, engine, cfg), daemon=True).start()
+        return None
+
+    def _run(self, jid, target, todo, engine, cfg):
+        job = store.load_job(jid)
+        cfg["glossary"] = "\n".join(dict.fromkeys(deepseek.glossary(cfg) + list(job.get("terms") or [])))  # 这次转写的词库
+        d = store.JOBS / jid
+        cache_file = d / "ai_translate.json"
+
+        def read(key):  # 断点续跑：同样的输入沿用上次 AI 翻好的结果，不再花钱、不用再粘贴
+            try:
+                saved = json.loads(cache_file.read_text(encoding="utf-8"))
+                return saved["items"] if saved.get("key") == key else None
+            except (OSError, ValueError, KeyError):
+                return None
+
+        def write(key, items):
+            cache_file.write_text(json.dumps({"key": key, "items": items}, ensure_ascii=False), encoding="utf-8")
+
+        def report(done, total):
+            self.state.update(done=done, total=total)
+
+        chat = None
+        try:
+            if engine == "proof":
+                agent = cfg.get("proof_mode") == "agent"
+                chat = self if agent else deepseek.Chat(cfg, store.get_key())
+                stats = translate.run(job, cfg, target, "proof", todo, chat=chat, cache=(read, write), check=self.check,
+                                      report=report, by="agent" if agent else "ai")
+            else:
+                if engine == "baidu":
+                    appid, _, secret = (store.get_key(TR_KEY) or "").partition("\n")
+                    eng = translate.Baidu(appid.strip(), secret.strip())
+                else:
+                    eng = translate.Google()
+                with eng.client:
+                    stats = translate.run(job, cfg, target, eng, todo, check=self.check, report=report)
+            self._merge(jid, job, target)
+            self.state["result"] = stats
+        except _Stop:
+            self.state["error"] = None
+            self.state["result"] = {"stopped": True}
+        except Exception as e:  # 进度条上显示
+            self.state["error"] = str(e)[:300]
+        finally:
+            if chat is not None and chat is not self:
+                chat.client.close()
+            self.state["running"] = False
+
+    @staticmethod
+    def _merge(jid, done, target):
+        """把译文写进最新的任务：按句子（几条的编号和原文都一样）对上才写。"""
+        fields = ("tr", "tr_by", "tr_st", "tr_src", "tr_why", "tr_whole")
+        got = {}
+        for g in translate.groups(done["segments"]):
+            if translate.has_tr(g):
+                got[tuple(s["id"] for s in g)] = (translate.fp(translate.full_text(g)), [{k: s[k] for k in fields if k in s} for s in g])
+        job = store.load_job(jid)
+        for g in translate.groups(job["segments"]):
+            hit = got.get(tuple(s["id"] for s in g))
+            if hit and hit[0] == translate.fp(translate.full_text(g)):
+                for s, f in zip(g, hit[1]):
+                    for k in fields:
+                        s.pop(k, None)
+                    s.update(f)
+        job["tr_lang"] = target
+        store.save_job(job)
+
+
 class Api:
     def __init__(self):
+        self._tr = Translator()
         self._queue = pipeline.Queue()
         self._bench = bench.Bench()
         self._dropped = []
@@ -274,13 +427,78 @@ class Api:
         for s in j["segments"]:  # 早先的任务，理由里还是 primary、moss 这些字段名
             s["why"] = deepseek.readable(s.get("why") or "")
             s["cut"] = subtitles.breaks(s, n)  # 导出时的拆分位置，只给校对页看，不存
+        translate.annotate(j["segments"])  # 原文改过、需要重翻的句子（只给校对页看，不存）
+        j["tr_target"] = translate.default_target(j)
         return j
 
     def cuts(self, jid):
-        """每句导出时的拆分位置 {句子编号: [下标, ...]}。改了文字或每条字数以后，校对页用它刷新标记。"""
+        """改了文字以后校对页要刷新的标记：每句导出时的拆分位置 {句子编号: [下标, ...]}，和需要重翻的条目编号。"""
         j = store.load_job(jid)
         n = subtitles.line_max(j)
-        return {s["id"]: subtitles.breaks(s, n) for s in j["segments"]}
+        translate.annotate(j["segments"])
+        return {"cuts": {s["id"]: subtitles.breaks(s, n) for s in j["segments"]},
+                "stale": [s["id"] for s in j["segments"] if s.get("tr_stale")]}
+
+    # ---------- 翻译 ----------
+    def translate_start(self, jid, target, only="new", ids=None, engine=None):
+        """开始翻译。only：new 没翻过的和需要重翻的、stale 只要需要重翻的、all 全部重翻；ids 时只翻这几条所在的句子。"""
+        if target not in translate.LANG_NAME:
+            return {"error": "只能翻成中文或日语"}
+        why = self._tr.start(jid, target, only, ids, engine)
+        return {"error": why} if why else {}
+
+    def translate_status(self):
+        s = dict(self._tr.state)
+        if s.get("agent"):
+            s["agent"] = dict(s["agent"])
+        return s
+
+    def translate_prompt(self):
+        """走 Agent 时，交给 Agent 的翻译提示词。"""
+        a = self._tr.state.get("agent")
+        return {"k": a["k"], "prompt": self._tr.prompt} if a and self._tr.prompt else None
+
+    def translate_submit(self, text):
+        why = self._tr.submit(text)
+        return {"error": why} if why else {}
+
+    def translate_cancel(self):
+        self._tr.stop()
+
+    def set_translation(self, jid, seg_id, text):
+        """用户改了一条的译文。返回这一句各条新的译文字段。"""
+        j = store.load_job(jid)
+        out = []
+        for g in translate.groups(j["segments"]):
+            if any(s["id"] == seg_id for s in g):
+                translate.edit(g, seg_id, text.strip())
+                out = [{k: s.get(k) for k in ("id", "tr", "tr_by", "tr_st", "tr_why", "tr_whole")} for s in g]
+        store.save_job(j)
+        return out
+
+    def set_tr_options(self, jid, changes):
+        """导出选项：tr_export（orig / both / tr）、tr_top（原文在上 orig / 译文在上 tr）、ASS 译文字号 tr_size 和颜色 tr_color。"""
+        j = store.load_job(jid)
+        ok = {"tr_export": ("orig", "both", "tr"), "tr_top": ("orig", "tr")}
+        for k, v in changes.items():
+            if k in ok and v in ok[k]:
+                j[k] = v
+            elif k == "tr_size":
+                j[k] = min(120, max(16, int(v)))
+            elif k == "tr_color" and re.fullmatch(r"#[0-9a-fA-F]{6}", str(v)):
+                j[k] = v
+        store.save_job(j)
+
+    def set_tr_key(self, appid, secret):
+        """保存百度翻译的 APP ID 和密钥（DPAPI 加密）。"""
+        appid, secret = str(appid).strip(), str(secret).strip()
+        if not appid or not secret:
+            return {"error": "APP ID 和密钥都要填"}
+        store.set_key(appid + "\n" + secret, TR_KEY)
+        return {}
+
+    def delete_tr_key(self):
+        store.delete_key(TR_KEY)
 
     def update_text(self, jid, seg_id, text):
         """用户改了一条字幕的文字（手动填写或采用某个模型的写法）。存疑的条目改过就算用户确认过，返回新的状态。"""
@@ -386,10 +604,10 @@ class Api:
         store.save_job(j)
         store.save_config({"line_max": kind})
 
-    def export(self, jid, formats):
+    def export(self, jid, formats, content=None):
         j = store.load_job(jid)
         try:
-            written = subtitles.export(j, formats)
+            written = subtitles.export(j, formats, content)
         except OSError as e:  # 源文件旁边和备用文件夹都写不进去
             return {"error": f"字幕写不进去：{e.strerror or e}"}
         store.save_job(j)
@@ -410,6 +628,8 @@ class Api:
         cfg["backups_active"] = {lang: [models.MODELS[k]["short"] for k in models.backups_for(cfg, lang)] for lang in ("zh", "ja")}
         cfg["backups_keys"] = {lang: list(models.backups_for(cfg, lang)) for lang in ("zh", "ja")}  # 估算用时按这些键查速度
         cfg["light_ok"] = models.installed(cfg, "qwen06")
+        cfg["has_tr_key"] = store.has_key(TR_KEY)
+        cfg["tr_engines"] = translate.ENGINES
         return cfg
 
     def save_config(self, changes):
