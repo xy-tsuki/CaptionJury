@@ -5,7 +5,7 @@
 import difflib
 import uuid
 
-from . import sentences, subtitles
+from . import sentences, subtitles, translate
 
 ORDER = ("ask", "fix", "raw", "keep", "ok")  # 拼回原句时，状态取最需要注意的那个
 
@@ -23,8 +23,10 @@ def _ct(s):
 def merge(group):
     """把同一句拆出来的几条拼回去。"""
     s = dict(group[0])
+    s.pop("tr_whole", None)
     if len(group) == 1:
         return s
+    s.update(translate.merged_fields(group))  # 译文也拼回整句
     s["text"] = "".join(x["text"] for x in group)
     s["qwen"] = "".join(x.get("qwen", "") for x in group)
     if any(x.get("ct") for x in group):
@@ -66,6 +68,7 @@ def split(s, max_chars):
     if len(parts) <= 1:
         s.pop("full", None)
         s.pop("src", None)
+        s.pop("tr_whole", None)
         return [s]
     text, qwen = s["text"], s.get("qwen", "")
     pos = _qpos(text, qwen)
@@ -91,18 +94,13 @@ def split(s, max_chars):
             if s.get("alts"):
                 p["alts"] = s["alts"]
         out.append(p)
+    translate.resplit_fields(out, s)  # 整句译文按新拆出的条数重新分段
     return out
 
 
 def resplit(segs, max_chars):
     """把整个任务按 max_chars 重新拆一遍，返回重新编号的句子。"""
-    groups = []
-    for s in segs:
-        if groups and s.get("src") and groups[-1][-1].get("src") == s["src"]:
-            groups[-1].append(s)
-        else:
-            groups.append([s])
-    out = [p for g in groups for p in split(merge(g), max_chars) if p["text"]]
+    out = [p for g in translate.groups(segs) for p in split(merge(g), max_chars) if p["text"]]
     for n, s in enumerate(out, 1):
         s["id"] = n
     return out

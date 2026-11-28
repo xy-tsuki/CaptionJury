@@ -1,0 +1,579 @@
+"""翻译和双语字幕：把校对好的字幕翻成另一种语言（只做中译日、日译中）。
+
+数据放在每条字幕（job["segments"] 里拆好的条）上：
+- tr：这一条对应的那段译文。同一句拆出来的几条（src 相同）的 tr 首尾相连就是整句译文；
+  分不开时整句译文挂在第一条上，这句的每条都带 tr_whole=True，其余几条 tr 为空。
+- tr_by：翻译方式（ai / agent / google / baidu / keep 原样保留 / user 用户手写）。
+- tr_st：ok 已翻译、ask 存疑、keep 已经是目标语言不翻、user 用户改过。
+- tr_src：翻译时整句原文的指纹（去掉标点后的文字），原文变了就知道要重翻（stale）。
+- tr_why：存疑的原因。
+任务上记 tr_lang（目标语言 zh / ja）。
+
+翻译方式有两类：
+- 校对 AI（接口或复制给 Agent）：沿用大纲、词库和源文件名，按句给出译文，并按原文拆出的条数分段；
+- 免费翻译接口（谷歌翻译、百度翻译）：不看上下文、不认词库，词库里的词先换成占位符，翻完换回来，
+  占位符丢了的标成存疑；分段在译文的标点处按长度比例切，切不好就整句挂在第一条上。
+"""
+import hashlib
+import json
+import random
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import httpx
+
+from . import deepseek
+
+LANG_NAME = {"zh": "中文", "ja": "日语"}
+KANA = re.compile(r"[぀-ヿ]")
+_KEEP = re.compile(r"[\W_]+")
+ENDS = "。！？!?．…"
+COMMAS = "，、,；;：:"
+CUT_AFTER = set(ENDS + COMMAS + " 　」』）)")
+AI_BATCH = 40  # 走接口时每次请求翻译多少句；交给 Agent 时全文一次给完
+CONTEXT = 3
+WORKERS = 4
+
+# 翻译方式：proof 沿用设置里的校对 AI（proof_mode 决定走接口还是复制给 Agent）
+ENGINES = {
+    "proof": "校对 AI",
+    "google": "谷歌翻译",
+    "baidu": "百度翻译",
+}
+BY_LABEL = {"ai": "AI", "agent": "Agent", "google": "谷歌翻译", "baidu": "百度翻译", "keep": "原样保留", "user": "手动"}
+
+
+# ---------- 句子、指纹、需要重翻 ----------
+
+def plain(text):
+    return _KEEP.sub("", str(text or "")).lower()
+
+
+def fp(text):
+    """整句原文的指纹：标点和空格不算，只改了标点不用重翻。"""
+    return hashlib.sha1(plain(text).encode("utf-8")).hexdigest()[:12]
+
+
+def groups(segs):
+    """同一句拆出来的几条（src 相同、相邻）放在一组，返回 [[条, ...], ...]。"""
+    out = []
+    for s in segs:
+        if out and s.get("src") and out[-1][-1].get("src") == s["src"]:
+            out[-1].append(s)
+        else:
+            out.append([s])
+    return out
+
+
+def full_text(group):
+    return "".join(s.get("text", "") for s in group)
+
+
+def full_tr(group):
+    """整句译文：分段的首尾相连；整句挂在第一条上的取第一条。"""
+    if group[0].get("tr_whole"):
+        return group[0].get("tr", "")
+    return "".join(s.get("tr", "") for s in group)
+
+
+def has_tr(group):
+    return any("tr" in s for s in group)
+
+
+def stale(group):
+    """这句翻过、但原文后来改了：需要重翻。用户手写的译文也算（原文变了，译文多半要跟着改）。"""
+    src = group[0].get("tr_src")
+    return bool(src) and has_tr(group) and fp(full_text(group)) != src
+
+
+def lang_of(group):
+    """这句是什么语言：有假名就是日语，否则看识别时判断的 lang。"""
+    text = full_text(group)
+    if KANA.search(text):
+        return "ja"
+    return group[0].get("lang") if group[0].get("lang") in LANG_NAME else "zh"
+
+
+def default_target(job):
+    """任务没选过目标语言时的默认值：中文视频翻成日语，日语和混说的翻成中文。"""
+    return job.get("tr_lang") or ("ja" if job.get("lang") == "zh" else "zh")
+
+
+def annotate(segs):
+    """给校对页用的标记（不存）：tr_stale 需要重翻。"""
+    for g in groups(segs):
+        st = stale(g)
+        for s in g:
+            if st:
+                s["tr_stale"] = True
+            else:
+                s.pop("tr_stale", None)
+
+
+def summary(segs):
+    gs = groups(segs)
+    return {
+        "sentences": len(gs),
+        "done": sum(has_tr(g) for g in gs),
+        "stale": sum(stale(g) for g in gs),
+        "ask": sum(has_tr(g) and g[0].get("tr_st") == "ask" for g in gs),
+    }
+
+
+# ---------- 分段 ----------
+
+def split_parts(full, weights):
+    """把整句译文按原文各条的长度比例分成 len(weights) 段，只在标点（和空格）后面切。
+
+    返回各段（首尾相连等于 full），切不好（标点不够、离比例位置太远、切出空段）时返回 None。
+    """
+    n = len(weights)
+    if n <= 1:
+        return [full]
+    text = full
+    L = len(text)
+    total = sum(max(1, w) for w in weights) or 1
+    cands = [i + 1 for i, c in enumerate(text[:-1]) if c in CUT_AFTER]
+    cuts, acc, last = [], 0, 0
+    for w in weights[:-1]:
+        acc += max(1, w)
+        want = L * acc / total
+        ok = [p for p in cands if p > last and abs(p - want) <= max(3, L * 0.25)]
+        if not ok:
+            return None
+        p = min(ok, key=lambda p: abs(p - want))
+        cuts.append(p)
+        last = p
+    parts = [text[a:b] for a, b in zip([0] + cuts, cuts + [L])]
+    if any(not plain(p) for p in parts):
+        return None
+    return parts
+
+
+def place(group, full, parts=None):
+    """把整句译文放到这句的几条上：parts 给了且条数对就按它，否则按比例切，切不好整句挂在第一条上。"""
+    n = len(group)
+    if parts is not None and (len(parts) != n or any(not plain(p) for p in parts)):
+        parts = None
+    if parts is None:
+        parts = split_parts(full, [len(plain(s.get("text", ""))) for s in group])
+    whole = parts is None
+    for k, s in enumerate(group):
+        s["tr"] = (full if k == 0 else "") if whole else parts[k].strip()
+        if whole and n > 1:
+            s["tr_whole"] = True
+        else:
+            s.pop("tr_whole", None)
+
+
+def set_result(group, full, by, parts=None, status="ok", why=""):
+    """记下一句的翻译结果。"""
+    place(group, full, parts)
+    for s in group:
+        s.update(tr_by=by, tr_st=status, tr_src=fp(full_text(group)), tr_why=why)
+
+
+def keep_original(group):
+    """已经是目标语言的句子：译文就是原文，导出双语时只出一行。"""
+    for s in group:
+        s.update(tr=s.get("text", ""), tr_by="keep", tr_st="keep", tr_src=fp(full_text(group)), tr_why="")
+        s.pop("tr_whole", None)
+
+
+def clear(group):
+    for s in group:
+        for k in ("tr", "tr_by", "tr_st", "tr_src", "tr_why", "tr_whole", "tr_stale"):
+            s.pop(k, None)
+
+
+# 拼回、重新拆条时（lines.merge / lines.split）带上译文
+
+def merged_fields(group):
+    """把同一句几条的译文字段拼回整句（给 lines.merge 用）。"""
+    if not has_tr(group):
+        return {}
+    sts = [s.get("tr_st") for s in group]
+    st = "ask" if "ask" in sts else "user" if "user" in sts else group[0].get("tr_st", "ok")
+    out = {k: group[0][k] for k in ("tr_by", "tr_src") if k in group[0]}
+    out.update(tr=full_tr(group), tr_st=st, tr_why="；".join(dict.fromkeys(s["tr_why"] for s in group if s.get("tr_why"))))
+    return out
+
+
+def resplit_fields(pieces, s):
+    """一句按新的字数拆成几条后，把整句译文 s["tr"] 重新分到这几条上（给 lines.split 用）。"""
+    if "tr" not in s:
+        return
+    if s.get("tr_st") == "keep":
+        for p in pieces:
+            p["tr"] = p.get("text", "")
+            p.pop("tr_whole", None)
+        return
+    place(pieces, s["tr"])
+
+
+# ---------- 术语保护（免费接口用） ----------
+
+PH = re.compile(r" *[{｛]\s*(\d{1,3})\s*[}｝] *")  # 中日文里不要空格：接口在占位符两边加的空格一起去掉
+
+
+def protect(text, terms):
+    """把文字里出现的词库词换成 {0}、{1}……，返回 (换过的文字, 用到的词)。长词优先，免得短词拆坏长词。"""
+    used = []
+    for t in sorted(dict.fromkeys(t for t in terms if t and len(t) >= 2), key=len, reverse=True):
+        if t in text and "{" not in t:
+            text = text.replace(t, "{%d}" % len(used))
+            used.append(t)
+    return text, used
+
+
+def restore(text, used):
+    """把占位符换回原词，返回 (文字, 没保住的词)。接口可能把 {0} 改成全角或加空格，都认。"""
+    seen = set()
+
+    def back(m):
+        i = int(m.group(1))
+        if i < len(used):
+            seen.add(i)
+            return used[i]
+        return m.group(0)
+    out = PH.sub(back, text)
+    return out, [t for i, t in enumerate(used) if i not in seen]
+
+
+# ---------- 免费翻译接口 ----------
+
+class Google:
+    """谷歌翻译的网页接口（translate.googleapis.com，client=gtx）：不用密钥，但不是官方接口，可能限流，中国大陆一般连不上。"""
+    name, by, chunk = "谷歌翻译", "google", 1800
+    CODES = {"zh": "zh-CN", "ja": "ja"}
+
+    def __init__(self, client=None):
+        self.client = client or httpx.Client(timeout=30)
+
+    def request(self, text, src, tgt):
+        r = self.client.get("https://translate.googleapis.com/translate_a/single",
+                            params={"client": "gtx", "sl": self.CODES[src], "tl": self.CODES[tgt], "dt": "t", "q": text})
+        if r.status_code >= 400:
+            raise ValueError(f"谷歌翻译返回 {r.status_code}" + ("（请求太频繁，过一会儿再试）" if r.status_code == 429 else ""))
+        return self.parse(r.json())
+
+    @staticmethod
+    def parse(data):
+        """返回的是嵌套数组：data[0] 是一段段 [译文, 原文, ...]，拼起来就是整段译文。"""
+        try:
+            return "".join(str(seg[0]) for seg in data[0] if seg and seg[0])
+        except (TypeError, IndexError, KeyError):
+            raise ValueError("谷歌翻译返回的内容看不懂") from None
+
+    def lines(self, texts, src, tgt):
+        """一次翻好几行：用换行连起来发，回来按行拆开。"""
+        out = self.request("\n".join(texts), src, tgt).split("\n")
+        return out
+
+
+class Baidu:
+    """百度翻译开放平台的通用文本翻译：要 APP ID 和密钥，个人认证后每月有免费额度，中国大陆能直接用。"""
+    name, by, chunk = "百度翻译", "baidu", 1800
+    URL = "https://fanyi-api.baidu.com/api/trans/vip/translate"
+    CODES = {"zh": "zh", "ja": "jp"}
+    GAP = 1.05  # 标准版每秒只能请求一次
+
+    def __init__(self, appid, secret, client=None):
+        if not appid or not secret:
+            raise ValueError("还没有保存百度翻译的 APP ID 和密钥，请先在设置里填写")
+        self.appid, self.secret = appid, secret
+        self.client = client or httpx.Client(timeout=30)
+        self.last = 0.0
+
+    def sign(self, q, salt):
+        return hashlib.md5(f"{self.appid}{q}{salt}{self.secret}".encode("utf-8")).hexdigest()
+
+    def body(self, q, src, tgt, salt=None):
+        salt = str(salt if salt is not None else random.randint(32768, 65536))
+        return {"q": q, "from": self.CODES[src], "to": self.CODES[tgt], "appid": self.appid, "salt": salt, "sign": self.sign(q, salt)}
+
+    ERRORS = {"52003": "APP ID 或密钥不对", "54001": "签名错误，请检查密钥", "54003": "请求太频繁", "54004": "账户余额不足或免费额度用完了",
+              "58001": "不支持这个语言方向", "58002": "服务没有开通", "90107": "认证没有通过或者还没生效"}
+
+    @classmethod
+    def parse(cls, data):
+        """一行一条 trans_result（百度按换行拆开）。出错时是 error_code。"""
+        if "error_code" in data and str(data["error_code"]) not in ("52000",):
+            code = str(data["error_code"])
+            raise ValueError(f"百度翻译出错（{code}）：{cls.ERRORS.get(code, data.get('error_msg', ''))}")
+        try:
+            return [str(x["dst"]) for x in data["trans_result"]]
+        except (KeyError, TypeError):
+            raise ValueError("百度翻译返回的内容看不懂") from None
+
+    def lines(self, texts, src, tgt):
+        wait = self.last + self.GAP - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        r = self.client.post(self.URL, data=self.body("\n".join(texts), src, tgt))
+        self.last = time.time()
+        if r.status_code >= 400:
+            raise ValueError(f"百度翻译返回 {r.status_code}")
+        return self.parse(r.json())
+
+
+def _chunks(texts, size):
+    """按总字数把一串文字分成几批，每批首尾相连不超过 size 个字。"""
+    out, cur, n = [], [], 0
+    for i, t in enumerate(texts):
+        if cur and n + len(t) + 1 > size:
+            out.append(cur)
+            cur, n = [], 0
+        cur.append(i)
+        n += len(t) + 1
+    if cur:
+        out.append(cur)
+    return out
+
+
+def machine(engine, items, terms, check=None):
+    """用免费接口翻译。items 是 [(句子编号, 原文, 原文语言, 目标语言)]，返回 {编号: (译文, 存疑原因)}。
+
+    词库里的词先换成占位符；一批里按行拆开对不上时，这批改成一句一句地翻。check() 用来看用户有没有取消。
+    """
+    out = {}
+    by_dir = {}
+    for it in items:
+        by_dir.setdefault((it[2], it[3]), []).append(it)
+    for (src, tgt), rows in by_dir.items():
+        prepared = []
+        for sid, text, _, _ in rows:
+            line = " ".join(text.split())  # 句子里不能有换行，换行是分行的记号
+            q, used = protect(line, terms)
+            prepared.append((sid, q, used, line))
+        for idx in _chunks([p[1] for p in prepared], engine.chunk):
+            if check:
+                check()
+            batch = [prepared[i] for i in idx]
+            got = engine.lines([p[1] for p in batch], src, tgt)
+            if len(got) != len(batch):  # 接口把行合并或拆开了：一句一句来
+                got = []
+                for p in batch:
+                    if check:
+                        check()
+                    got.append("".join(engine.lines([p[1]], src, tgt)))
+            for (sid, q, used, line), t in zip(batch, got):
+                text, lost = restore(t.strip(), used)
+                why = []
+                if lost:
+                    why.append("术语没保住：" + "、".join(lost) + "，请检查译文里这些词")
+                if plain(text) == plain(line) and plain(line):
+                    why.append("译文和原文一样，可能没有翻译")
+                if not plain(text):
+                    why.append("没有拿到译文")
+                out[sid] = (text, "；".join(why))
+    return out
+
+
+# ---------- 校对 AI 翻译 ----------
+
+SYSTEM = """你是中日双语字幕的翻译。输入是一段视频已经校对好的字幕，请把每句翻译成 target 指定的语言。
+- title 是视频的文件名，常含主播名、作品名；outline 是全文大纲（可能为空）；glossary 是用户的术语表。人名、作品名、专有名词按 title、glossary 和 outline 的写法，前后译法保持一致；日语人名、作品名在中文里没有通行译名时保留原文写法。
+- segments 每项是一句：id、text（原文）、可选的 speaker（说话人编号）、可选的 parts。context_before 和 context_after 只用来理解上下文，不要翻译它们，也不要列出它们的 id。
+- 译文要口语、自然、简洁，适合做字幕：保留语气和说话人的风格，不要解释、不要加注释、不要合并或拆分句子。中文用简体中文和中文标点，日语用日语的通用写法和标点。
+- 有 parts 的句子，原文在字幕里被拆成了这几条（按顺序）。请同时给出 parts：把整句译文分成同样多的段，每段对应原文那一条的意思，按目标语言的语序可以调整，但段数必须一样、每段都不能为空，几段首尾相连就是整句译文。
+- 原文听不清、说不通或译法拿不准时，照样给出最可能的译文，uncertain 设为 true，reason 用一句中文说明原因。
+每个 segments 里的句子都要输出，只输出 JSON：
+{"items":[{"id":编号,"text":"整句译文","parts":["第1段","第2段"],"uncertain":false,"reason":""}]}
+没有 parts 的句子不用写 parts。"""
+
+
+def _row(group, sid):
+    row = {"id": sid, "text": full_text(group).strip()}
+    if group[0].get("speaker"):
+        row["speaker"] = group[0]["speaker"]
+    if len(group) > 1:
+        row["parts"] = [s.get("text", "").strip() for s in group]
+    return row
+
+
+def ai_payload(job, cfg, todo, all_groups, target):
+    """交给 AI 的数据。todo 是要翻的句子在 all_groups 里的下标，编号是下标加一。"""
+    from pathlib import Path
+    return {
+        "target": LANG_NAME[target], "title": Path(job.get("name", "")).stem, "outline": job.get("outline") or "",
+        "glossary": deepseek.glossary(cfg),
+        "rows": [_row(all_groups[i], i + 1) for i in todo],
+    }
+
+
+def check_items(reply, want):
+    """AI 回复里的条目：返回 ({编号: 条目}, 缺的编号)。want 是 {编号: 段数}。"""
+    got = {}
+    for item in reply.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            sid = int(item.get("id"))
+        except (TypeError, ValueError):
+            continue
+        text = str(item.get("text") or "").strip()
+        if sid not in want or not text:
+            continue
+        parts = item.get("parts")
+        if not (isinstance(parts, list) and len(parts) == want[sid] and all(isinstance(p, str) and p.strip() for p in parts)):
+            parts = None
+        if parts and plain("".join(parts)) != plain(text):
+            text = "".join(parts)  # 分段和整句对不上时以分段为准，免得一条字幕里的话和整句不一致
+        got[sid] = {"text": text, "parts": parts, "uncertain": bool(item.get("uncertain")),
+                    "reason": str(item.get("reason") or "").strip()}
+    return got, [i for i in want if i not in got]
+
+
+def _context(lines, ids, before):
+    """一批前后的几句（按全文的编号取，不只是这次要翻的句子），只给 AI 看上下文。"""
+    if before:
+        lo = min(ids)
+        pick = [i for i in range(lo - CONTEXT, lo) if i in lines]
+    else:
+        hi = max(ids)
+        pick = [i for i in range(hi + 1, hi + 1 + CONTEXT) if i in lines]
+    return [{"id": i, "text": lines[i]} for i in pick]
+
+
+def _ai_batch(chat, base, rows, lines):
+    want = {r["id"]: len(r.get("parts") or [1]) for r in rows}
+    ids = list(want)
+    payload = dict(base, context_before=_context(lines, ids, True), segments=rows, context_after=_context(lines, ids, False))
+    reply, raw = chat.ask(SYSTEM, payload)
+    got, missing = check_items(reply, want)
+    if missing and chat.attempts > 1:  # 漏了的句子再要一次
+        reply2, _ = chat.ask(SYSTEM, payload, [(raw, f"下面这些 id 没有输出或者格式不对：{missing}。请只输出这些句子，格式同前。")])
+        more, missing = check_items(reply2, {i: want[i] for i in missing})
+        got.update(more)
+    return got
+
+
+def ai(chat, payload, lines=None):
+    """用校对 AI 翻译，返回 {编号: 条目}。走接口时分批并发，交给 Agent 时全文一次给完。
+
+    lines 是全文 {编号: 原文}，用来给每批带上前后文。
+    """
+    rows = payload["rows"]
+    lines = lines or {}
+    base = {k: v for k, v in payload.items() if k != "rows"}
+    size = chat.batch and AI_BATCH
+    spans = [(a, min(a + size, len(rows))) for a in range(0, len(rows), size)] if size else [(0, len(rows))]
+    out = {}
+    with ThreadPoolExecutor(WORKERS if size else 1) as pool:
+        for j in [pool.submit(_ai_batch, chat, base, rows[a:b], lines) for a, b in spans]:
+            out.update(j.result())
+    return out
+
+
+
+
+def check_shape(reply):
+    """粘贴回来的结果是不是翻译这一步的格式。"""
+    if not isinstance(reply.get("items"), list):
+        return "缺少 items 列表。请确认粘贴的是翻译这一步的回复"
+    if reply["items"] and not any(isinstance(x, dict) and "id" in x and "text" in x for x in reply["items"]):
+        return "items 里的条目要有 id 和 text"
+    return None
+
+
+def fingerprint(*parts):
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:24]
+
+
+# ---------- 整个任务 ----------
+
+def pick(segs, target, only="new", ids=None):
+    """要处理的句子在 groups(segs) 里的下标。
+
+    only：new 没翻过的和需要重翻的；stale 只要需要重翻的；all 全部重翻；ids 时只要包含这些条目编号的句子。
+    """
+    out = []
+    for i, g in enumerate(groups(segs)):
+        if ids is not None:
+            hit = any(s["id"] in ids for s in g)
+        elif only == "all":
+            hit = True
+        elif only == "stale":
+            hit = stale(g)
+        else:
+            hit = stale(g) or not has_tr(g) or (g[0].get("tr_st") == "keep" and lang_of(g) != target)
+        if hit and plain(full_text(g)):
+            out.append(i)
+    return out
+
+
+def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, report=None, by="ai"):
+    """翻译 job 里 todo 这些句子，结果写进 job["segments"]，返回 {"done", "keep", "ask", "failed"}。
+
+    engine 是 "proof"（chat 是 deepseek.Chat 或 Agent）或免费接口的实例（Google / Baidu）。
+    cache 是 (读, 写) 两个函数，AI 翻译时按指纹沿用上次的结果；report(已完成, 总数) 报进度。
+    """
+    job["tr_lang"] = target
+    gs = groups(job["segments"])
+    keep, send = [], []
+    for i in todo:
+        (keep if lang_of(gs[i]) == target else send).append(i)
+    for i in keep:
+        keep_original(gs[i])
+    stats = {"done": 0, "keep": len(keep), "ask": 0, "failed": 0}
+    if report:
+        report(len(keep), len(todo))
+    if not send:
+        return stats
+    terms = deepseek.glossary(cfg)
+    if engine == "proof":
+        payload = ai_payload(job, cfg, send, gs, target)
+        key = fingerprint("translate", payload, cfg.get("proof_mode"), cfg.get("proof_provider"), cfg.get("proof_model"))
+        got = cache[0](key) if cache else None
+        if got is None:
+            lines = {i + 1: full_text(g).strip() for i, g in enumerate(gs)}
+            got = ai(chat, payload, lines)
+            if cache:
+                cache[1](key, got)
+        got = {int(k): v for k, v in got.items()}
+        for i in send:
+            item = got.get(i + 1)
+            if not item:
+                stats["failed"] += 1
+                continue
+            ask = item["uncertain"]
+            set_result(gs[i], item["text"], by, item.get("parts"), "ask" if ask else "ok", item["reason"] if ask else "")
+            stats["ask" if ask else "done"] += 1
+        if report:
+            report(len(todo), len(todo))
+        return stats
+    items = [(i, full_text(gs[i]).strip(), lang_of(gs[i]), target) for i in send]
+    done = [len(keep)]
+
+    def step():
+        if check:
+            check()
+    got = {}
+    # 分几次调，每次之后报一下进度
+    for a in range(0, len(items), 40):
+        part = items[a:a + 40]
+        got.update(machine(engine, part, terms, step))
+        done[0] += len(part)
+        if report:
+            report(done[0], len(todo))
+    for i in send:
+        text, why = got.get(i, ("", "没有拿到译文"))
+        if not plain(text):
+            stats["failed"] += 1
+            continue
+        set_result(gs[i], text, engine.by, None, "ask" if why else "ok", why)
+        stats["ask" if why else "done"] += 1
+    return stats
+
+
+def edit(group, seg_id, text):
+    """用户改了某一条的译文。整句挂在第一条上时，改的是整句。"""
+    for s in group:
+        if s["id"] == seg_id:
+            s["tr"] = text
+    src = fp(full_text(group))  # 用户对着现在的原文改的译文，不再算需要重翻
+    for s in group:
+        s.setdefault("tr", "")
+        s.update(tr_by=s.get("tr_by") if s.get("tr_by") not in (None, "keep") else "user", tr_st="user", tr_src=src, tr_why="")
