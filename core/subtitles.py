@@ -192,8 +192,7 @@ def txt(c):
     return "\n".join(f"{w}：{t}" if w else t for _, _, t, w in c) + "\n"
 
 
-def ass(c):
-    head = """[Script Info]
+ASS_HEAD = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1920
 PlayResY: 1080
@@ -201,16 +200,132 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Microsoft YaHei,60,&H00FFFFFF,&H000000FF,&H00303030,&H00000000,0,0,0,0,100,100,0,0,1,2.5,0,2,60,60,50,1
-
+{styles}
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
+ASS_STYLE = "Style: {name},Microsoft YaHei,{size},{color},&H000000FF,&H00303030,&H00000000,0,0,0,0,100,100,0,0,1,2.5,0,2,60,60,{mv},1\n"
+ORIG_SIZE = 60
+TR_SIZE = 46  # 译文默认比原文小一号
+TR_COLOR = "#FFE9A8"  # 译文默认淡黄色，和白色的原文区分开
+BOTTOM = 50
+
+
+def ass_color(hexrgb, fallback="&H00FFFFFF"):
+    """#RRGGBB 换成 ASS 的 &H00BBGGRR。"""
+    m = re.fullmatch(r"#?([0-9a-fA-F]{6})", str(hexrgb or ""))
+    if not m:
+        return fallback
+    h = m.group(1).upper()
+    return f"&H00{h[4:6]}{h[2:4]}{h[0:2]}"
+
+
+def ass(c):
     lines = [f"Dialogue: 0,{_ass_tc(a)},{_ass_tc(b)},Default,{w},0,0,0,,{_tagged(w, t)}" for a, b, t, w in c]
-    return head + "\n".join(lines) + "\n"
+    styles = ASS_STYLE.format(name="Default", size=ORIG_SIZE, color="&H00FFFFFF", mv=BOTTOM)
+    return ASS_HEAD.format(styles=styles) + "\n".join(lines) + "\n"
 
 
 WRITERS = {"SRT": (srt, ".srt"), "VTT": (vtt, ".vtt"), "ASS": (ass, ".ass"), "TXT": (txt, ".txt")}
+
+
+# ---------- 双语字幕 ----------
+# 一个“单位”是一段译文和它对应的原文字幕条：(原文各条 [(起, 止, 文字, 说话人)], 译文, 译文起, 译文止, 只出一行)。
+# 译文分好段时每条字幕一个单位；整句译文挂在第一条上（tr_whole）时整句一个单位，译文跨这句的全部时间。
+# 已经是目标语言、原样保留的句子（tr_st == keep）只出一行。
+
+def units(segments, names=None, no_punct=False, max_chars=MAX_CHARS):
+    out = []
+    i = 0
+    while i < len(segments):
+        s = segments[i]
+        group = [s]
+        if s.get("tr_whole") and s.get("src"):
+            while i + len(group) < len(segments) and segments[i + len(group)].get("src") == s["src"]:
+                group.append(segments[i + len(group)])
+        i += len(group)
+        orig = cues(group, names, no_punct, max_chars)
+        if not orig:
+            continue
+        tr = str(s.get("tr") or "").strip()
+        if no_punct and tr:
+            tr = plain(tr)
+        out.append((orig, tr, orig[0][0], orig[-1][1], s.get("tr_st") == "keep"))
+    return out
+
+
+def _pair(orig, tr, single, top):
+    """一条字幕里的两行：top 是 tr 时译文在上。没有译文或原样保留时只有原文一行。"""
+    if single or not tr:
+        return [orig]
+    return [tr, orig] if top == "tr" else [orig, tr]
+
+
+def bi_cues(us, top="orig"):
+    """SRT / VTT 用：每条原文字幕带上它的译文，写成两行。整句译文的单位里每条都带整句译文。"""
+    return [(a, b, "\n".join(_pair(t, tr, single, top)), w) for orig, tr, _, _, single in us for a, b, t, w in orig]
+
+
+def tr_cues(us):
+    """只导出译文：每个单位一条，原样保留的句子用原文。"""
+    out = []
+    for orig, tr, a, b, single in us:
+        text = orig_text(orig) if single else tr
+        if text:
+            out.append((a, b, text, orig[0][3]))
+    return out
+
+
+def orig_text(orig):
+    return "".join(t for _, _, t, _ in orig)
+
+
+def bi_txt(us, top="orig"):
+    out = []
+    for orig, tr, _, _, single in us:
+        who = orig[0][3]
+        text = orig_text(orig)
+        for line in _pair(text, tr, single, top):
+            out.append(f"{who}：{line}" if who else line)
+    return "\n".join(out) + "\n"
+
+
+def bi_ass(us, top="orig", tr_size=TR_SIZE, tr_color=TR_COLOR):
+    """原文和译文各一种样式，各自按自己的时间出现；上面那行的底边距让出下面那行的高度。"""
+    tr_size = int(tr_size or TR_SIZE)
+    low, high = BOTTOM, BOTTOM + int((tr_size if top == "orig" else ORIG_SIZE) * 1.25)
+    styles = ASS_STYLE.format(name="Default", size=ORIG_SIZE, color="&H00FFFFFF", mv=high if top == "orig" else low)
+    styles += ASS_STYLE.format(name="Trans", size=tr_size, color=ass_color(tr_color), mv=low if top == "orig" else high)
+    lines = []
+    for orig, tr, a, b, single in us:
+        for x, y, t, w in orig:
+            # 只出一行的句子放在下面那行的位置
+            mv = low if (single or not tr) and top == "orig" else 0
+            lines.append(f"Dialogue: 0,{_ass_tc(x)},{_ass_tc(y)},Default,{w},0,0,{mv},,{_tagged(w, t)}")
+        if tr and not single:
+            lines.append(f"Dialogue: 0,{_ass_tc(a)},{_ass_tc(b)},Trans,{orig[0][3]},0,0,0,,{tr}")
+    return ASS_HEAD.format(styles=styles) + "\n".join(lines) + "\n"
+
+
+def has_translation(job):
+    return any("tr" in s for s in job.get("segments", []))
+
+
+def render(job, fmt, content="orig"):
+    """一种格式的全文。content：orig 只要原文、both 双语、tr 只要译文。"""
+    names = job.get("speakers") if job.get("speaker_tags") else None
+    nop, n = job.get("no_punct", False), line_max(job)
+    if content == "orig" or not has_translation(job):
+        return WRITERS[fmt][0](cues(job["segments"], names, nop, n))
+    us = units(job["segments"], names, nop, n)
+    top = job.get("tr_top", "orig")
+    if content == "tr":
+        return WRITERS[fmt][0](tr_cues(us))
+    if fmt == "ASS":
+        return bi_ass(us, top, job.get("tr_size", TR_SIZE), job.get("tr_color", TR_COLOR))
+    if fmt == "TXT":
+        return bi_txt(us, top)
+    return WRITERS[fmt][0](bi_cues(us, top))
 
 
 # 源文件所在的文件夹写不进去时（比如在 Program Files 里、文件夹被删了），改存到这里
@@ -229,23 +344,37 @@ def _free_path(path):
         n += 1
 
 
-def export(job, formats):
-    """写出各格式的字幕，返回写好的路径。优先写在源文件旁边，写不进去就写到 FALLBACK。"""
+def _target(src, ext, content, job):
+    """导出文件名：原文是 视频名.srt，双语是 视频名.双语.srt，只要译文是 视频名.中文.srt / 视频名.日语.srt。"""
+    if content == "both":
+        return src.with_name(src.stem + ".双语" + ext)
+    if content == "tr":
+        return src.with_name(src.stem + "." + {"zh": "中文", "ja": "日语"}.get(job.get("tr_lang"), "译文") + ext)
+    return src.with_suffix(ext)
+
+
+def export(job, formats, content=None):
+    """写出各格式的字幕，返回写好的路径。优先写在源文件旁边，写不进去就写到 FALLBACK。
+
+    content 是 orig / both / tr，不给时用任务里记的 tr_export（没有译文时总是原文）。
+    """
     src = Path(job["source"])
-    c = cues(job["segments"], job.get("speakers") if job.get("speaker_tags") else None, job.get("no_punct", False),
-             line_max(job))
+    content = content or job.get("tr_export") or "orig"
+    if not has_translation(job):
+        content = "orig"
     known = job.setdefault("exports", {})
     written = []
     for fmt in formats:
-        fn, ext = WRITERS[fmt]
-        path = Path(known[fmt]) if fmt in known else _free_path(src.with_suffix(ext))
-        text, enc = fn(c), "utf-8-sig" if fmt in ("SRT", "ASS") else "utf-8"  # SRT 和 ASS 带 BOM，不少 Windows 播放器没有它会读错
+        ext = WRITERS[fmt][1]
+        slot = fmt if content == "orig" else f"{fmt}:{content}"
+        path = Path(known[slot]) if slot in known else _free_path(_target(src, ext, content, job))
+        text, enc = render(job, fmt, content), "utf-8-sig" if fmt in ("SRT", "ASS") else "utf-8"  # SRT 和 ASS 带 BOM，不少 Windows 播放器没有它会读错
         try:
             path.write_text(text, encoding=enc)
         except OSError:
             FALLBACK.mkdir(parents=True, exist_ok=True)
-            path = _free_path(FALLBACK / (src.stem + ext))
+            path = _free_path(FALLBACK / _target(Path(src.name), ext, content, job).name)
             path.write_text(text, encoding=enc)
-        known[fmt] = str(path)
+        known[slot] = str(path)
         written.append(str(path))
     return written
