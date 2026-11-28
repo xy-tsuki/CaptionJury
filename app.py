@@ -88,6 +88,13 @@ class _Stop(Exception):
     """用户取消了翻译。"""
 
 
+def llm_cfg(cfg):
+    """免费大模型翻译用的接口设置：把校对 AI 的服务商、地址和模型换成设置里选的免费大模型。"""
+    p = cfg.get("tr_llm_provider") if cfg.get("tr_llm_provider") in translate.FREE_LLM else "siliconflow"
+    return dict(cfg, proof_mode="api", proof_provider=p, proof_url=deepseek.PROVIDERS[p][1],
+                proof_model=cfg.get("tr_llm_model") or translate.FREE_LLM[p])
+
+
 class Translator:
     """校对页的「翻译」：在后台线程里翻一个任务，进度页一样轮询 state。
 
@@ -155,12 +162,15 @@ class Translator:
             return f"还没有保存 {deepseek.label(cfg)} 的密钥，请先在设置里填写，或者换成免费翻译接口"
         if engine == "baidu" and not store.has_key(TR_KEY):
             return "还没有保存百度翻译的 APP ID 和密钥，请先在设置的「翻译」里填写"
+        if engine == "llm" and not store.has_key(llm_cfg(cfg)["proof_provider"]):
+            return f"还没有保存 {deepseek.label(llm_cfg(cfg))} 的 API 密钥，请先在设置的「翻译」里填写"
         job = store.load_job(jid)
         todo = translate.pick(job["segments"], target, only, set(ids) if ids else None)
         if not todo:
             return "没有需要翻译的句子"
         self.cancel = False
-        label = (deepseek.label(cfg) if engine == "proof" else translate.ENGINES[engine])
+        label = (deepseek.label(cfg) if engine == "proof" else deepseek.label(llm_cfg(cfg)) if engine == "llm"
+                 else translate.ENGINES[engine])
         self.state = {"running": True, "jid": jid, "done": 0, "total": len(todo), "engine": label, "error": None, "result": None}
         threading.Thread(target=self._run, args=(jid, target, todo, engine, cfg), daemon=True).start()
         return None
@@ -191,6 +201,12 @@ class Translator:
                 chat = self if agent else deepseek.Chat(cfg, store.get_key())
                 stats = translate.run(job, cfg, target, "proof", todo, chat=chat, cache=(read, write), check=self.check,
                                       report=report, by="agent" if agent else "ai")
+            elif engine == "llm":  # 免费大模型：和校对 AI 同一套提示词，只是换了服务商和模型，每批少一点
+                lc = llm_cfg(cfg)
+                chat = deepseek.Chat(lc, store.get_key(lc["proof_provider"]))
+                chat.max_tokens = translate.LLM_MAX_TOKENS
+                stats = translate.run(job, lc, target, "proof", todo, chat=chat, cache=(read, write), check=self.check,
+                                      report=report, by="llm", batch=translate.LLM_BATCH)
             else:
                 if engine == "baidu":
                     appid, _, secret = (store.get_key(TR_KEY) or "").partition("\n")
@@ -498,6 +514,28 @@ class Api:
         store.set_key(appid + "\n" + secret, TR_KEY)
         return {}
 
+    def set_llm_key(self, provider, key):
+        """保存免费大模型服务商的 API 密钥（DPAPI 加密；和校对 AI 选同一家时共用一个）。"""
+        if provider not in translate.FREE_LLM or not str(key).strip():
+            return {"error": "请先粘贴 API 密钥"}
+        store.set_key(str(key), provider)
+        return {}
+
+    def delete_llm_key(self, provider):
+        if provider in translate.FREE_LLM:
+            store.delete_key(provider)
+
+    def llm_models(self):
+        """免费大模型服务商能用的模型，给设置页挑。"""
+        lc = llm_cfg(store.load_config())
+        key = store.get_key(lc["proof_provider"])
+        if not key:
+            return {"error": "还没有保存密钥"}
+        try:
+            return {"models": deepseek.test(lc, key)}
+        except Exception as e:
+            return {"error": str(e)[:200]}
+
     def delete_tr_key(self):
         store.delete_key(TR_KEY)
 
@@ -631,6 +669,8 @@ class Api:
         cfg["light_ok"] = models.installed(cfg, "qwen06")
         cfg["has_tr_key"] = store.has_key(TR_KEY)
         cfg["tr_engines"] = translate.ENGINES
+        cfg["free_llm"] = [{"key": k, "label": deepseek.PROVIDERS[k][0], "model": m, "has_key": store.has_key(k)}
+                           for k, m in translate.FREE_LLM.items()]
         return cfg
 
     def save_config(self, changes):

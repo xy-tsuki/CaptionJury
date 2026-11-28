@@ -40,8 +40,18 @@ ENGINES = {
     "proof": "校对 AI",
     "google": "谷歌翻译",
     "baidu": "百度翻译",
+    "llm": "免费大模型",
 }
-BY_LABEL = {"ai": "AI", "agent": "Agent", "google": "谷歌翻译", "baidu": "百度翻译", "keep": "原样保留", "user": "手动"}
+BY_LABEL = {"ai": "AI", "agent": "Agent", "google": "谷歌翻译", "baidu": "百度翻译", "llm": "免费大模型", "keep": "原样保留", "user": "手动"}
+# 免费大模型（都是 OpenAI 兼容接口，要注册拿 API 密钥，密钥和校对 AI 同一个服务商的共用）：服务商 -> 默认模型。
+# 免费模型的名字和额度常变（2026-11 查到的），设置页可以从接口拉模型列表改选。
+FREE_LLM = {
+    "siliconflow": "Qwen/Qwen2.5-7B-Instruct",
+    "zhipu": "glm-4-flash-250414",
+    "hunyuan": "hunyuan-lite",
+}
+LLM_BATCH = 12  # 小模型一次翻太多容易漏句、格式出错，每批少一点
+LLM_MAX_TOKENS = 4096  # 免费模型一般限制单次最多输出 4096 个 token
 
 
 # ---------- 句子、指纹、需要重翻 ----------
@@ -491,7 +501,7 @@ def _ai_batch(chat, base, rows, lines):
     return got
 
 
-def ai(chat, payload, lines=None):
+def ai(chat, payload, lines=None, batch=AI_BATCH):
     """用校对 AI 翻译，返回 {编号: 条目}。走接口时分批并发，交给 Agent 时全文一次给完。
 
     lines 是全文 {编号: 原文}，用来给每批带上前后文。
@@ -499,7 +509,7 @@ def ai(chat, payload, lines=None):
     rows = payload["rows"]
     lines = lines or {}
     base = {k: v for k, v in payload.items() if k != "rows"}
-    size = chat.batch and AI_BATCH
+    size = chat.batch and batch
     spans = [(a, min(a + size, len(rows))) for a in range(0, len(rows), size)] if size else [(0, len(rows))]
     out = {}
     with ThreadPoolExecutor(WORKERS if size else 1) as pool:
@@ -545,7 +555,7 @@ def pick(segs, target, only="new", ids=None):
     return out
 
 
-def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, report=None, by="ai"):
+def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, report=None, by="ai", batch=AI_BATCH):
     """翻译 job 里 todo 这些句子，结果写进 job["segments"]，返回 {"done", "keep", "ask", "failed"}。
 
     engine 是 "proof"（chat 是 deepseek.Chat 或 Agent）或免费接口的实例（Google / Baidu）。
@@ -570,7 +580,7 @@ def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, repor
         got = cache[0](key) if cache else None
         if got is None:
             lines = {i + 1: full_text(g).strip() for i, g in enumerate(gs)}
-            got = ai(chat, payload, lines)
+            got = ai(chat, payload, lines, batch)
             if cache:
                 cache[1](key, got)
         got = {int(k): v for k, v in got.items()}

@@ -132,4 +132,12 @@ assert st["error"] is None and api.translate_prompt() is None
 # 百度翻译没有密钥时直接提示
 store.save_config({"tr_engine": "baidu"})
 assert "百度" in api.translate_start(jid2, "zh", "all")["error"]
+
+# 免费大模型：接口设置换成选的那家，模型留空用默认；没有密钥时直接提示
+c = app.llm_cfg({"proof_provider": "deepseek", "proof_mode": "agent", "tr_llm_provider": "zhipu", "tr_llm_model": ""})
+assert c["proof_mode"] == "api" and c["proof_provider"] == "zhipu" and c["proof_model"] == translate.FREE_LLM["zhipu"]
+assert "bigmodel" in c["proof_url"]
+assert app.llm_cfg({"tr_llm_provider": "不存在", "tr_llm_model": "x"})["proof_provider"] == "siliconflow"
+store.save_config({"tr_engine": "llm", "tr_llm_provider": "hunyuan"})
+assert api.translate_start(jid2, "zh", "all").get("error")
 print("translate_app_unit ok")

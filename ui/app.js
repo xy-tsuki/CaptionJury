@@ -667,9 +667,16 @@ function trGroups() {
   return out;
 }
 
+/* 免费大模型：设置里选的那家 */
+function freeLlm() {
+  const list = (S.cfg && S.cfg.free_llm) || [];
+  return list.find((x) => x.key === S.cfg.tr_llm_provider) || list[0] || { key: 'siliconflow', label: '硅基流动', model: '', has_key: false };
+}
+
 function trEngineName(k) {
   if (k === 'proof') return `校对 AI · ${proofName()}`;
   if (k === 'baidu') return '百度翻译' + (S.cfg && S.cfg.has_tr_key ? '' : '（还没填密钥）');
+  if (k === 'llm') { const f = freeLlm(); return `免费大模型 · ${f.label}` + (f.has_key ? '' : '（还没填密钥）'); }
   return '谷歌翻译';
 }
 
@@ -679,6 +686,7 @@ const TR_DESC = {
     : `沿用这次转写的大纲、词库和文件名，人名和术语前后一致，并按拆好的条数分段。会把字幕文字发给 ${proofName()}。`),
   google: () => '免费、不用密钥。不是官方接口，可能限流；在中国大陆一般要能访问谷歌。词库里的词原样保留，没保住的标成存疑。会把字幕文字发给谷歌。',
   baidu: () => '要在设置里填百度翻译开放平台的 APP ID 和密钥，中国大陆能直接用，个人认证后每月有免费额度。词库里的词原样保留，没保住的标成存疑。',
+  llm: () => `硅基流动、智谱、腾讯混元都有免费的小模型（注册拿 API 密钥，中国大陆能直接用）。和校对 AI 用同一套提示词，沿用大纲和词库、按条分段，比谷歌、百度更懂上下文；小模型偶尔漏句，漏掉的会再要一次。会把字幕文字发给${freeLlm().label}。`,
 };
 
 function drawTrMenu() {
@@ -699,7 +707,7 @@ function drawTrMenu() {
   pop.innerHTML = `
     <div class="lab"><span>翻成</span><div class="seg small" role="group" aria-label="目标语言">${Object.entries(TR_LANG).map(([k, l]) => `<button type="button" class="${target === k ? 'on' : ''}" aria-pressed="${target === k}" data-trt="${k}">${l}</button>`).join('')}</div></div>
     <label class="lab"><span>翻译方式</span><select class="field" id="treng">${Object.keys(TR_DESC).map((k) => `<option value="${k}" ${k === eng ? 'selected' : ''}>${esc(trEngineName(k))}</option>`).join('')}</select></label>
-    <p>${esc(TR_DESC[eng]())}${eng === 'baidu' && !S.cfg.has_tr_key ? ' <a class="ilink" href="#settings">去设置</a>' : ''}</p>
+    <p>${esc(TR_DESC[eng]())}${(eng === 'baidu' && !S.cfg.has_tr_key) || (eng === 'llm' && !freeLlm().has_key) ? ' <a class="ilink" href="#settings">去设置</a>' : ''}</p>
     <p>已经是${TR_LANG[target]}的句子原样保留，不送去翻译。</p>
     ${switching
     ? `<button class="btn sm solid" type="button" data-tro="all" ${busy}>全部改翻成${TR_LANG[target]}</button>`
@@ -1017,7 +1025,7 @@ function drawCmpTr() {
     $('#trgo').onclick = () => select(head.id, true);
     return;
   }
-  const by = { ai: 'AI', agent: 'Agent', google: '谷歌翻译', baidu: '百度翻译', user: '手动', keep: '' }[s.tr_by] || '';
+  const by = { ai: 'AI', agent: 'Agent', google: '谷歌翻译', baidu: '百度翻译', llm: '免费大模型', user: '手动', keep: '' }[s.tr_by] || '';
   const why = st === 'stale' ? '原文改过了，译文可能对不上，可以重翻这一句或者手动改。' : s.tr_why;
   box.innerHTML = `<div class="ctr tr-${st}"><div class="ctr-h"><span>${label}</span>${trChip(st)}${by && st !== 'none' ? `<span class="faint small">${esc(by)}</span>` : ''}<button class="btn sm ghost" type="button" id="trone" ${S.trRunning ? 'disabled' : ''}>${st === 'none' ? '翻译这一句' : '重翻这一句'}</button></div>
     ${why ? `<p class="why tr">${esc(why)}</p>` : ''}
@@ -1317,7 +1325,7 @@ async function renderSettings() {
         <div><h2>翻译</h2><p class="desc">在校对页把字幕翻成中文或日语（只做中译日、日译中），对照修改后导出双语字幕。这里选默认的翻译方式，校对页也可以临时换。</p></div>
         <div class="stack">
           <div class="lab"><span>翻译方式</span><div class="seg" role="group" aria-label="翻译方式">
-            ${[['proof', '沿用校对 AI'], ['google', '谷歌翻译'], ['baidu', '百度翻译']].map(([k, l]) => `<button type="button" class="${(c.tr_engine || 'proof') === k ? 'on' : ''}" data-tre="${k}">${l}</button>`).join('')}
+            ${[['proof', '沿用校对 AI'], ['llm', '免费大模型'], ['google', '谷歌翻译'], ['baidu', '百度翻译']].map(([k, l]) => `<button type="button" class="${(c.tr_engine || 'proof') === k ? 'on' : ''}" data-tre="${k}">${l}</button>`).join('')}
           </div></div>
           <p class="desc">${esc(TR_DESC[c.tr_engine || 'proof']())}</p>
           ${(c.tr_engine || 'proof') === 'baidu' ? `
@@ -1330,7 +1338,24 @@ async function renderSettings() {
             </div>
           </div>
           <p class="lock">${I.lock}<span>${c.has_tr_key ? 'APP ID 和密钥已用 Windows DPAPI 加密保存，只有当前 Windows 账户能解开。' : '保存后用 Windows DPAPI 加密，只有当前 Windows 账户能解开。'}在控制台开通「通用文本翻译」后能拿到 APP ID 和密钥。</span></p>` : ''}
-          <p class="faint small">免费接口不看上下文、不认词库：词库里的词会原样保留在译文里，没保住的标成存疑。校对 AI 会沿用大纲和词库，人名和术语更一致。</p>
+          ${(c.tr_engine || 'proof') === 'llm' ? (() => {
+    const f = freeLlm();
+    return `
+          <div class="two">
+            <label class="lab"><span>服务商</span><select class="field" id="llmprov">${c.free_llm.map((x) => `<option value="${x.key}" ${x.key === f.key ? 'selected' : ''}>${esc(x.label)}${x.has_key ? '（已保存密钥）' : ''}</option>`).join('')}</select></label>
+            <label class="lab"><span>模型（留空用默认的 ${esc(f.model)}）</span><input class="field mono" id="llmmodel" list="llmlist" value="${esc(c.tr_llm_model || '')}" placeholder="${esc(f.model)}"><datalist id="llmlist"></datalist></label>
+          </div>
+          <div class="lab"><span>${esc(f.label)} 的 API 密钥（和校对 AI 选同一家时共用）</span>
+            <div class="key">
+              <input class="field mono" id="llmkey" type="password" autocomplete="off" style="flex:1;min-width:220px" placeholder="${f.has_key ? '已保存，粘贴新密钥可替换' : '粘贴 API 密钥'}" aria-label="API 密钥">
+              <button class="btn" type="button" id="llmksave">保存</button>
+              ${f.has_key ? '<button class="btn ghost danger" type="button" id="llmkdel">删除</button><button class="btn ghost" type="button" id="llmlistbtn">获取模型列表</button>' : ''}
+            </div>
+            <span class="faint small" id="llmstat"></span>
+          </div>
+          <p class="lock">${I.lock}<span>密钥用 Windows DPAPI 加密保存。免费模型的名字和额度常有变化，以服务商控制台标着「免费」的为准；拿不准就点「获取模型列表」挑一个。</span></p>`;
+  })() : ''}
+          ${['google', 'baidu'].includes(c.tr_engine) ? '<p class="faint small">谷歌、百度不看上下文、不认词库：词库里的词会原样保留在译文里，没保住的标成存疑。校对 AI 和免费大模型会沿用大纲和词库，人名和术语更一致。</p>' : ''}
         </div>
       </section>
       <section class="sec" id="models">
@@ -1401,6 +1426,26 @@ async function renderSettings() {
     await renderSettings(); $('#trs').scrollIntoView();
   };
   if ($('#trkdel')) $('#trkdel').onclick = async () => { await api().delete_tr_key(); toast('已删除'); await renderSettings(); $('#trs').scrollIntoView(); };
+  const again = async () => { await renderSettings(); $('#trs').scrollIntoView(); };
+  if ($('#llmprov')) {
+    $('#llmprov').onchange = async (e) => { await api().save_config({ tr_llm_provider: e.target.value, tr_llm_model: '' }); again(); };
+    $('#llmmodel').onchange = async (e) => { await api().save_config({ tr_llm_model: e.target.value.trim() }); toast('已保存'); };
+    $('#llmksave').onclick = async () => {
+      const r = await api().set_llm_key(freeLlm().key, $('#llmkey').value.trim());
+      if (r.error) return toast(r.error);
+      toast('密钥已加密保存');
+      again();
+    };
+    if ($('#llmkdel')) $('#llmkdel').onclick = async () => { await api().delete_llm_key(freeLlm().key); toast('密钥已删除'); again(); };
+    if ($('#llmlistbtn')) $('#llmlistbtn').onclick = async () => {
+      const st = $('#llmstat');
+      st.textContent = '正在连接…';
+      const r = await api().llm_models();
+      if (r.error) { st.textContent = '拉不到模型列表：' + r.error; return; }
+      $('#llmlist').innerHTML = r.models.map((m) => `<option value="${esc(m)}">`).join('');
+      st.textContent = `拿到 ${r.models.length} 个模型，点模型框可以挑（免费的以控制台标注为准）。`;
+    };
+  }
   if (agentMode()) return;
   $('#prov').onchange = async (e) => { await api().set_provider(e.target.value); renderSettings(); };
   $('#ksave').onclick = async () => {
