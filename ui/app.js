@@ -962,7 +962,7 @@ function drawCmp() {
     <div class="cmp-h"><h2>第 ${s.id} 条<span class="stt ${stc(s.status)}"><i class="dot"></i>${TAGS[s.status] || '初稿'}</span></h2>${hasSpeakers() ? speakerBar(s) : ''}</div>
     ${s.why ? `<p class="why${s.status === 'fix' ? ' fix' : ''}">${esc(s.why)}</p>` : ''}
     ${rows ? `<div class="cands">${rows}</div>` : ''}
-    <label class="final"><span>最终字幕</span><textarea class="field" id="final" rows="2" lang="${langAttr(s.lang)}">${esc(s.text)}</textarea></label>
+    <div class="final"><div class="final-h"><span>最终字幕</span><span id="trupd"></span></div><textarea class="field" id="final" rows="2" lang="${langAttr(s.lang)}" aria-label="最终字幕">${esc(s.text)}</textarea></div>
     <div id="cmptr"></div>
     <div class="tim">
       ${[['a', '入点'], ['b', '出点']].map(([k, l]) => `<div class="tim-r"><span>${l}</span><input class="field mono" data-tc="${k}" value="${hms(s[k], true)}" aria-label="${l}"><button class="btn sm" type="button" data-nudge="${k}" data-d="-0.1" aria-label="${l}提前 0.1 秒">−0.1</button><button class="btn sm" type="button" data-nudge="${k}" data-d="0.1" aria-label="${l}推后 0.1 秒">+0.1</button><button class="btn sm ghost" type="button" data-here="${k}" title="设为当前播放位置">设为播放位置</button></div>`).join('')}
@@ -1013,7 +1013,19 @@ function drawSub() {
 }
 
 /* 左边的译文编辑：状态、原因、重翻这一句 */
+/* 「最终字幕」旁边的按钮：原文改过、译文跟不上时一键更新这一句的译文（还没翻的就是翻译这一句） */
+function drawTrUpd() {
+  const box = $('#trupd');
+  if (!box) return;
+  const s = current();
+  const st = s && hasTr() ? trState(trHeadOf(s)) : '';
+  if (st !== 'stale' && st !== 'none') { box.innerHTML = ''; return; }
+  box.innerHTML = `<button class="btn sm trupd${st === 'stale' ? ' stale' : ''}" type="button" ${S.trRunning ? 'disabled' : ''} title="用「${esc(trEngineName(S.trEngine || S.cfg.tr_engine || 'proof'))}」重新翻译这一句">${I.tr}${st === 'stale' ? '原文改了 · 更新译文' : '翻译这一句'}</button>`;
+  $('button', box).onclick = () => startTr({ ids: [s.id] });
+}
+
 function drawCmpTr() {
+  drawTrUpd();
   const box = $('#cmptr');
   if (!box) return;
   const s = current();
@@ -1078,7 +1090,11 @@ async function setText(t) {
   const st = await api().update_text(S.job.id, s.id, t);
   if (st) s.status = st;  // 存疑的条目改过以后变成已确认
   drawFilters(); drawList(); drawCmp(); drawWave();
-  refreshCuts();
+  await refreshCuts();
+  const now = current();
+  if (now && now.id === s.id && now.tr_stale && !S.trRunning) {  // 改了已经翻过的原文：提醒一下，可以直接更新
+    toast(`第 ${s.id} 条的原文改了，译文需要更新`, { label: '更新译文', fn: () => startTr({ ids: [s.id] }) });
+  }
 }
 
 async function confirmSeg() {

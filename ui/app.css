@@ -379,6 +379,14 @@ mark:empty{display:none}
 .why.tr{margin-top:0}
 .ctr.tr-stale .why.tr{background:var(--stalesoft);color:#6B231E}
 
+/* 「最终字幕」旁边的更新译文按钮：原文改过时用提醒色 */
+.final-h{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px}
+.final-h>span:first-child{font-size:12px;color:var(--fg2)}
+.trupd{height:28px;padding:0 10px;font-size:12px;color:var(--trfg);border-color:var(--trline)}
+.trupd svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.4}
+.trupd.stale{color:var(--stale);border-color:var(--stale);background:var(--stalesoft)}
+.trupd.stale:hover{background:#F0D3CF;border-color:var(--stale)}
+
 /* 导出菜单里的双语选项 */
 .menu-pop:has(.xtr){width:300px}
 .xtr{display:flex;flex-direction:column;gap:8px;padding-bottom:10px;border-bottom:1px solid var(--line)}
