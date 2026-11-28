@@ -18,6 +18,7 @@ const I = {
   find: svg('<circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L14 14"/>'),
   down: svg('<path d="M8 2.5V11M4.5 7.5L8 11l3.5-3.5M2.5 13.5h11"/>'),
   lock: svg('<rect x="3" y="7" width="10" height="6.5"/><path d="M5.2 7V5a2.8 2.8 0 015.6 0v2"/>'),
+  tr: svg('<path d="M1.8 3.2h6.4M5 2v1.2M3.2 3.2c.5 2.2 1.8 3.7 3.8 4.6M6.8 3.2C6.3 5.6 4.6 7.2 2.2 8.2M8.6 14l2.6-6.4 2.6 6.4M9.6 11.8h3.2"/>'),
 };
 
 const S = { cfg: null, terms: '', tf: { topic: '', field: '', people: '', files: true }, files: [], lang: 'mix', mode: 'accurate', opt: true, compare: true, dia: false, formats: ['SRT', 'ASS'], status: null, job: null, sel: 1, flt: 'all', pollT: null, hq: '' };
@@ -83,11 +84,28 @@ function parseTc(v) {
 }
 
 /* 导出菜单：选格式，写到源文件旁边。校对页和历史页共用 */
+/* 有译文时导出菜单里多出的选项：导出原文、双语还是只要译文，译文在上还是在下，ASS 里译文的字号和颜色 */
+function exportTr(jid) {
+  const j = S.job;
+  if (!j || j.id !== jid || !hasTr()) return '';
+  const c = j.tr_export || 'both';
+  const C = { orig: '原文', both: '双语', tr: '只要译文' };
+  return `<div class="xtr">
+      <div class="seg small" role="group" aria-label="导出的内容">${Object.entries(C).map(([k, l]) => `<button type="button" class="${c === k ? 'on' : ''}" aria-pressed="${c === k}" data-xc="${k}">${l}</button>`).join('')}</div>
+      <div class="xopt" ${c === 'both' ? '' : 'hidden'}>
+        <label class="check"><input type="checkbox" data-xtop ${(j.tr_top || 'orig') === 'tr' ? 'checked' : ''}><span>译文在上</span></label>
+        <span class="xass" title="ASS 里译文的字号（原文是 60）和颜色"><span>ASS 译文</span><input class="field mono" type="number" min="16" max="120" step="2" data-xsize value="${j.tr_size || 46}" aria-label="ASS 译文字号"><input type="color" data-xcolor value="${esc(j.tr_color || '#FFE9A8')}" aria-label="ASS 译文颜色"></span>
+      </div>
+      <p>${c === 'both' ? '双语存成「文件名.双语」，SRT 和 VTT 每条写两行。' : c === 'tr' ? `只要译文存成「文件名.${TR_LANG[trLang()]}」。` : '只导出原文，和没翻译时一样。'}</p>
+    </div>`;
+}
+
 function exportMenu(jid, small = true) {
   const f = S.expFormats || S.formats;
   return `<details class="menu" data-exp="${jid}">
     <summary class="btn ${small ? 'sm' : ''} solid">${I.down}导出字幕</summary>
     <div class="menu-pop">
+      ${exportTr(jid)}
       <div class="fmts">${FORMATS.map((x) => `<button type="button" class="fmt mono${f.includes(x) ? ' on' : ''}" data-xf="${x}" aria-pressed="${f.includes(x)}">${x}</button>`).join('')}</div>
       <p>写在源文件所在的文件夹（写不进去时存到"文档\字幕对照组"），再次导出会覆盖上次导出的文件。</p>
       <button class="btn sm solid" type="button" data-xgo>导出</button>
@@ -114,11 +132,13 @@ function bindExport(root = document) {
         $$('[data-xf]').forEach((o) => { const on = S.expFormats.includes(o.dataset.xf); o.classList.toggle('on', on); o.setAttribute('aria-pressed', on); });
       };
     });
+    bindExportTr(m);
     $('[data-xgo]', m).onclick = async (e) => {
       const f = FORMATS.filter((x) => (S.expFormats || S.formats).includes(x));
       if (!f.length) return toast('请至少选一种格式');
       e.target.classList.add('busy');
-      const out = await api().export(m.dataset.exp, f);
+      const mine = S.job && S.job.id === m.dataset.exp && hasTr();
+      const out = await api().export(m.dataset.exp, f, mine ? (S.job.tr_export || 'both') : null);
       e.target.classList.remove('busy');
       if (out.error) return toast(out.error);
       m.open = false;
@@ -127,6 +147,24 @@ function bindExport(root = document) {
     };
   });
 }
+function bindExportTr(m) {
+  const box = $('.xtr', m);
+  if (!box) return;
+  const j = S.job;
+  const set = (changes) => { Object.assign(j, changes); return api().set_tr_options(j.id, changes); };
+  $$('[data-xc]', box).forEach((b) => {
+    b.onclick = async (e) => {
+      e.stopPropagation();  // 重画菜单内容时，别让“点在菜单外”把菜单收起
+      await set({ tr_export: b.dataset.xc });
+      box.outerHTML = exportTr(j.id);
+      bindExportTr(m);
+    };
+  });
+  $('[data-xtop]', box).onchange = async (e) => { await set({ tr_top: e.target.checked ? 'tr' : 'orig' }); drawSub(); };
+  $('[data-xsize]', box).onchange = (e) => set({ tr_size: Math.min(120, Math.max(16, +e.target.value || 46)) });
+  $('[data-xcolor]', box).onchange = (e) => set({ tr_color: e.target.value });
+}
+
 document.addEventListener('click', (e) => {  // 点菜单外面就收起
   $$('details.menu[open]').forEach((m) => { if (!m.contains(e.target)) m.open = false; });
 });
@@ -485,6 +523,32 @@ async function bindAgent(a) {
 const TAGS = { ok: '一致', keep: '已确认', fix: '已修正', ask: '存疑', raw: '初稿' };
 const stc = (st) => 'st-' + (TAGS[st] ? st : 'raw');
 
+/* ---------- 译文 ---------- */
+const TR_TAGS = { ok: '已翻译', ask: '译文存疑', user: '已修改', keep: '原样保留', stale: '需要重翻', none: '未翻译' };
+const TR_LANG = { zh: '中文', ja: '日语' };
+const TR_VIEWS = { orig: '原文', both: '双语', tr: '译文' };
+const hasTr = () => !!S.job && S.job.segments.some((s) => 'tr' in s);
+const trState = (s) => (!('tr' in s) ? 'none' : s.tr_stale ? 'stale' : (s.tr_st || 'ok'));
+const trLang = () => (S.job && (S.job.tr_lang || S.job.tr_target)) || 'zh';
+const trAttr = () => langAttr(trLang());
+/* 校对页看哪几行：原文 / 双语 / 译文。还没有译文时只有原文 */
+function trView() {
+  if (!hasTr()) return 'orig';
+  if (!S.trView) { try { S.trView = localStorage.getItem('tr_view') || 'both'; } catch { S.trView = 'both'; } }
+  return S.trView;
+}
+/* 整句译文挂在第一条上（分不开）时，这一句的第一条 */
+function trHeadOf(s) {
+  if (!s.tr_whole) return s;
+  const segs = S.job.segments;
+  let i = segs.indexOf(s);
+  while (i > 0 && segs[i - 1].src === s.src && segs[i - 1].tr_whole) i--;
+  return segs[i];
+}
+const trOf = (s) => (trHeadOf(s).tr || '');
+/* 译文的状态标记 */
+const trChip = (st) => `<span class="trc tr-${st}">${TR_TAGS[st]}</span>`;
+
 function markDiff(a, b) {
   let i = 0;
   while (i < a.length && i < b.length && a[i] === b[i]) i++;
@@ -510,7 +574,7 @@ async function renderReview() {
     <section class="e-left${isVideo ? '' : ' audio'}" aria-label="预览与对照">
       <div class="video">
         ${isVideo ? `<video id="media" src="${base}/source" preload="metadata"></video>` : `<audio id="media" src="${base}/audio" preload="metadata"></audio>`}
-        <p class="sub" id="sub"></p>
+        <p class="sub" id="sub"><span class="so" id="subo"></span><span class="st" id="subt"></span></p>
       </div>
       <div class="trans">
         <button class="ico" type="button" aria-label="上一条" title="上一条" id="prev">${I.prev}</button>
@@ -524,11 +588,13 @@ async function renderReview() {
       <div class="e-bar">
         <select class="pick" id="jobsel" aria-label="切换转写结果">${options}</select>
         <div class="seg small" role="group" aria-label="筛选" id="flt"></div>
-        <div class="sp"><select class="pick" id="linemax" aria-label="导出时每条字幕的字数" title="导出时一句太长就拆成几条字幕，在标点或停顿处拆开；列表里的竖线就是拆开的位置">${Object.entries(LINE_KINDS).map(([k, l]) => `<option value="${k}" ${(j.line_max || 'wide') === k ? 'selected' : ''}>${l}</option>`).join('')}</select><label class="check tags" title="导出的字幕去掉全部句号，逗号和日语顿号改成空格"><input type="checkbox" id="nopunct" ${j.no_punct ? 'checked' : ''}><span>去掉标点</span></label>${hasSpeakers() ? `<label class="check tags"><input type="checkbox" id="tags" ${j.speaker_tags ? 'checked' : ''}><span>字幕带说话人</span></label>` : ''}<button class="btn sm" type="button" id="fr" aria-expanded="false">${I.find}查找替换</button>${exportMenu(j.id)}</div>
+        <div class="seg small trv" role="group" aria-label="显示原文还是译文" id="trv"></div>
+        <div class="sp">${trMenu(j)}<select class="pick" id="linemax" aria-label="导出时每条字幕的字数" title="导出时一句太长就拆成几条字幕，在标点或停顿处拆开；列表里的竖线就是拆开的位置">${Object.entries(LINE_KINDS).map(([k, l]) => `<option value="${k}" ${(j.line_max || 'wide') === k ? 'selected' : ''}>${l}</option>`).join('')}</select><label class="check tags" title="导出的字幕去掉全部句号，逗号和日语顿号改成空格"><input type="checkbox" id="nopunct" ${j.no_punct ? 'checked' : ''}><span>去掉标点</span></label>${hasSpeakers() ? `<label class="check tags"><input type="checkbox" id="tags" ${j.speaker_tags ? 'checked' : ''}><span>字幕带说话人</span></label>` : ''}<button class="btn sm" type="button" id="fr" aria-expanded="false">${I.find}查找替换</button>${exportMenu(j.id)}</div>
       </div>
       <div class="frbar" id="frbar" hidden>
         <input class="field" id="f1" placeholder="查找" aria-label="查找"><input class="field" id="f2" placeholder="替换为" aria-label="替换为"><button class="btn sm" type="button" id="frgo">全部替换</button>
       </div>
+      <div class="trbar" id="trbar" hidden></div>
       ${tipSeen('review') ? '' : `<div class="tip"><span>${Object.entries(TAGS).map(([k, l]) => `<span class="stt ${stc(k)}"><i class="dot"></i>${l}</span>`).join('')}　点一条，左边会列出各模型的写法，可以一键采用；先看<b>存疑</b>的就行。</span><button class="x" type="button" id="tiprev" aria-label="关掉提示">${I.x}</button></div>`}
       <div class="list" id="list"></div>
     </section>
@@ -550,7 +616,7 @@ async function renderReview() {
     moveHead();
     if (S.stopAt != null && m.currentTime >= S.stopAt) { m.pause(); S.stopAt = null; }  // 播放这一条：到出点停
     const seg = j.segments.find((s) => m.currentTime >= s.a && m.currentTime < s.b);
-    if (seg && seg.id !== S.sel && !m.paused) select(seg.id, false);
+    if (seg && seg.id !== S.sel && !m.paused) select(seg.id, false, !!(document.activeElement && document.activeElement.closest('.trx')));
   };
   $('#jobsel').onchange = async (e) => { await openJob(e.target.value); renderReview(); };
   if ($('#tiprev')) $('#tiprev').onclick = (e) => { tipHide('review'); e.currentTarget.parentElement.remove(); };
@@ -572,7 +638,7 @@ async function renderReview() {
     if (!f) return;
     const n = await api().replace_all(j.id, f, $('#f2').value);
     await openJob(j.id);
-    drawList(); drawCmp(); drawWave();
+    drawFilters(); drawList(); drawCmp(); drawWave(); drawTrMenu();
     toast(n ? `替换了 ${n} 处` : '没有找到');
   };
   $('#ov').onclick = (e) => {
@@ -582,7 +648,158 @@ async function renderReview() {
     if (near) select(near.id, true);
   };
   bindExport($('.e-bar'));
-  drawFilters(); drawList(); drawCmp(); drawWave();
+  bindTrMenu();
+  drawFilters(); drawTrView(); drawList(); drawCmp(); drawWave(); drawTrBar();
+}
+
+/* ---------- 翻译：顶部的菜单、进度条和 Agent 粘贴 ---------- */
+function trMenu() {
+  return `<details class="menu trm" id="trm"><summary class="btn sm" id="trsum">${I.tr}翻译<b class="trn mono" id="trn" hidden></b></summary><div class="menu-pop trpop" id="trpop"></div></details>`;
+}
+
+/* 按句（同一句拆出来的几条 src 相同）分组 */
+function trGroups() {
+  const out = [];
+  for (const s of S.job.segments) {
+    const last = out[out.length - 1];
+    if (last && s.src && last[last.length - 1].src === s.src) last.push(s); else out.push([s]);
+  }
+  return out;
+}
+
+function trEngineName(k) {
+  if (k === 'proof') return `校对 AI · ${proofName()}`;
+  if (k === 'baidu') return '百度翻译' + (S.cfg && S.cfg.has_tr_key ? '' : '（还没填密钥）');
+  return '谷歌翻译';
+}
+
+const TR_DESC = {
+  proof: () => (agentMode()
+    ? '会给出提示词，复制给你的 Agent，再把回复粘贴回来。沿用这次转写的大纲、词库和文件名，人名和术语前后一致。'
+    : `沿用这次转写的大纲、词库和文件名，人名和术语前后一致，并按拆好的条数分段。会把字幕文字发给 ${proofName()}。`),
+  google: () => '免费、不用密钥。不是官方接口，可能限流；在中国大陆一般要能访问谷歌。词库里的词原样保留，没保住的标成存疑。会把字幕文字发给谷歌。',
+  baidu: () => '要在设置里填百度翻译开放平台的 APP ID 和密钥，中国大陆能直接用，个人认证后每月有免费额度。词库里的词原样保留，没保住的标成存疑。',
+};
+
+function drawTrMenu() {
+  const pop = $('#trpop');
+  if (!pop || !S.job) return;
+  const j = S.job;
+  const target = S.trTarget || j.tr_lang || j.tr_target || 'zh';
+  const eng = S.trEngine || (S.cfg && S.cfg.tr_engine) || 'proof';
+  const gs = trGroups();
+  const stale = gs.filter((g) => g.some((s) => s.tr_stale)).length;
+  const fresh = gs.filter((g) => !g.some((s) => 'tr' in s)).length;
+  const switching = hasTr() && j.tr_lang && j.tr_lang !== target;  // 换了目标语言：全部重翻
+  const n = $('#trn');
+  n.hidden = !stale;
+  n.textContent = stale;
+  $('#trsum').title = stale ? `${stale} 句原文改过了，需要重翻` : '把字幕翻成中文或日语，校对页对照修改，导出双语字幕';
+  const busy = S.trRunning ? 'disabled' : '';
+  pop.innerHTML = `
+    <div class="lab"><span>翻成</span><div class="seg small" role="group" aria-label="目标语言">${Object.entries(TR_LANG).map(([k, l]) => `<button type="button" class="${target === k ? 'on' : ''}" aria-pressed="${target === k}" data-trt="${k}">${l}</button>`).join('')}</div></div>
+    <label class="lab"><span>翻译方式</span><select class="field" id="treng">${Object.keys(TR_DESC).map((k) => `<option value="${k}" ${k === eng ? 'selected' : ''}>${esc(trEngineName(k))}</option>`).join('')}</select></label>
+    <p>${esc(TR_DESC[eng]())}${eng === 'baidu' && !S.cfg.has_tr_key ? ' <a class="ilink" href="#settings">去设置</a>' : ''}</p>
+    <p>已经是${TR_LANG[target]}的句子原样保留，不送去翻译。</p>
+    ${switching
+    ? `<button class="btn sm solid" type="button" data-tro="all" ${busy}>全部改翻成${TR_LANG[target]}</button>`
+    : `<button class="btn sm solid" type="button" data-tro="new" ${busy || (hasTr() && !fresh && !stale) ? 'disabled' : ''}>${hasTr() ? (fresh + stale ? `翻译 ${fresh + stale} 句（没翻过的和需要重翻的）` : '都翻译过了') : `翻译全部 ${gs.length} 句`}</button>
+      ${stale ? `<button class="btn sm" type="button" data-tro="stale" ${busy}>只重翻需要重翻的 ${stale} 句</button>` : ''}
+      ${hasTr() ? `<button class="btn sm ghost" type="button" data-tro="all" ${busy}>全部重新翻译</button>` : ''}`}`;
+  $$('[data-trt]', pop).forEach((b) => { b.onclick = (e) => { e.stopPropagation(); S.trTarget = b.dataset.trt; drawTrMenu(); }; });
+  $('#treng').onchange = async (e) => { S.trEngine = e.target.value; S.cfg.tr_engine = e.target.value; await api().save_config({ tr_engine: e.target.value }); drawTrMenu(); };
+  $$('[data-tro]', pop).forEach((b) => {
+    b.onclick = () => {
+      if (b.dataset.tro === 'all' && hasTr() && !confirm('已经翻好的和手动改过的译文都会重新翻译，确定吗？')) return;
+      startTr({ only: b.dataset.tro });
+    };
+  });
+}
+
+function bindTrMenu() {
+  const m = $('#trm');
+  if (!m) return;
+  m.ontoggle = () => { if (m.open) { $$('details.menu').forEach((o) => { if (o !== m) o.open = false; }); drawTrMenu(); } };
+  drawTrMenu();
+}
+
+async function startTr({ only = 'new', ids = null } = {}) {
+  const j = S.job;
+  const target = S.trTarget || j.tr_lang || j.tr_target || 'zh';
+  const r = await api().translate_start(j.id, target, only, ids, S.trEngine || S.cfg.tr_engine || 'proof');
+  if (r.error) return toast(r.error);
+  if ($('#trm')) $('#trm').open = false;
+  S.trRunning = true;
+  S.trStatus = { running: true, jid: j.id, done: 0, total: 0, engine: trEngineName(S.trEngine || S.cfg.tr_engine || 'proof') };
+  drawTrBar(); drawTrMenu(); drawCmpTr();
+}
+
+/* 翻译进度条；走 Agent 时是复制提示词和粘贴回复的面板。只在状态变了时重画，免得冲掉粘贴到一半的内容 */
+async function drawTrBar() {
+  const bar = $('#trbar');
+  if (!bar || !S.job) return;
+  const st = S.trStatus || {};
+  const mine = st.running && st.jid === S.job.id;
+  const mode = !mine ? '' : st.agent ? 'agent:' + st.agent.k : 'run';
+  if (bar.dataset.mode !== mode) {
+    bar.dataset.mode = mode;
+    bar.hidden = !mine;
+    if (!mine) { bar.innerHTML = ''; return; }
+    if (st.agent) {
+      bar.innerHTML = `<div class="trb-ag">
+        <div class="trb-h"><b>翻译：等你粘贴 Agent 的回复</b><button class="btn sm ghost" type="button" data-trstop>取消翻译</button></div>
+        <p>把提示词复制给你的 Agent，等它回复完，把回复整段粘贴到下面，程序会先检查格式。<span class="faint" id="tragsize"></span></p>
+        <div class="ag-bar"><button class="btn sm solid" type="button" id="tragcopy">复制提示词</button><textarea class="field ag-prompt" id="tragprompt" rows="1" readonly aria-label="提示词"></textarea></div>
+        <textarea class="field ag-in" id="tragin" placeholder="把 Agent 的回复粘贴到这里" aria-label="Agent 的回复"></textarea>
+        <p class="err" id="tragerr" hidden></p>
+        <div class="ag-bar"><button class="btn sm solid" type="button" id="tragsend">提交</button></div></div>`;
+      const r = await api().translate_prompt();
+      if (r && r.k === st.agent.k) {
+        $('#tragprompt').value = r.prompt;
+        $('#tragsize').textContent = `提示词约 ${r.prompt.length.toLocaleString()} 字。`;
+        $('#tragcopy').onclick = async () => { toast(await copyText(r.prompt, $('#tragprompt')) ? '已复制提示词' : '复制失败，请在框里全选后手动复制'); };
+      }
+      $('#tragsend').onclick = async (e) => {
+        const text = $('#tragin').value.trim(), err = $('#tragerr');
+        if (!text) { err.hidden = false; err.textContent = '先把 Agent 的回复粘贴进来'; return; }
+        e.target.classList.add('busy');
+        const res = await api().translate_submit(text);
+        e.target.classList.remove('busy');
+        if (res.error) { err.hidden = false; err.textContent = '没能识别：' + res.error; return; }
+        toast('已收到译文');
+      };
+    } else {
+      bar.innerHTML = `<div class="trb-run"><span class="trb-t" id="trbt"></span><div class="bar" aria-hidden="true"><i id="trbi"></i></div><button class="btn sm ghost" type="button" data-trstop>取消</button></div>`;
+    }
+    const stop = $('[data-trstop]', bar);
+    if (stop) stop.onclick = async () => { await api().translate_cancel(); };
+  }
+  if (mode === 'run') {
+    const pct = st.total ? st.done / st.total * 100 : 0;
+    $('#trbt').textContent = `正在用 ${st.engine || ''} 翻译` + (st.total ? ` · ${st.done} / ${st.total} 句` : '');
+    $('#trbi').style.width = Math.max(3, pct) + '%';
+  }
+}
+
+/* 翻译结束：重新读任务，告诉用户结果 */
+async function trFinished(st) {
+  const here = location.hash === '#review' && S.job && S.job.id === st.jid;
+  if (st.error) toast('翻译出错：' + st.error);
+  else if (st.result && st.result.stopped) toast('翻译已取消');
+  else if (st.result) {
+    const r = st.result;
+    const parts = [`翻好了 ${r.done + r.ask} 句`];
+    if (r.keep) parts.push(`${r.keep} 句已经是目标语言，原样保留`);
+    if (r.ask) parts.push(`${r.ask} 句存疑`);
+    if (r.failed) parts.push(`${r.failed} 句没拿到译文`);
+    toast(parts.join('，'), here || location.hash === '#review' ? null : { label: '去校对', fn: () => { location.hash = '#review'; } });
+  }
+  if (here) {
+    const keep = S.sel;
+    await openJob(S.job.id);
+    S.sel = S.job.segments.some((s) => s.id === keep) ? keep : S.sel;
+    drawFilters(); drawTrView(); drawList(); drawCmp(); drawTrMenu(); drawTrBar();
+  }
 }
 
 async function openJob(id) {
@@ -600,9 +817,29 @@ function drawFilters() {
   const items = [['all', '全部', segs.length]];
   if (n('ask')) items.push(['ask', '存疑', n('ask')]);
   if (n('fix')) items.push(['fix', '已修正', n('fix')]);
+  const nt = (st) => segs.filter((s) => trState(s) === st && trHeadOf(s) === s).length;
+  if (hasTr() && nt('stale')) items.push(['tr-stale', '需要重翻', nt('stale')]);
+  if (hasTr() && nt('ask')) items.push(['tr-ask', '译文存疑', nt('ask')]);
   if (!items.some(([id]) => id === S.flt)) S.flt = 'all';
   $('#flt').innerHTML = items.map(([id, l, c]) => `<button type="button" class="${S.flt === id ? 'on' : ''}" aria-pressed="${S.flt === id}" data-f="${id}">${l}<span class="n mono">${c}</span></button>`).join('');
   $$('[data-f]').forEach((b) => { b.onclick = () => { S.flt = b.dataset.f; drawFilters(); drawList(); }; });
+}
+
+/* 原文 / 双语 / 译文 切换，有译文时才显示 */
+function drawTrView() {
+  const box = $('#trv');
+  if (!box) return;
+  box.hidden = !hasTr();
+  if (!hasTr()) return;
+  const v = trView();
+  box.innerHTML = Object.entries(TR_VIEWS).map(([k, l]) => `<button type="button" class="${v === k ? 'on' : ''}" aria-pressed="${v === k}" data-trv="${k}">${l}</button>`).join('');
+  $$('[data-trv]').forEach((b) => {
+    b.onclick = () => {
+      S.trView = b.dataset.trv;
+      try { localStorage.setItem('tr_view', S.trView); } catch { /* 存不了就只在这次有效 */ }
+      drawTrView(); drawList(); drawSub();
+    };
+  });
 }
 
 /* 句子文字，导出时拆开的地方插一条竖线 */
@@ -616,19 +853,76 @@ function cutText(s) {
 
 async function refreshCuts() {
   const m = await api().cuts(S.job.id);
-  S.job.segments.forEach((s) => { s.cut = m[s.id] || []; });
-  drawList();
+  const stale = new Set(m.stale);
+  S.job.segments.forEach((s) => { s.cut = m.cuts[s.id] || []; s.tr_stale = stale.has(s.id); });
+  drawFilters(); drawList();
+  if (hasTr()) { drawCmpTr(); drawTrMenu(); }
+}
+
+const fltHit = (s) => S.flt === 'all' || s.status === S.flt || (S.flt.startsWith('tr-') && trState(trHeadOf(s)) === S.flt.slice(3));
+
+/* 列表里每条原文下面的译文行：可以直接改，回车或点别处保存 */
+function trLine(s) {
+  const st = trState(s);
+  const head = trHeadOf(s);
+  if (head !== s) {  // 整句译文写在这句的第一条上
+    return `<span class="trl tr-cont" lang="${trAttr()}"><span class="trx faint">↑ 和第 ${head.id} 条合用一句译文</span>${st === 'stale' ? trChip('stale') : ''}</span>`;
+  }
+  if (st === 'keep' && trView() === 'tr') return `<span class="trl tr-keep" lang="${langAttr(s.lang)}"><span class="trx">${esc(s.text)}</span>${trChip('keep')}</span>`;  // 只看译文时，原样保留的句子显示原文
+  if (st === 'keep') return `<span class="trl tr-keep"><span class="trx faint">已经是${TR_LANG[trLang()]}，不用翻译，原样保留</span></span>`;
+  const empty = st === 'none' ? '还没有翻译' : '';
+  const ph = empty ? ` data-ph="${empty}"` : '';
+  return `<span class="trl tr-${st}" lang="${trAttr()}"><span class="trx" contenteditable="plaintext-only" spellcheck="false" role="textbox" aria-label="第 ${s.id} 条的译文"${ph} data-tr="${s.id}" data-was="${esc(s.tr || '')}">${esc(s.tr || '')}</span>${st === 'ok' ? '' : trChip(st)}</span>`;
+}
+
+function rowHtml(s) {
+  const v = trView();
+  const orig = `<span class="ot">${hasSpeakers() ? `<small class="spk">${esc(speakerName(s) || '未标注')}</small>` : ''}${cutText(s)}</span>`;
+  return `<div role="button" tabindex="0" class="row ${stc(s.status)}${s.id === S.sel ? ' sel' : ''}${s.tr_stale ? ' stale' : ''}" data-id="${s.id}">
+      <span class="ix mono">${s.id}</span>
+      <span class="tc mono">${hms(s.a, true)}<br>${hms(s.b, true)}</span>
+      <span class="tx v-${v}" lang="${langAttr(s.lang)}">${v === 'tr' ? '' : orig}${v === 'orig' ? '' : trLine(s)}</span>
+      <span class="stt"><i class="dot"></i>${TAGS[s.status] || '初稿'}</span></div>`;
 }
 
 function drawList() {
-  const rows = S.job.segments.filter((s) => S.flt === 'all' || s.status === S.flt);
-  $('#list').innerHTML = rows.map((s) => `<button type="button" class="row ${stc(s.status)}${s.id === S.sel ? ' sel' : ''}" data-id="${s.id}">
-      <span class="ix mono">${s.id}</span>
-      <span class="tc mono">${hms(s.a, true)}<br>${hms(s.b, true)}</span>
-      <span class="tx" lang="${langAttr(s.lang)}">${hasSpeakers() ? `<small class="spk">${esc(speakerName(s) || '未标注')}</small>` : ''}${cutText(s)}</span>
-      <span class="stt"><i class="dot"></i>${TAGS[s.status] || '初稿'}</span></button>`).join('')
-    || '<p class="none-hit">这一类已经清空了。</p>';
-  $$('.row').forEach((r) => { r.onclick = () => select(+r.dataset.id, true); });
+  const rows = S.job.segments.filter(fltHit);
+  $('#list').innerHTML = rows.map(rowHtml).join('') || '<p class="none-hit">这一类已经清空了。</p>';
+  $$('.row').forEach((r) => {
+    r.onclick = (e) => { if (!e.target.closest('.trx[contenteditable]')) select(+r.dataset.id, true); };
+    r.onkeydown = (e) => { if (e.target === r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); select(+r.dataset.id, true); } };
+  });
+  bindTrEdits();
+}
+
+/* 列表里直接改译文：点进去时只切换选中，不重画列表（重画会丢掉光标） */
+function bindTrEdits() {
+  $$('#list .trx[contenteditable]').forEach((x) => {
+    const id = +x.dataset.tr;
+    x.onfocus = () => { if (S.sel !== id) select(id, false, true); };
+    x.onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); x.blur(); }
+      if (e.key === 'Escape') { x.textContent = x.dataset.was || ''; x.blur(); }
+    };
+    x.onblur = () => { const t = x.textContent.trim(); if (t !== (x.dataset.was || '').trim()) saveTr(id, t); };
+  });
+}
+
+async function saveTr(id, text) {
+  const out = await api().set_translation(S.job.id, id, text);
+  for (const f of out) {
+    const s = S.job.segments.find((x) => x.id === f.id);
+    if (s) { Object.assign(s, f); s.tr_stale = false; }
+  }
+  // 只换掉这几条的译文行，别处的光标不受影响
+  for (const f of out) {
+    const s = S.job.segments.find((x) => x.id === f.id);
+    const el = s && $(`.row[data-id="${s.id}"] .trl`);
+    if (el && !el.contains(document.activeElement)) el.outerHTML = trLine(s);
+  }
+  $$('.row').forEach((r) => r.classList.toggle('stale', !!(S.job.segments.find((x) => x.id === +r.dataset.id) || {}).tr_stale));
+  bindTrEdits();
+  drawFilters(); drawCmpTr(); drawSub(); drawTrMenu();
 }
 
 function current() { return S.job.segments.find((s) => s.id === S.sel) || S.job.segments[0]; }
@@ -636,8 +930,7 @@ function current() { return S.job.segments.find((s) => s.id === S.sel) || S.job.
 function drawCmp() {
   const s = current();
   if (!s) { $('#cmp').innerHTML = '<p class="faint small">这份结果没有字幕条目。</p>'; return; }
-  $('#sub').textContent = s.text;
-  $('#sub').lang = langAttr(s.lang);
+  drawSub();
   const cands = [];
   const missed = !s.qwen;  // Qwen 没识别出、由其他模型补上的一条
   const backups = [['mimo', 'MiMo'], ['whisper', 'Whisper'], ['parakeet', 'Parakeet']].filter(([k]) => s[k]);
@@ -662,12 +955,14 @@ function drawCmp() {
     ${s.why ? `<p class="why${s.status === 'fix' ? ' fix' : ''}">${esc(s.why)}</p>` : ''}
     ${rows ? `<div class="cands">${rows}</div>` : ''}
     <label class="final"><span>最终字幕</span><textarea class="field" id="final" rows="2" lang="${langAttr(s.lang)}">${esc(s.text)}</textarea></label>
+    <div id="cmptr"></div>
     <div class="tim">
       ${[['a', '入点'], ['b', '出点']].map(([k, l]) => `<div class="tim-r"><span>${l}</span><input class="field mono" data-tc="${k}" value="${hms(s[k], true)}" aria-label="${l}"><button class="btn sm" type="button" data-nudge="${k}" data-d="-0.1" aria-label="${l}提前 0.1 秒">−0.1</button><button class="btn sm" type="button" data-nudge="${k}" data-d="0.1" aria-label="${l}推后 0.1 秒">+0.1</button><button class="btn sm ghost" type="button" data-here="${k}" title="设为当前播放位置">设为播放位置</button></div>`).join('')}
     </div>
     <div class="tim-acts"><span class="dur mono">时长 ${(s.b - s.a).toFixed(2)} 秒</span><button class="btn sm" type="button" id="playseg">${I.play}播放这一条</button>${s.status === 'ask' ? '<button class="btn sm" type="button" id="ok" title="文字没问题，不用改">标为已确认</button>' : ''}<button class="btn sm ghost danger" type="button" id="del">${I.trash}删除这条</button></div>`;
   $$('[data-adopt]').forEach((b) => { b.onclick = () => setText(b.dataset.adopt); });
   $('#final').onchange = (e) => setText(e.target.value);
+  drawCmpTr();
   const m = $('#media');
   $$('[data-tc]').forEach((i) => {
     i.onchange = () => {
@@ -691,6 +986,45 @@ function drawCmp() {
     await api().rename_speaker(S.job.id, s.speaker, e.target.value);
     await reloadSpeakers();
   };
+}
+
+/* 视频上的字幕层：按切换显示原文、译文或两行（顺序跟导出的「译文在上」一致） */
+function drawSub() {
+  const s = current(), box = $('#sub');
+  if (!box) return;
+  const v = trView();
+  const o = $('#subo'), t = $('#subt');
+  o.textContent = s ? s.text : '';
+  o.lang = s ? langAttr(s.lang) : '';
+  const tr = s && v !== 'orig' && s.tr_st !== 'keep' ? trOf(s) : '';
+  t.textContent = tr;
+  t.lang = trAttr();
+  o.hidden = v === 'tr' && !!tr;
+  t.hidden = !tr;
+  box.classList.toggle('tr-top', (S.job.tr_top || 'orig') === 'tr');
+}
+
+/* 左边的译文编辑：状态、原因、重翻这一句 */
+function drawCmpTr() {
+  const box = $('#cmptr');
+  if (!box) return;
+  const s = current();
+  if (!s || !hasTr()) { box.innerHTML = ''; return; }
+  const head = trHeadOf(s), st = trState(head === s ? s : head);
+  const label = `译文（${TR_LANG[trLang()]}）`;
+  if (head !== s) {
+    box.innerHTML = `<div class="ctr"><div class="ctr-h"><span>${label}</span>${trChip(st)}</div><p class="ctr-note">这句译文没能按条分开，整句写在 <button class="ilink" type="button" id="trgo">第 ${head.id} 条</button>，导出时这句的每条都带上整句译文。</p></div>`;
+    $('#trgo').onclick = () => select(head.id, true);
+    return;
+  }
+  const by = { ai: 'AI', agent: 'Agent', google: '谷歌翻译', baidu: '百度翻译', user: '手动', keep: '' }[s.tr_by] || '';
+  const why = st === 'stale' ? '原文改过了，译文可能对不上，可以重翻这一句或者手动改。' : s.tr_why;
+  box.innerHTML = `<div class="ctr tr-${st}"><div class="ctr-h"><span>${label}</span>${trChip(st)}${by && st !== 'none' ? `<span class="faint small">${esc(by)}</span>` : ''}<button class="btn sm ghost" type="button" id="trone" ${S.trRunning ? 'disabled' : ''}>${st === 'none' ? '翻译这一句' : '重翻这一句'}</button></div>
+    ${why ? `<p class="why tr">${esc(why)}</p>` : ''}
+    ${st === 'keep' ? `<p class="ctr-note">这句已经是${TR_LANG[trLang()]}，导出双语时只出一行。要改成别的写法，直接在下面填。</p>` : ''}
+    <textarea class="field trf" id="trfinal" rows="2" lang="${trAttr()}" placeholder="还没有翻译，可以直接填写">${esc(st === 'keep' ? '' : s.tr || '')}</textarea></div>`;
+  $('#trfinal').onchange = (e) => saveTr(s.id, e.target.value.trim());
+  $('#trone').onclick = () => startTr({ ids: [s.id] });
 }
 
 function speakerBar(s) {
@@ -746,12 +1080,14 @@ async function confirmSeg() {
   drawFilters(); drawList(); drawCmp(); drawWave();
 }
 
-function select(id, seek) {
+function select(id, seek, soft) {
   S.sel = id;
   const s = current();
   const m = $('#media');
   if (seek && m) m.currentTime = s.a;
-  drawList(); drawCmp(); drawWave();
+  if (soft) $$('.row').forEach((r) => r.classList.toggle('sel', +r.dataset.id === id));  // 正在列表里改译文：不重画列表
+  else drawList();
+  drawCmp(); drawWave();
   const r = $(`.row[data-id="${id}"]`);
   if (r) r.scrollIntoView({ block: 'nearest' });
 }
@@ -950,7 +1286,7 @@ async function renderSettings() {
   const group = (role) => ms.filter((m) => m.role === role).map(card).join('');
   view.innerHTML = `
   <main class="s-grid">
-    <nav class="s-nav" aria-label="设置分类"><a href="#settings" data-j="api">校对 AI</a><a href="#settings" data-j="models">本地模型</a><a href="#settings" data-j="runtime">运行环境</a><a href="#settings" data-j="terms">校对术语</a></nav>
+    <nav class="s-nav" aria-label="设置分类"><a href="#settings" data-j="api">校对 AI</a><a href="#settings" data-j="trs">翻译</a><a href="#settings" data-j="models">本地模型</a><a href="#settings" data-j="runtime">运行环境</a><a href="#settings" data-j="terms">校对术语</a></nav>
     <div class="s-main" id="smain">
       <section class="sec" id="api">
         <div><h2>校对 AI</h2><p class="desc">开启 AI 精度优化时用来写大纲和逐句校对。只发送识别出的文字，音视频不会上传。</p></div>
@@ -975,6 +1311,26 @@ async function renderSettings() {
             <div class="key"><select class="field mono" id="pmodel" style="flex:1;min-width:220px" ${c.has_key ? '' : 'disabled'}><option>${c.has_key ? '正在获取模型列表…' : '保存密钥后从接口获取'}</option></select><button class="btn" type="button" id="mrefresh" ${c.has_key ? '' : 'disabled'}>刷新列表</button></div>
             <span class="faint small" id="mstat"></span>
           </div>`}
+        </div>
+      </section>
+      <section class="sec" id="trs">
+        <div><h2>翻译</h2><p class="desc">在校对页把字幕翻成中文或日语（只做中译日、日译中），对照修改后导出双语字幕。这里选默认的翻译方式，校对页也可以临时换。</p></div>
+        <div class="stack">
+          <div class="lab"><span>翻译方式</span><div class="seg" role="group" aria-label="翻译方式">
+            ${[['proof', '沿用校对 AI'], ['google', '谷歌翻译'], ['baidu', '百度翻译']].map(([k, l]) => `<button type="button" class="${(c.tr_engine || 'proof') === k ? 'on' : ''}" data-tre="${k}">${l}</button>`).join('')}
+          </div></div>
+          <p class="desc">${esc(TR_DESC[c.tr_engine || 'proof']())}</p>
+          ${(c.tr_engine || 'proof') === 'baidu' ? `
+          <div class="lab"><span>百度翻译开放平台（fanyi-api.baidu.com）的 APP ID 和密钥</span>
+            <div class="key">
+              <input class="field mono" id="trid" autocomplete="off" style="flex:1;min-width:160px" placeholder="${c.has_tr_key ? '已保存，填新的可替换' : 'APP ID'}" aria-label="APP ID">
+              <input class="field mono" id="trsec" type="password" autocomplete="off" style="flex:1;min-width:160px" placeholder="密钥" aria-label="密钥">
+              <button class="btn" type="button" id="trksave">保存</button>
+              ${c.has_tr_key ? '<button class="btn ghost danger" type="button" id="trkdel">删除</button>' : ''}
+            </div>
+          </div>
+          <p class="lock">${I.lock}<span>${c.has_tr_key ? 'APP ID 和密钥已用 Windows DPAPI 加密保存，只有当前 Windows 账户能解开。' : '保存后用 Windows DPAPI 加密，只有当前 Windows 账户能解开。'}在控制台开通「通用文本翻译」后能拿到 APP ID 和密钥。</span></p>` : ''}
+          <p class="faint small">免费接口不看上下文、不认词库：词库里的词会原样保留在译文里，没保住的标成存疑。校对 AI 会沿用大纲和词库，人名和术语更一致。</p>
         </div>
       </section>
       <section class="sec" id="models">
@@ -1037,6 +1393,14 @@ async function renderSettings() {
   };
   $$('[data-back]').forEach((b) => { b.onclick = async () => { await api().save_config({ gpu_backend: b.dataset.back }); showSys(b.dataset.back); renderSettings(); }; });
   $$('[data-pm]').forEach((b) => { b.onclick = async () => { await api().save_config({ proof_mode: b.dataset.pm }); renderSettings(); }; });
+  $$('[data-tre]').forEach((b) => { b.onclick = async () => { await api().save_config({ tr_engine: b.dataset.tre }); S.trEngine = null; await renderSettings(); $('#trs').scrollIntoView(); }; });
+  if ($('#trksave')) $('#trksave').onclick = async () => {
+    const r = await api().set_tr_key($('#trid').value, $('#trsec').value);
+    if (r.error) return toast(r.error);
+    toast('APP ID 和密钥已加密保存');
+    await renderSettings(); $('#trs').scrollIntoView();
+  };
+  if ($('#trkdel')) $('#trkdel').onclick = async () => { await api().delete_tr_key(); toast('已删除'); await renderSettings(); $('#trs').scrollIntoView(); };
   if (agentMode()) return;
   $('#prov').onchange = async (e) => { await api().set_provider(e.target.value); renderSettings(); };
   $('#ksave').onclick = async () => {
@@ -1297,6 +1661,13 @@ async function poll() {
     if (waiting && waiting !== S.agentSeen && location.hash !== '#progress') toast('需要把提示词复制给 Agent', { label: '去进度页', fn: () => { location.hash = '#progress'; } });
     S.agentSeen = waiting;
     if (location.hash === '#progress' && (s.running || wasRunning)) renderProgress();
+    const tr = s.translate || {}, trWas = S.trStatus && S.trStatus.running;  // 校对页的翻译
+    S.trStatus = tr; S.trRunning = !!tr.running;
+    if (location.hash === '#review' && S.job && $('#trbar')) drawTrBar();
+    const trWait = tr.agent ? tr.agent.k : null;
+    if (trWait && trWait !== S.trAgentSeen && location.hash !== '#review') toast('翻译需要把提示词复制给 Agent', { label: '去校对页', fn: () => { location.hash = '#review'; } });
+    S.trAgentSeen = trWait;
+    if (trWas && !tr.running) trFinished(tr);
     if (wasRunning && !s.running) {
       if (s.finished) S.job = null;
       if (location.hash === '#new' || location.hash === '') renderNew();

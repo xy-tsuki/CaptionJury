@@ -384,6 +384,7 @@ class Api:
         s["paused"] = self._queue.paused
         s["vram"] = self._gpu_memory() if s["running"] else None
         s["dropped"], self._dropped = self._dropped, []
+        s["translate"] = self.translate_status()  # 校对页的翻译进度，换到别的页也能提醒
         d = self._downloads.state  # 导航上的下载进度
         cur = d["current"]
         s["download"] = {"active": bool(cur or self._downloads.queue), "paused": d["paused"],

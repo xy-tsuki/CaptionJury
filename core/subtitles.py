@@ -359,7 +359,7 @@ def export(job, formats, content=None):
     content 是 orig / both / tr，不给时用任务里记的 tr_export（没有译文时总是原文）。
     """
     src = Path(job["source"])
-    content = content or job.get("tr_export") or "orig"
+    content = content or job.get("tr_export") or "both"
     if not has_translation(job):
         content = "orig"
     known = job.setdefault("exports", {})
