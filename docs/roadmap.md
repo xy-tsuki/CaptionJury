@@ -68,9 +68,10 @@
   - 结束后存成普通任务，可以补跑完整的精准流程，再进校对页修改。
 
 ## 阶段 4：分发、Mac 版和宣传
-- **Mac 版**（issue #7；Final Cut 用户都在 Mac 上，做出来面向的创作者会多很多）：
-  - 只支持苹果芯片。先在 MacBook Neo 上确认 CrispASR 能跑这几个模型（ggml 有 Metal 加速），速度和内存都能接受再继续；
-  - pywebview 和 ffmpeg 可以沿用；密钥加密从 DPAPI 换成钥匙串；运行库和模型下载要加 Mac 版本；
+- **Mac 版**（Final Cut 用户都在 Mac 上，做出来面向的创作者会多很多；排在实时转写之后，准备动手时再开 issue）：
+  - 只支持苹果芯片。先确认 CrispASR 有没有 macOS arm64 版本（没有就自己用 Metal 编译），再在 MacBook Neo 上实测各模型的速度和内存，能接受再继续；
+  - pywebview 和 ffmpeg 可以沿用；密钥加密从 DPAPI 换成钥匙串；运行库和模型下载要加 Mac 版本；`runtime.py` 在 Mac 上只有 Metal 和 CPU 两种候选；
+  - 全仓库查一遍 Windows 专用的代码（`win32`、`.exe`、`%LOCALAPPDATA%`、子进程参数），数据目录放到 `~/Library/Application Support/CaptionJury`；
   - 安装包做成 dmg。第一版不签名，README 写清楚怎么绕过 Gatekeeper 打开；以后再考虑签名和公证。
   - 和宣传同时或稍早做。
 - CrispASR 运行库放进本项目的备份，方便中国大陆下载（先确认 NVIDIA CUDA 运行库的再分发条款）。
