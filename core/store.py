@@ -35,7 +35,7 @@ DEFAULTS = {
     "proof_url": "https://api.deepseek.com",
     "proof_model": "deepseek-flash",
     "glossary": "",
-    # 翻译方式：proof 沿用校对 AI（proof_mode 决定接口还是 Agent），google 谷歌翻译，baidu 百度翻译（密钥存在 keysaidutr.key）
+    # 翻译方式：proof 沿用校对 AI（proof_mode 决定接口还是 Agent），google 谷歌翻译，baidu 百度翻译（密钥存在 keys\baidutr.key）
     "tr_engine": "proof",
     # tr_engine 是 llm（免费大模型）时用哪家、哪个模型（translate.FREE_LLM）；模型留空用默认的
     "tr_llm_provider": "siliconflow",
