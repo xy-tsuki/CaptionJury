@@ -142,19 +142,15 @@ class FakeClient:
     def __init__(self, data):
         self.data, self.sent = data, []
 
-    def get(self, url, params=None):
-        self.sent.append((url, params))
-        return FakeResp(self.data)
-
-    def post(self, url, data=None):
-        self.sent.append((url, data))
+    def post(self, url, data=None, params=None):
+        self.sent.append((url, data, params))
         return FakeResp(self.data)
 
 
 c = FakeClient([[["你好\n", "こんにちは\n"], ["谢谢", "ありがとう"]]])
 assert T.Google(c).lines(["こんにちは", "ありがとう"], "ja", "zh") == ["你好", "谢谢"]
-url, params = c.sent[0]
-assert "translate.googleapis.com" in url and params["sl"] == "ja" and params["tl"] == "zh-CN" and params["q"] == "こんにちは\nありがとう"
+url, data, params = c.sent[0]
+assert "translate.googleapis.com" in url and params["sl"] == "ja" and params["tl"] == "zh-CN" and data["q"] == "こんにちは\nありがとう"
 
 b = T.Baidu("2015063000000001", "12345678", FakeClient({}))
 body = b.body("apple", "zh", "ja", salt=1435660288)

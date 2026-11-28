@@ -243,17 +243,58 @@ def restore(text, used):
 
 # ---------- 免费翻译接口 ----------
 
+class _Resp:
+    def __init__(self, status_code, body):
+        self.status_code, self.text = status_code, body.decode("utf-8", "replace")
+
+    def json(self):
+        return json.loads(self.text)
+
+
+class StdClient:
+    """用标准库 urllib 发请求。谷歌的网页接口会把 httpx 的请求当成机器人、一律回 429（2026-11 实测），urllib 和 curl 正常。"""
+
+    def __init__(self, timeout=30):
+        self.timeout = timeout
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def post(self, url, params=None, data=None):
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+        if params:
+            url += "?" + urllib.parse.urlencode(params)
+        body = urllib.parse.urlencode(data or {}).encode("utf-8")
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/x-www-form-urlencoded;charset=utf-8"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                return _Resp(r.status, r.read())
+        except urllib.error.HTTPError as e:
+            return _Resp(e.code, e.read() or b"")
+        except (urllib.error.URLError, OSError) as e:
+            raise ValueError(f"连不上：{getattr(e, 'reason', e)}") from None
+
+
 class Google:
     """谷歌翻译的网页接口（translate.googleapis.com，client=gtx）：不用密钥，但不是官方接口，可能限流，中国大陆一般连不上。"""
     name, by, chunk = "谷歌翻译", "google", 1800
     CODES = {"zh": "zh-CN", "ja": "ja"}
 
     def __init__(self, client=None):
-        self.client = client or httpx.Client(timeout=30)
+        self.client = client or StdClient()
 
     def request(self, text, src, tgt):
-        r = self.client.get("https://translate.googleapis.com/translate_a/single",
-                            params={"client": "gtx", "sl": self.CODES[src], "tl": self.CODES[tgt], "dt": "t", "q": text})
+        # 原文放在 POST 正文里，一批几千字也不会超出网址长度
+        try:
+            r = self.client.post("https://translate.googleapis.com/translate_a/single",
+                                 params={"client": "gtx", "sl": self.CODES[src], "tl": self.CODES[tgt], "dt": "t"}, data={"q": text})
+        except ValueError as e:
+            raise ValueError(f"谷歌翻译{e}（中国大陆一般要能访问谷歌才能用）") from None
         if r.status_code >= 400:
             raise ValueError(f"谷歌翻译返回 {r.status_code}" + ("（请求太频繁，过一会儿再试）" if r.status_code == 429 else ""))
         return self.parse(r.json())
