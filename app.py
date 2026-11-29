@@ -598,13 +598,16 @@ class Api:
             return False
         if self._overlay:
             return True
-        # 先隐藏着建，加载完按物理像素摆好位置再显示（core/winpos.py：混合缩放的多屏下 pywebview 的坐标换算会把窗口放到屏幕外）。
+        # 窗口一出现就按物理像素摆到该放的地方（core/winpos.py：混合缩放的多屏下 pywebview 的坐标换算会把窗口放到屏幕外）。
+        # 不能用 hidden=True 建：pywebview 的透明窗口靠“先显示再隐藏、开始加载时再显示”这套流程，隐藏着建会丢掉透明，
+        # 变成一整块灰底、圆角外露白边。
         # easy_drag 关掉：只有字幕区（.pywebview-drag-region）能拖，右下角的拉伸手柄要自己处理鼠标
         self._ov_hwnd = None
         self._overlay = webview.create_window("实时字幕", self._url + "overlay.html", js_api=self, width=winpos.SIZE[0],
-                                              height=winpos.SIZE[1], hidden=True, on_top=True, frameless=True, easy_drag=False,
+                                              height=winpos.SIZE[1], on_top=True, frameless=True, easy_drag=False,
                                               transparent=True, background_color="#000000", min_size=OVERLAY_MIN)
         ev = self._overlay.events
+        ev.shown += self._overlay_loaded
         ev.loaded += self._overlay_loaded
         ev.moved += self._overlay_track
         ev.resized += self._overlay_track
@@ -612,14 +615,14 @@ class Api:
         return True
 
     def _overlay_loaded(self):
+        """窗口出现（shown）或页面加载完（loaded）时摆位置，哪个先到用哪个，只摆一次。"""
         w = self._overlay
-        if not w or self._ov_hwnd:
+        if not w or self._ov_hwnd or not w.native:
             return
         self._ov_hwnd = w.native.Handle.ToInt32()
         saved = (store.load_config().get("live") or {}).get("overlay_rect")
         self._ov_rect = winpos.place(saved, winpos.monitors())
         winpos.set_rect(self._ov_hwnd, self._ov_rect)
-        w.show()
 
     def _overlay_track(self, *_):
         """移动或改大小后记下窗口的物理像素矩形，关掉时存进设置。"""
