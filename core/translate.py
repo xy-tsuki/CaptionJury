@@ -34,6 +34,7 @@ COMMAS = "，、,；;：:"
 CUT_AFTER = set(ENDS + COMMAS + " 　」』）)")
 AI_BATCH = 40  # 走接口时每次请求翻译多少句；交给 Agent 时全文一次给完
 CONTEXT = 3
+CACHE_MAX = 3000  # ai_translate.json 里最多存多少句的译文（至少是任务句数的 3 倍）
 WORKERS = 4
 
 # 翻译方式：proof 沿用设置里的校对 AI（proof_mode 决定走接口还是复制给 Agent）
@@ -761,6 +762,14 @@ def fingerprint(*parts):
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:24]
 
 
+def row_key(row, base, cfg):
+    """一句的缓存键：原文、分段、说话人，加上目标语言、源文件名、大纲、词库和用的哪家模型。不含编号和前后文，
+    所以只翻一句、或者前后的句子改了，没变的句子照样沿用。"""
+    return fingerprint("tr-row", 3, {k: row[k] for k in ("text", "parts", "speaker") if k in row},
+                       base.get("target"), base.get("title"), base.get("outline"), base.get("glossary"),
+                       cfg.get("proof_mode"), cfg.get("proof_provider"), cfg.get("proof_model"))
+
+
 # ---------- 整个任务 ----------
 
 def pick(segs, target, only="new", ids=None):
@@ -783,11 +792,13 @@ def pick(segs, target, only="new", ids=None):
     return out
 
 
-def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, report=None, by="ai", batch=AI_BATCH):
+def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, report=None, by="ai", batch=AI_BATCH,
+        fresh=False):
     """翻译 job 里 todo 这些句子，结果写进 job["segments"]，返回 {"done", "keep", "ask", "failed"}。
 
     engine 是 "proof"（chat 是 deepseek.Chat 或 Agent）或免费接口的实例（Google / Baidu）。
-    cache 是 (读, 写) 两个函数，AI 翻译时按指纹沿用上次的结果；report(已完成, 总数) 报进度。
+    cache 是 (读, 写) 两个函数：读() 返回上次存的 dict（没有时 None），写(dict) 整个存回去。AI 翻译按句沿用上次的结果，
+    每翻完一批就存；fresh=True（「全部重新翻译」）时不沿用，照样存。report(已完成, 总数) 报进度。
     """
     job["tr_lang"] = target
     gs = groups(job["segments"])
@@ -804,28 +815,35 @@ def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, repor
     terms = deepseek.glossary(cfg)
     if engine == "proof":
         payload = ai_payload(job, cfg, send, gs, target)
-        key = fingerprint("translate", 2, payload, cfg.get("proof_mode"), cfg.get("proof_provider"), cfg.get("proof_model"))
-        saved = cache[0](key) if cache else None
-        got = {int(k): v for k, v in (saved or {}).items()}
+        base = {k: v for k, v in payload.items() if k != "rows"}
+        store = (cache[0]() if cache else None) or {}
+        rows_c = store.setdefault("rows", {})
+        keys = {r["id"]: row_key(r, base, cfg) for r in payload["rows"]}
+        got = {} if fresh else {sid: rows_c[k] for sid, k in keys.items() if k in rows_c}
         lines = {i + 1: full_text(g).strip() for i, g in enumerate(gs)}
         finished = set(got)
 
-        def on_batch(items):  # 每翻完一批报一次进度，不然长视频翻几分钟进度条一直不动
+        def save(items):
+            for sid, it in items.items():
+                if sid in keys:
+                    rows_c.pop(keys[sid], None)  # 删了再放，最近用过的排在后面
+                    rows_c[keys[sid]] = it
+            for k in list(rows_c)[:max(0, len(rows_c) - max(CACHE_MAX, 3 * len(gs)))]:  # 改过多次的旧写法不留太多
+                rows_c.pop(k)
+            if cache:
+                cache[1](store)
+
+        def on_batch(items):  # 每翻完一批就存一次、报一次进度：中途取消或出错，翻好的不白翻
             finished.update(items)
+            save(items)
             if report:
                 report(len(keep) + len(finished), len(todo))
-        if saved is None:
-            got = ai(chat, payload, lines, batch, on_batch)
-        elif chat is not None and chat.batch:  # 走接口时，上次没翻成的句子和没分好段的补上（Agent 不再追问）
-            left = [r for r in payload["rows"] if r["id"] not in got]
-            n = len(got)
-            if left:
-                on_batch({})
-                got.update(ai(chat, dict(payload, rows=left), lines, batch, on_batch))
-            if ai_parts(chat, payload["rows"], got) or len(got) != n:
-                saved = None
-        if cache and saved is None:
-            cache[1](key, got)
+        left = [r for r in payload["rows"] if r["id"] not in got]
+        if left and chat is not None:
+            on_batch({})
+            got.update(ai(chat, dict(payload, rows=left), lines, batch, on_batch))
+        if chat is not None and chat.batch and ai_parts(chat, payload["rows"], got):  # 沿用的结果没分好段的也补上
+            save(got)
         for i in send:
             item = got.get(i + 1)
             if not item:

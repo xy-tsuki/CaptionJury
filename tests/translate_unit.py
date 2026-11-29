@@ -1,5 +1,6 @@
 """翻译和双语字幕：分段、需要重翻、术语保护、免费接口的请求和解析、AI 翻译的校验、导出格式。不用网络和模型。"""
 import hashlib
+import json
 import os
 import sys
 
@@ -293,7 +294,18 @@ assert got[9]["parts"] == ["译文", "第9句话"] and "split" in fc.calls  # �
 
 # 沿用缓存时，上次没翻成的句子补上，不重翻已有的
 job3 = {"name": "x.mp4", "segments": [seg(1, "今日はいい天気", 0, 2, "ja"), seg(2, "公園まで", 2, 3, "ja")]}
-saved3 = {}
+class Box:
+    """假的 ai_translate.json：存进去的过一遍 JSON（和真的一样）。"""
+
+    def __init__(self):
+        self.data = None
+        self.pair = (lambda: json.loads(json.dumps(self.data)) if self.data else None, self.put)
+
+    def put(self, d):
+        self.data = json.loads(json.dumps(d, ensure_ascii=False))
+
+
+saved3 = Box()
 cfg3 = {"glossary": "", "proof_mode": "api"}
 
 
@@ -308,10 +320,10 @@ class HalfChat:
         return {"items": [{"id": r["id"], "text": zh(r["text"])} for r in payload["segments"] if r["id"] in self.ids]}, "raw"
 
 
-st = T.run(job3, cfg3, "zh", "proof", [0, 1], chat=HalfChat({1}), cache=(saved3.get, saved3.__setitem__))
+st = T.run(job3, cfg3, "zh", "proof", [0, 1], chat=HalfChat({1}), cache=saved3.pair)
 assert st["failed"] == 1
 hc = HalfChat({1, 2})
-st = T.run(job3, cfg3, "zh", "proof", [0, 1], chat=hc, cache=(saved3.get, saved3.__setitem__))
+st = T.run(job3, cfg3, "zh", "proof", [0, 1], chat=hc, cache=saved3.pair)
 assert st["failed"] == 0 and hc.asked[0] == [2] and job3["segments"][1]["tr"] == "到公园"
 
 
@@ -340,9 +352,9 @@ job = {"name": "配信 星街すいせい.mp4", "outline": "大纲", "lang": "mi
     seg(5, "それな", 8, 9, "zh")]}
 cfg = {"glossary": "星街すいせい", "proof_mode": "api", "proof_provider": "deepseek", "proof_model": "m"}
 chat = FakeChat()
-saved = {}
+saved = Box()
 todo = T.pick(job["segments"], "zh")
-stats = T.run(job, cfg, "zh", "proof", todo, chat=chat, cache=(saved.get, saved.__setitem__))
+stats = T.run(job, cfg, "zh", "proof", todo, chat=chat, cache=saved.pair)
 segs = job["segments"]
 assert job["tr_lang"] == "zh"
 assert segs[1]["tr"] == "这句是中文。" and segs[1]["tr_st"] == "keep"  # 已经是中文：原样保留
@@ -353,10 +365,10 @@ assert stats == {"done": 2, "keep": 1, "ask": 1, "failed": 0}, stats
 first = chat.asked[0][0]
 assert first["title"] == "配信 星街すいせい" and first["glossary"] == ["星街すいせい"] and first["target"] == "中文"
 assert first["segments"][1]["parts"] == ["散歩に行こう、", "公園まで"]
-assert len(saved) == 1
+assert len(saved.data["rows"]) == 3
 # 同样的输入再翻一次：沿用存下来的结果，不再请求
 chat2 = FakeChat()
-T.run(job, cfg, "zh", "proof", todo, chat=chat2, cache=(saved.get, saved.__setitem__))
+T.run(job, cfg, "zh", "proof", todo, chat=chat2, cache=saved.pair)
 assert not chat2.asked
 
 # 免费接口翻整个任务
@@ -423,3 +435,40 @@ T.run(job_p, {"glossary": "", "proof_mode": "api"}, "zh", "proof", list(range(5)
       report=lambda d, t: seen_p.append(d), batch=2)
 assert seen_p[0] == 0 and len(seen_p) >= 4 and seen_p[-1] == 5 and seen_p == sorted(seen_p), seen_p
 print("progress ok")
+
+# 翻到一半出错：已经翻完的批存进了缓存，下次只翻剩下的；「全部重新翻译」(fresh) 不沿用
+class Stop(Exception):
+    pass
+
+
+class DieChat:
+    batch, attempts = 2, 1
+
+    def __init__(self, die_after):
+        self.n, self.die_after, self.asked = 0, die_after, []
+
+    def ask(self, system, payload, history=()):
+        self.n += 1
+        if self.n > self.die_after:
+            raise Stop()
+        self.asked.append([r["id"] for r in payload["segments"]])
+        return {"items": [{"id": r["id"], "text": "今天天气好" + str(r["id"])} for r in payload["segments"]]}, "raw"
+
+
+T.WORKERS, workers = 1, T.WORKERS  # 一批一批按顺序跑，才知道死在哪
+job_d = {"name": "x.mp4", "segments": [seg(i, f"今日はいい天気{i}です", i, i + 1, "ja") for i in range(1, 6)]}
+box_d = Box()
+try:
+    T.run(job_d, {"glossary": "", "proof_mode": "api"}, "zh", "proof", list(range(5)), chat=DieChat(2), cache=box_d.pair, batch=2)
+    raise AssertionError("应该出错")
+except Stop:
+    pass
+assert len(box_d.data["rows"]) == 4  # 前两批（4 句）存下来了
+dc = DieChat(9)
+st = T.run(job_d, {"glossary": "", "proof_mode": "api"}, "zh", "proof", list(range(5)), chat=dc, cache=box_d.pair, batch=2)
+assert dc.asked == [[5]] and st["failed"] == 0, dc.asked
+dc = DieChat(9)
+T.run(job_d, {"glossary": "", "proof_mode": "api"}, "zh", "proof", list(range(5)), chat=dc, cache=box_d.pair, batch=2, fresh=True)
+assert sum(map(len, dc.asked)) == 5
+T.WORKERS = workers
+print("cache ok")

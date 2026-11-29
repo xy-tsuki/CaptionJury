@@ -172,24 +172,26 @@ class Translator:
         label = (deepseek.label(cfg) if engine == "proof" else deepseek.label(llm_cfg(cfg)) if engine == "llm"
                  else translate.ENGINES[engine])
         self.state = {"running": True, "jid": jid, "done": 0, "total": len(todo), "engine": label, "error": None, "result": None}
-        threading.Thread(target=self._run, args=(jid, target, todo, engine, cfg), daemon=True).start()
+        threading.Thread(target=self._run, args=(jid, target, todo, engine, cfg, only == "all"), daemon=True).start()
         return None
 
-    def _run(self, jid, target, todo, engine, cfg):
+    def _run(self, jid, target, todo, engine, cfg, fresh=False):
         job = store.load_job(jid)
         cfg["glossary"] = "\n".join(dict.fromkeys(deepseek.glossary(cfg) + list(job.get("terms") or [])))  # 这次转写的词库
         d = store.JOBS / jid
         cache_file = d / "ai_translate.json"
 
-        def read(key):  # 断点续跑：同样的输入沿用上次 AI 翻好的结果，不再花钱、不用再粘贴
+        def read():  # 按句存的 AI 译文：同样的句子沿用上次翻好的，不再花钱、不用再粘贴；中途取消的也接着用
             try:
                 saved = json.loads(cache_file.read_text(encoding="utf-8"))
-                return saved["items"] if saved.get("key") == key else None
-            except (OSError, ValueError, KeyError):
+                return saved if isinstance(saved.get("rows"), dict) else None  # 旧版按整次请求存的不认
+            except (OSError, ValueError, AttributeError):
                 return None
 
-        def write(key, items):
-            cache_file.write_text(json.dumps({"key": key, "items": items}, ensure_ascii=False), encoding="utf-8")
+        def write(data):  # 先写临时文件再换名，存到一半被打断也不会留下坏文件
+            tmp = cache_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, cache_file)
 
         def report(done, total):
             self.state.update(done=done, total=total)
@@ -200,13 +202,13 @@ class Translator:
                 agent = cfg.get("proof_mode") == "agent"
                 chat = self if agent else deepseek.Chat(cfg, store.get_key())
                 stats = translate.run(job, cfg, target, "proof", todo, chat=chat, cache=(read, write), check=self.check,
-                                      report=report, by="agent" if agent else "ai")
+                                      report=report, by="agent" if agent else "ai", fresh=fresh)
             elif engine == "llm":  # 免费大模型：和校对 AI 同一套提示词，只是换了服务商和模型，每批少一点
                 lc = llm_cfg(cfg)
                 chat = deepseek.Chat(lc, store.get_key(lc["proof_provider"]))
                 chat.max_tokens = translate.LLM_MAX_TOKENS
                 stats = translate.run(job, lc, target, "proof", todo, chat=chat, cache=(read, write), check=self.check,
-                                      report=report, by="llm", batch=translate.LLM_BATCH)
+                                      report=report, by="llm", batch=translate.LLM_BATCH, fresh=fresh)
             else:
                 if engine == "baidu":
                     appid, _, secret = (store.get_key(TR_KEY) or "").partition("\n")

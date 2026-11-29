@@ -124,10 +124,21 @@ segs = api.job(jid2)["segments"]
 assert segs[0]["tr"] == "你好。" and segs[0]["tr_by"] == "agent"
 assert segs[1]["tr_st"] == "ask" and segs[1]["tr_why"] == "拿不准"
 assert (store.JOBS / jid2 / "ai_translate.json").is_file()
-# 同样的输入再翻：沿用上次的结果，不用再粘贴
-assert api.translate_start(jid2, "zh", "all") == {}
+# 同样的句子再翻（只翻一句）：按句沿用上次的结果，不用再粘贴
+assert api.translate_start(jid2, "zh", "new", [2]) == {}
 st = wait(api)
 assert st["error"] is None and api.translate_prompt() is None
+assert api.job(jid2)["segments"][1]["tr"] == "谢谢。"
+# 「全部重新翻译」不沿用：要重新粘贴
+assert api.translate_start(jid2, "zh", "all") == {}
+for _ in range(100):
+    p = api.translate_prompt()
+    if p:
+        break
+    time.sleep(0.05)
+assert p
+api.translate_cancel()
+assert wait(api)["result"] == {"stopped": True}
 
 # 百度翻译没有密钥时直接提示
 store.save_config({"tr_engine": "baidu"})
