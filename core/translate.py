@@ -24,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import httpx
 
-from . import deepseek, subtitles
+from . import deepseek, subtitles, words
 
 LANG_NAME = {"zh": "中文", "ja": "日语"}
 KANA = re.compile(r"[぀-ヿ]")
@@ -182,6 +182,8 @@ def _cut_score(text, p):
     n = len(text)
     s = subtitles._score(text, [None] * n, p, n) + abs(p - n / 2) / n * 2  # 去掉它自带的“越靠中间越好”
     prev, cur = text[p - 1], text[p]
+    if words.bounds(text) is not None:  # 有分词器时 subtitles._score 已经按词的分界打过分，只补短语开头
+        return s + (1.5 if subtitles._kind(prev) == subtitles._kind(cur) == "han" and cur in ZH_START else 0)
     if subtitles._kind(prev) == subtitles._kind(cur) == "han" and not KANA.search(text):
         if any(text.startswith(w, p - k) for w in ZH_WORDS for k in range(1, len(w)) if p - k >= 0):
             s -= 4

@@ -17,7 +17,7 @@ from webview.dom import DOMEventHandler
 
 import queue
 
-from core import bench, deepseek, download, lines, models, pipeline, runtime, store, subtitles, translate
+from core import bench, deepseek, download, lines, models, pipeline, runtime, store, subtitles, translate, words
 from core.version import VERSION
 
 # 打包成 exe 后，界面文件在 PyInstaller 解出的目录（sys._MEIPASS）里
@@ -816,6 +816,7 @@ class Api:
 
 def main():
     api = Api()
+    words.warm()  # 分词词典在后台先读好，打开任务按字数拆条时不用等
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/{TOKEN}/"

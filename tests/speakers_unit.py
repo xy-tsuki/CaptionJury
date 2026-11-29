@@ -123,6 +123,23 @@ assert cut("なんかお葬式いいなって思う。") == ["なんかお葬式
 assert cut("如果明天下雨的话我们就改到下周再去吧") == ["如果明天下雨的话", "我们就改到下周再去吧"]
 assert cut("我觉得这个方案其实还不错但是价格有点贵", 14) == ["我觉得这个方案其实还不错", "但是价格有点贵"]
 assert cut("シノギありがとうございます。") == ["シノギ", "ありがとうございます。"]
+# 有分词器时不切在词中间（以前会切出「麦当|劳」「ファームウェアエ|ンジニア」「Gene On|tology」）
+from core import words  # noqa: E402
+assert words.bounds("为什么他们去麦当劳") and 8 not in words.bounds("为什么他们去麦当劳")
+assert cut("为什么他们去麦当劳连手套都没有？") == ["为什么他们去麦当劳", "连手套都没有？"]
+assert "ファームウェアエンジニアリング" in "|".join(cut("ということでね、ファームウェアエンジニアリングというねタイトルで", 18))
+assert not any(x.endswith("Gene On") for x in cut("まあ Gene Ontology という解析なんですけど、"))
+assert cut("はい。じゃあ行きましょうか。はい。") == ["はい。", "じゃあ行きましょうか。", "はい。"]
+# 条数尽量少：28 个字、每条 12 字时切 3 条，不因为一刀一刀地切而多出一条
+assert len(cut("いつもなんかキモいとかさつまんないとか私に言ってきてさ")) == 3
+# 分词器不能用时退回按字形猜的规则，照样能切
+words._broken, saved = True, words._tiny
+words._tiny = None
+words.bounds.cache_clear()
+assert cut("如果明天下雨的话我们就改到下周再去吧") == ["如果明天下雨的话", "我们就改到下周再去吧"]
+assert cut("シノギありがとうございます。") == ["シノギ", "ありがとうございます。"]
+words._broken, words._tiny = False, saved
+words.bounds.cache_clear()
 # 改过的字对不上 Qwen 时，拆开处用按字数估的时间
 assert subtitles.char_times("东京塔很高", "东经他很高", [0, 1, 2, 3, 4]) == [0, None, None, 3, 4]
 # 不同用途的字数上限
