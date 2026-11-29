@@ -22,6 +22,7 @@ from core.version import VERSION
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 UI = ROOT / "ui"
 TOKEN = secrets.token_urlsafe(16)
+OVERLAY_MIN = (320, 70)  # 悬浮字幕窗最小的宽和高
 NO_WINDOW = 0x08000000
 MIN_LEN = 0.2  # 一条字幕最短 0.2 秒
 MEDIA_EXT = "*.mp4;*.mkv;*.mov;*.webm;*.avi;*.ts;*.wav;*.mp3;*.flac;*.m4a;*.aac;*.ogg;*.opus"
@@ -89,6 +90,7 @@ class Api:
         self._downloads = download.Downloader(store.load_config, store.save_config)
         self._live = live.Session()
         self._overlay = None
+        self._ov_geom = [0, 0, 0, 0]  # 悬浮窗现在的 x, y, 宽, 高；关掉时存进设置 live.overlay
         self._url = ""
 
     # ---------- files ----------
@@ -573,9 +575,9 @@ class Api:
         return self._live.status(since, rev)
 
     def live_caption(self):
-        """悬浮窗要显示的：最近两段文字、正在说的草稿，以及字号和透明度。"""
+        """悬浮窗要显示的：最近几条文字（最多 3 条，显示几行看样式里的 lines）、正在说的草稿，以及样式。"""
         s = self._live.state
-        return {"items": [x["text"] for x in s["items"][-2:]], "draft": (s["draft"] or {}).get("text", ""),
+        return {"items": [x["text"] for x in s["items"][-3:]], "draft": (s["draft"] or {}).get("text", ""),
                 "phase": s["phase"], "style": live.style(store.load_config())}
 
     def live_style(self, changes):
@@ -589,19 +591,46 @@ class Api:
         if not on:
             if self._overlay:
                 w, self._overlay = self._overlay, None
+                self._save_geom()
                 w.destroy()
             return False
         if self._overlay:
             return True
-        scr = webview.screens[0] if webview.screens else None
-        w, h = 960, 150
-        x = (scr.width - w) // 2 if scr else None
-        y = scr.height - h - 90 if scr else None
+        x, y, w, h = self._ov_geom = self._overlay_geom()
+        # easy_drag 关掉：只有字幕区（.pywebview-drag-region）能拖，右下角的拉伸手柄要自己处理鼠标
         self._overlay = webview.create_window("实时字幕", self._url + "overlay.html", js_api=self, width=w, height=h, x=x, y=y,
-                                              on_top=True, frameless=True, easy_drag=True, transparent=True,
-                                              background_color="#000000", min_size=(320, 80))
-        self._overlay.events.closed += lambda: setattr(self, "_overlay", None)
+                                              on_top=True, frameless=True, easy_drag=False, transparent=True,
+                                              background_color="#000000", min_size=OVERLAY_MIN)
+        ev = self._overlay.events
+        # 无边框透明窗口在 Windows 上建出来比给的尺寸小一圈（实测 500×120 变成 486×83），加载后再按原尺寸设一次
+        ev.loaded += lambda: self._overlay and self._overlay.resize(w, h)
+        ev.moved +=lambda nx, ny: self._ov_geom.__setitem__(slice(0, 2), [nx, ny])
+        ev.resized += lambda nw, nh: self._ov_geom.__setitem__(slice(2, 4), [nw, nh])
+        ev.closed += self._overlay_closed
         return True
+
+    def _overlay_geom(self):
+        """悬浮窗上次的位置和大小；第一次打开、或者上次的位置已经不在任何屏幕上（拔了副屏）时放在主屏下方正中。"""
+        g = (store.load_config().get("live") or {}).get("overlay")
+        screens = webview.screens or []
+        if g and len(g) == 4 and any(s.x <= g[0] < s.x + s.width - 40 and s.y <= g[1] < s.y + s.height - 40 for s in screens):
+            return [int(v) for v in g]
+        scr = screens[0] if screens else None
+        w, h = 960, 150
+        return [(scr.width - w) // 2 if scr else 200, scr.height - h - 90 if scr else 600, w, h]
+
+    def _save_geom(self):
+        store.save_config({"live": store.load_config().get("live", {}) | {"overlay": list(self._ov_geom)}})
+
+    def _overlay_closed(self):
+        if self._overlay:  # 用户在悬浮窗上点了 ×
+            self._overlay = None
+            self._save_geom()
+
+    def live_overlay_size(self, width, height):
+        """悬浮窗右下角手柄拖动时调：按左上角不动改大小。"""
+        if self._overlay:
+            self._overlay.resize(max(OVERLAY_MIN[0], int(width)), max(OVERLAY_MIN[1], int(height)))
 
     def setup_info(self):
         """首次运行引导页要的信息：显卡、各个运行库、必装模型是否就绪。"""

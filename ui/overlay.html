@@ -10,7 +10,10 @@ html,body{margin:0;height:100%;background:transparent;overflow:hidden;user-selec
 .cap{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;padding:10px 18px;box-sizing:border-box;background:var(--bg);border-radius:6px;
   font-family:Inter,"Noto Sans SC","Microsoft YaHei UI","Yu Gothic UI",system-ui,sans-serif;color:#fff;text-align:center;text-shadow:0 1px 3px rgba(0,0,0,.85)}
 .l{font-size:var(--size);line-height:1.35;max-width:100%;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.l.old{font-size:calc(var(--size) * .8);color:rgba(255,255,255,.72)}
+.l.old{font-size:calc(var(--size) * .8);color:rgba(255,255,255,.72);-webkit-line-clamp:1}
+.grip{position:absolute;right:0;bottom:0;width:18px;height:18px;cursor:nwse-resize;opacity:0;transition:opacity .2s;
+  background:linear-gradient(135deg,transparent 50%,rgba(255,255,255,.55) 50%,rgba(255,255,255,.55) 60%,transparent 60%,transparent 72%,rgba(255,255,255,.55) 72%,rgba(255,255,255,.55) 82%,transparent 82%)}
+body:hover .grip{opacity:1}
 .l.draft{color:rgba(255,255,255,.8)}
 .hint{font-size:14px;color:rgba(255,255,255,.7)}
 .x{position:absolute;top:6px;right:8px;width:24px;height:24px;border:0;border-radius:4px;background:rgba(0,0,0,.4);color:#fff;font-size:16px;line-height:24px;cursor:pointer;opacity:0;transition:opacity .2s}
@@ -18,8 +21,9 @@ body:hover .x{opacity:1}
 </style>
 </head>
 <body>
-<div class="cap" id="cap"><span class="hint">实时字幕会显示在这里，可以拖到任意位置</span></div>
+<div class="cap pywebview-drag-region" id="cap"><span class="hint">实时字幕会显示在这里，可以拖到任意位置</span></div>
 <button class="x" id="close" type="button" title="关掉悬浮窗" aria-label="关掉悬浮窗">×</button>
+<div class="grip" id="grip" title="拖动改大小" aria-hidden="true"></div>
 <script>
 'use strict';
 const cap = document.getElementById('cap');
@@ -30,15 +34,37 @@ async function tick() {
     const s = await window.pywebview.api.live_caption();
     document.documentElement.style.setProperty('--size', s.style.size + 'px');
     document.documentElement.style.setProperty('--bg', `rgba(20,22,26,${s.style.opacity})`);
-    // 最多两行：正在说的草稿接在最近一段后面；没有草稿时显示最近两段
-    const rows = s.draft ? [[s.items[s.items.length - 1], 'old'], [s.draft, 'draft']] : [[s.items[0], s.items.length > 1 ? 'old' : ''], [s.items[1], '']];
-    const html = rows.filter(([t]) => t).map(([t, c]) => `<div class="l ${c}">${esc(t)}</div>`).join('')
+    // 显示 lines 行：正在说的草稿放最后一行，前面是最近几条；只有最新的一行用大字
+    const n = Math.max(1, Math.min(3, s.style.lines || 2));
+    const shown = s.draft ? (n > 1 ? s.items.slice(-(n - 1)) : []).concat([s.draft]) : s.items.slice(-n);
+    const html = shown.map((t, i) => `<div class="l ${i < shown.length - 1 ? 'old' : s.draft ? 'draft' : ''}">${esc(t)}</div>`).join('')
       || `<span class="hint">${s.phase === 'loading' ? '正在加载模型…' : s.phase === 'live' ? '正在听…' : '实时字幕会显示在这里，可以拖到任意位置'}</span>`;
     if (html !== last) { cap.innerHTML = html; last = html; }
   } catch (e) { /* 窗口刚打开时接口还没就绪 */ }
   setTimeout(tick, 250);
 }
 document.getElementById('close').onclick = () => window.pywebview.api.live_overlay(false);
+// 右下角手柄：按住拖动改窗口大小（左上角不动）。每帧最多调一次接口
+(() => {
+  const grip = document.getElementById('grip');
+  let start = null, want = null, busy = false;
+  const flush = async () => {
+    if (busy || !want) return;
+    busy = true;
+    const [w, h] = want; want = null;
+    try { await window.pywebview.api.live_overlay_size(w, h); } finally { busy = false; if (want) requestAnimationFrame(flush); }
+  };
+  grip.addEventListener('mousedown', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    start = [e.screenX, e.screenY, window.innerWidth, window.innerHeight];
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!start) return;
+    want = [start[2] + e.screenX - start[0], start[3] + e.screenY - start[1]];
+    requestAnimationFrame(flush);
+  });
+  window.addEventListener('mouseup', () => { start = null; });
+})();
 window.addEventListener('pywebviewready', tick);
 </script>
 </body>

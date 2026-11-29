@@ -46,6 +46,8 @@ async function renderLive() {
           <label class="check"><input type="checkbox" id="lvov" ${LV.overlay ? 'checked' : ''}>显示置顶悬浮窗（可拖动）</label>
           <label class="lv-range"><span>字号</span><input type="range" id="lvsize" min="16" max="64" step="2" value="${LV.style.size}"><b class="mono" id="lvsizev">${LV.style.size}</b></label>
           <label class="lv-range"><span>底色</span><input type="range" id="lvop" min="0" max="1" step="0.05" value="${LV.style.opacity}"><b class="mono" id="lvopv">${Math.round(LV.style.opacity * 100)}%</b></label>
+          <div class="lv-range"><span>行数</span><div class="seg" role="group" aria-label="悬浮窗显示几行">${[1, 2, 3].map((n) => `<button type="button" class="${(LV.style.lines || 2) === n ? 'on' : ''}" aria-pressed="${(LV.style.lines || 2) === n}" data-lvlines="${n}">${n}</button>`).join('')}</div></div>
+          <span class="faint small">拖字幕移动，拖右下角改大小，位置和大小下次照旧。</span>
         </div>
       </div>
       <div class="m-go" id="lvgo"></div>
@@ -100,6 +102,12 @@ function bindLive() {
   $('#lvsize').onchange = () => style('size', Number($('#lvsize').value));
   $('#lvop').oninput = () => { $('#lvopv').textContent = Math.round($('#lvop').value * 100) + '%'; };
   $('#lvop').onchange = () => style('opacity', Number($('#lvop').value));
+  $$('[data-lvlines]').forEach((b) => {
+    b.onclick = () => {
+      $$('[data-lvlines]').forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
+      style('lines', Number(b.dataset.lvlines));
+    };
+  });
   const box = $('#lvtext');
   box.onscroll = () => { LV.follow = box.scrollTop + box.clientHeight >= box.scrollHeight - 30; };
 }
@@ -130,7 +138,7 @@ function drawGo() {
     }
   }
   $$('.m-form input, .m-form select, .m-form textarea, .m-form .seg button').forEach((el) => {
-    if (['lvov', 'lvsize', 'lvop'].includes(el.id)) return;  // 悬浮窗随时可以调
+    if (['lvov', 'lvsize', 'lvop'].includes(el.id) || el.dataset.lvlines) return;  // 悬浮窗随时可以调
     const src = ['lvmic', 'lvloop', 'lvmicdev', 'lvloopdev'].includes(el.id);  // 音源在转写中也能换，加载和保存时不行
     el.disabled = (src ? busy && LV.phase !== 'live' : busy) || (el.id === 'lvmic' && !LV.devs.mic.length) || (el.id === 'lvloop' && !LV.devs.loop.length);
   });
