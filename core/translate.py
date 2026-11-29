@@ -532,6 +532,7 @@ def machine(engine, items, terms, check=None):
 
 SYSTEM = """你是中日双语字幕的翻译。输入是一段视频已经校对好的字幕，请把每句翻译成 target 指定的语言。
 - title 是视频的文件名，常含主播名、作品名；outline 是全文大纲（可能为空）；glossary 是用户的术语表。人名、作品名、专有名词按 title、glossary 和 outline 的写法，前后译法保持一致；日语人名、作品名在中文里没有通行译名时保留原文写法。
+- names 是这个视频统一定好的专有名词译法（可能没有），原文出现这些词时照这个译，不要另起译法。
 - segments 每项是一句：id、text（原文）、可选的 speaker（说话人编号）、可选的 parts。context_before 和 context_after 只用来理解上下文，不要翻译它们，也不要列出它们的 id。
 - 译文要口语、自然、简洁，适合做字幕：保留语气和说话人的风格，不要解释、不要加注释、不要合并或拆分句子。中文用简体中文和中文标点，日语用日语的通用写法和标点。
 - 有 parts 的句子，原文在字幕里被拆成了这几条（按顺序）。请同时给出 parts：把整句译文分成同样多的段，每段对应原文那一条的意思，按目标语言的语序可以调整，但段数必须一样、每段都不能为空，几段首尾相连就是整句译文。
@@ -679,6 +680,39 @@ def _pass(fn, chunks, on_batch=None):
 
 def _cut(rows, size):
     return [rows[a:a + size] for a in range(0, len(rows), size)] if size else [rows]
+
+
+NAMES_SYSTEM = """你是中日双语字幕的翻译。lines 是一段视频的字幕原文（可能只是其中一部分），之后要翻译成 target 指定的语言。正式翻译会分成好几批同时进行，为了各批译法一致，请先找出原文里的人名、昵称、作品名、团体名、公司名、地名、专有名词和反复出现的特殊说法，定好译法。
+- title 是视频的文件名，glossary 是用户的术语表，outline 是全文大纲（可能为空），专有名词按它们的写法。
+- 日语人名、作品名在中文里没有通行译名时保留原文写法；中文人名译成日语时用汉字原样或通行写法。
+- src 必须是 lines 里原样出现过的写法（同一个词有几种写法就各列一条，译法相同）。普通词不用列，最多列 60 个。
+只输出 JSON：{"names":[{"src":"原文写法","tr":"译法"}]}"""
+NAMES_CHUNK = 6000  # 每次给多少字的原文
+NAMES_MAX = 80
+
+
+def _names_chunk(chat, base, texts):
+    reply, _ = chat.ask(NAMES_SYSTEM, dict(base, lines=texts))
+    whole = "\n".join(texts)
+    out = {}
+    for item in reply.get("names") or []:
+        if not isinstance(item, dict):
+            continue
+        src, tr = str(item.get("src") or "").strip(), str(item.get("tr") or "").strip()
+        if 2 <= len(src) <= 20 and tr and len(tr) <= 30 and src in whole and not JSON_JUNK.search(tr):
+            out[src] = tr
+    return out
+
+
+def names(chat, base, texts):
+    """先从全文挑出专有名词、定好译法，返回 [{"src", "tr"}]。分批并发翻译时各批看不到别的批怎么译，
+    词库里没有的人名、作品名会这批译成 A、那批译成 B，所以先统一定下来交给每一批。出错时返回空列表。"""
+    base = {k: base[k] for k in ("target", "title", "outline", "glossary") if k in base}
+    try:
+        got, _ = _pass(lambda idx: _names_chunk(chat, base, [texts[i] for i in idx]), _chunks(texts, NAMES_CHUNK))
+    except BATCH_ERRORS:
+        return []
+    return [{"src": k, "tr": v} for k, v in list(got.items())[:NAMES_MAX]]
 
 
 SPLIT_SYSTEM = """你是字幕编辑。每句话的原文在字幕里被拆成了几条，译文是整句的，请把译文也拆成同样多段，和原文一条一条对应。
@@ -841,7 +875,18 @@ def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, repor
         left = [r for r in payload["rows"] if r["id"] not in got]
         if left and chat is not None:
             on_batch({})
-            got.update(ai(chat, dict(payload, rows=left), lines, batch, on_batch))
+            nm = store.get("names") or {}
+            if chat.batch and len(left) > batch:  # 要分好几批时，先统一定好专有名词的译法
+                texts = [t for t in lines.values() if t]
+                nk = fingerprint("tr-names", 1, texts, {k: base.get(k) for k in ("target", "title", "outline", "glossary")},
+                                 cfg.get("proof_provider"), cfg.get("proof_model"))
+                if nm.get("key") != nk:
+                    nm = store["names"] = {"key": nk, "target": target, "items": names(chat, base, texts)}
+                    save({})
+            elif nm.get("target") != target:  # 只翻几句时沿用上次定好的，没有就不定了
+                nm = {}
+            more = {"names": nm["items"]} if nm.get("items") else {}
+            got.update(ai(chat, dict(payload, rows=left, **more), lines, batch, on_batch))
         if chat is not None and chat.batch and ai_parts(chat, payload["rows"], got):  # 沿用的结果没分好段的也补上
             save(got)
         for i in send:

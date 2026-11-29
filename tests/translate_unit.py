@@ -448,6 +448,8 @@ class DieChat:
         self.n, self.die_after, self.asked = 0, die_after, []
 
     def ask(self, system, payload, history=()):
+        if system == T.NAMES_SYSTEM:
+            return {"names": []}, "raw"
         self.n += 1
         if self.n > self.die_after:
             raise Stop()
@@ -472,3 +474,33 @@ T.run(job_d, {"glossary": "", "proof_mode": "api"}, "zh", "proof", list(range(5)
 assert sum(map(len, dc.asked)) == 5
 T.WORKERS = workers
 print("cache ok")
+
+
+# 要分好几批时先定专有名词的译法，每批都带上；原文里没有的、太长的不要；定过一次的下次沿用
+class NameChat:
+    batch, attempts = 2, 1
+
+    def __init__(self):
+        self.names_asked, self.seen = 0, []
+
+    def ask(self, system, payload, history=()):
+        if system == T.NAMES_SYSTEM:
+            self.names_asked += 1
+            assert payload["target"] == "中文" and any("すいせい" in t for t in payload["lines"])
+            return {"names": [{"src": "すいせい", "tr": "彗星"}, {"src": "没出现的词", "tr": "x"}, {"src": "すいせい2", "tr": ""}]}, "raw"
+        self.seen.append(payload.get("names"))
+        return {"items": [{"id": r["id"], "text": "彗星说" + str(r["id"])} for r in payload["segments"]]}, "raw"
+
+
+job_n = {"name": "x.mp4", "segments": [seg(i, f"すいせいが言った{i}です", i, i + 1, "ja") for i in range(1, 6)]}
+box_n, nc = Box(), NameChat()
+T.run(job_n, {"glossary": "", "proof_mode": "api"}, "zh", "proof", list(range(5)), chat=nc, cache=box_n.pair, batch=2)
+assert nc.names_asked == 1 and nc.seen and all(x == [{"src": "すいせい", "tr": "彗星"}] for x in nc.seen), nc.seen
+assert box_n.data["names"]["items"] == [{"src": "すいせい", "tr": "彗星"}]
+nc2 = NameChat()
+T.run(job_n, {"glossary": "", "proof_mode": "api"}, "zh", "proof", list(range(5)), chat=nc2, cache=box_n.pair, batch=2, fresh=True)
+assert nc2.names_asked == 0 and nc2.seen[0] == [{"src": "すいせい", "tr": "彗星"}]  # 原文没变：沿用定好的
+nc3 = NameChat()
+T.run(job_n, {"glossary": "", "proof_mode": "api"}, "zh", "proof", [2], chat=nc3, cache=box_n.pair, batch=2, fresh=True)
+assert nc3.names_asked == 0 and nc3.seen == [[{"src": "すいせい", "tr": "彗星"}]]  # 只翻一句：不再定，沿用
+print("names ok")
