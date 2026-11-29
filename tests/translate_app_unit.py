@@ -138,6 +138,7 @@ c = app.llm_cfg({"proof_provider": "deepseek", "proof_mode": "agent", "tr_llm_pr
 assert c["proof_mode"] == "api" and c["proof_provider"] == "zhipu" and c["proof_model"] == translate.FREE_LLM["zhipu"]
 assert "bigmodel" in c["proof_url"]
 assert app.llm_cfg({"tr_llm_provider": "不存在", "tr_llm_model": "x"})["proof_provider"] == "siliconflow"
-store.save_config({"tr_engine": "llm", "tr_llm_provider": "hunyuan"})
+store.save_config({"tr_engine": "llm", "tr_llm_provider": "zhipu"})
+store.delete_key("zhipu")
 assert api.translate_start(jid2, "zh", "all").get("error")
 print("translate_app_unit ok")

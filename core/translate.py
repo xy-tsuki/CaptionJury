@@ -44,11 +44,12 @@ ENGINES = {
 }
 BY_LABEL = {"ai": "AI", "agent": "Agent", "google": "谷歌翻译", "baidu": "百度翻译", "llm": "免费大模型", "keep": "原样保留", "user": "手动"}
 # 免费大模型（都是 OpenAI 兼容接口，要注册拿 API 密钥，密钥和校对 AI 同一个服务商的共用）：服务商 -> 默认模型。
-# 免费模型的名字和额度常变（2026-11 查到的），设置页可以从接口拉模型列表改选。
+# 免费模型的名字和额度常变，设置页可以从接口拉模型列表改选。2026-11-29 用造的句子实测：GLM-4-9B-0414 和
+# glm-4-flash-250414 译得最好、格式都对；Qwen2.5-7B 把拆成两条的句子原样抄回；Hunyuan-MT-7B 不守 JSON 格式；
+# Qwen3-8B 带思考过程，慢到超时。腾讯混元的接口已经不免费，没放进来。
 FREE_LLM = {
-    "siliconflow": "Qwen/Qwen2.5-7B-Instruct",
+    "siliconflow": "THUDM/GLM-4-9B-0414",
     "zhipu": "glm-4-flash-250414",
-    "hunyuan": "hunyuan-lite",
 }
 LLM_BATCH = 12  # 小模型一次翻太多容易漏句、格式出错，每批少一点
 LLM_MAX_TOKENS = 4096  # 免费模型一般限制单次最多输出 4096 个 token
