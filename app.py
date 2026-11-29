@@ -15,7 +15,7 @@ from pathlib import Path
 import webview
 from webview.dom import DOMEventHandler
 
-from core import bench, deepseek, download, lines, live, models, pipeline, runtime, store, subtitles
+from core import bench, deepseek, download, lines, live, models, pipeline, runtime, store, subtitles, winpos
 from core.version import VERSION
 
 # 打包成 exe 后，界面文件在 PyInstaller 解出的目录（sys._MEIPASS）里
@@ -90,7 +90,8 @@ class Api:
         self._downloads = download.Downloader(store.load_config, store.save_config)
         self._live = live.Session()
         self._overlay = None
-        self._ov_geom = [0, 0, 0, 0]  # 悬浮窗现在的 x, y, 宽, 高；关掉时存进设置 live.overlay
+        self._ov_hwnd = None  # 悬浮窗的窗口句柄和物理像素矩形，关掉时矩形存进设置 live.overlay_rect
+        self._ov_rect = None
         self._url = ""
 
     # ---------- files ----------
@@ -591,36 +592,43 @@ class Api:
         if not on:
             if self._overlay:
                 w, self._overlay = self._overlay, None
+                self._overlay_track()
                 self._save_geom()
                 w.destroy()
             return False
         if self._overlay:
             return True
-        x, y, w, h = self._ov_geom = self._overlay_geom()
+        # 先隐藏着建，加载完按物理像素摆好位置再显示（core/winpos.py：混合缩放的多屏下 pywebview 的坐标换算会把窗口放到屏幕外）。
         # easy_drag 关掉：只有字幕区（.pywebview-drag-region）能拖，右下角的拉伸手柄要自己处理鼠标
-        self._overlay = webview.create_window("实时字幕", self._url + "overlay.html", js_api=self, width=w, height=h, x=x, y=y,
-                                              on_top=True, frameless=True, easy_drag=False, transparent=True,
-                                              background_color="#000000", min_size=OVERLAY_MIN)
+        self._ov_hwnd = None
+        self._overlay = webview.create_window("实时字幕", self._url + "overlay.html", js_api=self, width=winpos.SIZE[0],
+                                              height=winpos.SIZE[1], hidden=True, on_top=True, frameless=True, easy_drag=False,
+                                              transparent=True, background_color="#000000", min_size=OVERLAY_MIN)
         ev = self._overlay.events
-        # 无边框透明窗口在 Windows 上建出来比给的尺寸小一圈（实测 500×120 变成 486×83），加载后再按原尺寸设一次
-        ev.loaded += lambda: self._overlay and self._overlay.resize(w, h)
-        ev.moved +=lambda nx, ny: self._ov_geom.__setitem__(slice(0, 2), [nx, ny])
-        ev.resized += lambda nw, nh: self._ov_geom.__setitem__(slice(2, 4), [nw, nh])
+        ev.loaded += self._overlay_loaded
+        ev.moved += self._overlay_track
+        ev.resized += self._overlay_track
         ev.closed += self._overlay_closed
         return True
 
-    def _overlay_geom(self):
-        """悬浮窗上次的位置和大小；第一次打开、或者上次的位置已经不在任何屏幕上（拔了副屏）时放在主屏下方正中。"""
-        g = (store.load_config().get("live") or {}).get("overlay")
-        screens = webview.screens or []
-        if g and len(g) == 4 and any(s.x <= g[0] < s.x + s.width - 40 and s.y <= g[1] < s.y + s.height - 40 for s in screens):
-            return [int(v) for v in g]
-        scr = screens[0] if screens else None
-        w, h = 960, 150
-        return [(scr.width - w) // 2 if scr else 200, scr.height - h - 90 if scr else 600, w, h]
+    def _overlay_loaded(self):
+        w = self._overlay
+        if not w or self._ov_hwnd:
+            return
+        self._ov_hwnd = w.native.Handle.ToInt32()
+        saved = (store.load_config().get("live") or {}).get("overlay_rect")
+        self._ov_rect = winpos.place(saved, winpos.monitors())
+        winpos.set_rect(self._ov_hwnd, self._ov_rect)
+        w.show()
+
+    def _overlay_track(self, *_):
+        """移动或改大小后记下窗口的物理像素矩形，关掉时存进设置。"""
+        if self._ov_hwnd:
+            self._ov_rect = winpos.get_rect(self._ov_hwnd)
 
     def _save_geom(self):
-        store.save_config({"live": store.load_config().get("live", {}) | {"overlay": list(self._ov_geom)}})
+        if self._ov_hwnd and self._ov_rect:
+            store.save_config({"live": store.load_config().get("live", {}) | {"overlay_rect": list(self._ov_rect)}})
 
     def _overlay_closed(self):
         if self._overlay:  # 用户在悬浮窗上点了 ×
