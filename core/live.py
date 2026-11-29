@@ -26,6 +26,12 @@ from .pipeline import _echoes, _hint
 NO_WINDOW = 0x08000000
 READY_TIMEOUT = 180  # 秒；模型第一次加载可能很慢（Qwen 0.6B 实测第一次要近 2 分钟）
 REC_DIR = store.HOME / "recordings"
+STYLE = {"size": 30, "opacity": 0.6}  # 悬浮窗的默认字号（像素）和底色不透明度
+
+
+def style(cfg):
+    """悬浮窗的字号和透明度：设置里存的，缺的用默认值。"""
+    return STYLE | ((cfg.get("live") or {}).get("style") or {})
 
 
 def wav_bytes(pcm):
@@ -223,6 +229,8 @@ class Session:
             srv = AsrServer(self.cfg, "qwen", self.asr_lang, self.context, self.align)
             self.servers["qwen"] = srv
             srv.start(self.stopping.is_set)
+            if self.stopping.is_set():
+                raise RuntimeError("已取消")
             self.state["device"] = runtime.describe(srv.rt)
             REC_DIR.mkdir(parents=True, exist_ok=True)
             stamp = time.strftime("%Y-%m-%d %H%M%S")
@@ -327,15 +335,22 @@ class Session:
         if text and not (self.context and _echoes(text, self.context)):
             self.state["draft"] = {"a": round(s0 / RATE, 2), "b": round(s1 / RATE, 2), "text": text}
 
+    def busy(self):
+        return self.state["phase"] in ("loading", "live", "saving")
+
     # ---------- 结束 ----------
-    def stop(self, save=True):
+    def stop(self, save=True, wait=False):
+        """结束录音，识别完排队的段后存成任务。wait 为 True 时等存完再返回（关窗口时用，不然进程退出会丢结果）。"""
         if self.state["phase"] == "loading":
             self.stopping.set()
             return
         if self.state["phase"] != "live":
             return
         self.state["phase"] = "saving"
-        threading.Thread(target=self._finish, args=(save,), daemon=True).start()
+        t = threading.Thread(target=self._finish, args=(save,), daemon=True)
+        t.start()
+        if wait:
+            t.join(60)
 
     def _finish(self, save):
         try:

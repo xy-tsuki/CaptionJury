@@ -15,7 +15,7 @@ from pathlib import Path
 import webview
 from webview.dom import DOMEventHandler
 
-from core import bench, deepseek, download, lines, models, pipeline, runtime, store, subtitles
+from core import bench, deepseek, download, lines, live, models, pipeline, runtime, store, subtitles
 from core.version import VERSION
 
 # 打包成 exe 后，界面文件在 PyInstaller 解出的目录（sys._MEIPASS）里
@@ -87,6 +87,9 @@ class Api:
         self._vram = (0.0, None)
         self._window = None
         self._downloads = download.Downloader(store.load_config, store.save_config)
+        self._live = live.Session()
+        self._overlay = None
+        self._url = ""
 
     # ---------- files ----------
     def pick_files(self):
@@ -118,6 +121,8 @@ class Api:
         cfg = store.load_config()
         if self._bench.state["running"]:
             return {"error": "正在测速，结束后再开始转写"}
+        if self._live.busy():
+            return {"error": "正在实时转写，结束后再开始转写"}
         if opt and cfg.get("proof_mode") != "agent" and not store.has_key():
             return {"error": f"AI 精度优化需要 {deepseek.label(cfg)} 的密钥，请先在设置里保存，或者改用复制给 Agent 的方式"}
         light = mode == "light"
@@ -521,7 +526,7 @@ class Api:
 
     def bench_start(self, model="qwen"):
         """设置页的「测试并选择最快后端」。转写时不能测，两边会抢显卡。"""
-        if self._queue.state["running"]:
+        if self._queue.state["running"] or self._live.busy():
             return {"error": "有任务正在转写，结束后再测速"}
         return self._bench.start(model)
 
@@ -532,6 +537,62 @@ class Api:
         s["saved"] = b if b else None
         s["valid"] = bool(b) and bench.fastest(cfg, b.get("model", "qwen")) is not None
         return s
+
+    # ---------- 实时转写（core/live.py） ----------
+    def live_devices(self):
+        try:
+            return live.devices()
+        except Exception as e:  # 没装录音库、或者音频服务出错
+            return {"mic": [], "loop": [], "error": f"读不到录音设备：{e}"}
+
+    def live_start(self, sources, lang, terms=""):
+        if self._queue.state["running"]:
+            return {"error": "有任务正在转写，结束后再开始实时转写（两边会抢显卡）"}
+        if self._bench.state["running"]:
+            return {"error": "正在测速，结束后再开始实时转写"}
+        store.save_config({"live": store.load_config().get("live", {}) | {"sources": sources, "lang": lang}})
+        try:
+            self._live.start([int(x) for x in sources], lang, deepseek.clean_terms(terms))
+        except RuntimeError as e:
+            return {"error": str(e)}
+        return {}
+
+    def live_stop(self):
+        self._live.stop()
+
+    def live_status(self, since=0):
+        return self._live.status(since)
+
+    def live_caption(self):
+        """悬浮窗要显示的：最近两段文字、正在说的草稿，以及字号和透明度。"""
+        s = self._live.state
+        return {"items": [x["text"] for x in s["items"][-2:]], "draft": (s["draft"] or {}).get("text", ""),
+                "phase": s["phase"], "style": live.style(store.load_config())}
+
+    def live_style(self, changes):
+        cfg = store.load_config()
+        st = live.style(cfg) | {k: v for k, v in changes.items() if k in live.STYLE}
+        store.save_config({"live": cfg.get("live", {}) | {"style": st}})
+        return st
+
+    def live_overlay(self, on):
+        """打开或关掉置顶的字幕悬浮窗。"""
+        if not on:
+            if self._overlay:
+                w, self._overlay = self._overlay, None
+                w.destroy()
+            return False
+        if self._overlay:
+            return True
+        scr = webview.screens[0] if webview.screens else None
+        w, h = 960, 150
+        x = (scr.width - w) // 2 if scr else None
+        y = scr.height - h - 90 if scr else None
+        self._overlay = webview.create_window("实时字幕", self._url + "overlay.html", js_api=self, width=w, height=h, x=x, y=y,
+                                              on_top=True, frameless=True, easy_drag=True, transparent=True,
+                                              background_color="#000000", min_size=(320, 80))
+        self._overlay.events.closed += lambda: setattr(self, "_overlay", None)
+        return True
 
     def setup_info(self):
         """首次运行引导页要的信息：显卡、各个运行库、必装模型是否就绪。"""
@@ -561,6 +622,13 @@ def main():
         threading.Event().wait()
     window = webview.create_window("字幕对照组", url, js_api=api, width=1440, height=900, min_size=(1100, 720), background_color="#E8E9EB")
     api._window = window
+    api._url = url
+
+    def on_closing():  # 关主窗口时停掉实时转写（常驻的识别进程）和悬浮窗
+        api._live.stop(save=True, wait=True)
+        api.live_overlay(False)
+
+    window.events.closing += on_closing
 
     def on_drop(e):
         paths = [f.get("pywebviewFullPath") for f in e["dataTransfer"].get("files", [])]
