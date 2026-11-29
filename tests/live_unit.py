@@ -190,8 +190,10 @@ speech = noise(1) + b"".join(voice(2.6) + noise(0.4) for _ in range(12)) + noise
 s = live_run(FakeAsr(), speech)
 items = s.state["items"]
 assert items and all(x["st"] == "final" for x in items), items
-# 只剩一段暂定时第二遍听的是同一段音频，直接定稿，所以最多留一条「短」
-assert any("长" in x["text"] for x in items) and sum("短" in x["text"] for x in items) <= 1, [x["text"] for x in items]
+# 中间的段都被第二遍（长段）替换；「短」只能出现在结尾：最后剩下的暂定段不到 9 秒时，假服务第二遍也写「短」
+texts = [x["text"] for x in items]
+last_long = max(i for i, t in enumerate(texts) if "长" in t)
+assert all("短" not in t for t in texts[:last_long]), texts
 assert [x["i"] for x in items] == list(range(len(items))) and s.state["rev"] >= 1
 assert all(a["a"] <= b["a"] for a, b in zip(items, items[1:]))
 assert s.tent is None and max(s.servers["qwen"].calls) <= live.P2_MAX + 9, s.servers["qwen"].calls
