@@ -13,7 +13,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
   - 备用模型（用户按语言勾选，可多选）：MiMo-V2.5-ASR q4_k（中日，日语较弱：汉字写成简体字形，字错率约 59%，Whisper 约 17%）、Whisper large-v3 q5_0（中日）。Parakeet CTC 1.1B ja 试过，日语字错率约 46%，已去掉（见 decisions）；
   - 说话人区分：MOSS-Transcribe-Diarize 0.9B q4_k。
 - 校对：OpenAI 兼容格式的 chat/completions 接口（预置 DeepSeek、OpenAI、通义千问、Kimi、智谱、硅基流动、OpenRouter、Gemini、Claude，也可以填自定义地址），用 httpx 直接调用；或者"复制给 Agent"：程序给出提示词，用户粘贴回复。
-- 音频处理：ffmpeg。
+- 音频处理：ffmpeg。实时转写录音用 PyAudioWPatch（带 WASAPI loopback 的 PyAudio 分支），重采样和混音用标准库 audioop（3.13 会去掉，升级 Python 时要换）。
 - 密钥用 Windows DPAPI（pywin32 的 win32crypt）加密保存。
 
 ## 目录结构
@@ -31,6 +31,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - `core/deepseek.py`：校对 AI 的全部逻辑（文件名是历史原因）。服务商清单 `PROVIDERS`、接口客户端 `Chat`、大纲和术语提取、分批并发校对、对输出的结构校验和内容校验，以及 Agent 方式用的 `prompt_text` / `parse_reply` / `check_shape`。
 - `core/progress.py`：按历史运行时间估算进度和剩余时间。
 - `core/subtitles.py`：把句子排成字幕条并写出各种格式。
+- `core/live.py`：实时转写（issue #8）。`AsrServer` 起 `crispasr --server` 常驻进程；`Session` 管录音 → 切段 → 识别 → 显示，结束后 `to_job` 存成普通任务。`core/live_audio.py`：按音量的人声检测和切段（`Segmenter`，不依赖录音库）、音源列表和多音源录音混音（`Capture`）。
 - `core/lines.py`：校对页按每条字数把长句拆成一条条，换字数时拼回再拆。
 - `core/store.py`：配置、加密密钥和任务文件，全部在 `%LOCALAPPDATA%\CaptionJury`（可用环境变量 `CAPTIONJURY_HOME` 改位置；设了它就不做旧目录迁移）。
 - `ui/`：前端页面（首次运行引导、新建、进度、校对和逐句对照各模型结果、历史记录、设置）。左侧导航，没有构建步骤；颜色变量都在 `app.css` 开头，字幕状态（一致 / 已确认 / 已修正 / 存疑 / 初稿）在列表、筛选和时间轴上用同一套颜色。
@@ -43,12 +44,13 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - 构建安装包：`powershell -ExecutionPolicy Bypass -File packaging\build.ps1`，输出 `build\installer\CaptionJury-Setup-<版本>.exe`。需要 Python 3.11 和 Inno Setup 6.5 以上；本机没有 Inno Setup 时加 `-SkipInstaller` 只出 `build\dist\CaptionJury\CaptionJury.exe`（目录结构和安装后一样，可以直接运行）。
 - 发版：改 `core/version.py` → 合并到 main → 推送 `vX.Y.Z` tag，`.github/workflows/release.yml` 会构建安装包并发 Release。在 Actions 页面手动运行同一个流程只构建、不发版，安装包在构建产物里，用来发版前试装。
 - 语法检查：`PY -m compileall -q app.py core tests`
-- 单元测试（不需要模型和网络）：`PY tests/speakers_unit.py`、`PY tests/deepseek_unit.py`、`PY tests/backups_unit.py`、`PY tests/download_unit.py`、`PY tests/extras_unit.py`、`PY tests/align_unit.py`、`PY tests/runtime_unit.py`、`PY tests/resume_unit.py`、`PY tests/migrate_unit.py`
+- 单元测试（不需要模型和网络）：`PY tests/speakers_unit.py`、`PY tests/deepseek_unit.py`、`PY tests/backups_unit.py`、`PY tests/download_unit.py`、`PY tests/extras_unit.py`、`PY tests/align_unit.py`、`PY tests/runtime_unit.py`、`PY tests/resume_unit.py`、`PY tests/migrate_unit.py`、`PY tests/live_unit.py`
 - 字错率：`PY tests/cer.py 参考稿_VID_1001.txt 结果.srt [job.json ...] [-v]`
 - 按读音的字错率（写法不同、读音相同不算错，日语内容用这个）：`PY tests/cer_kana.py 参考稿.txt 结果.srt job.json [-- 参考稿2.txt 结果2 ...] [-v]`，多段时给出加权合计。需要另装 `pykakasi`（不进 requirements.txt）。宣传和比较用的精度数字以它为准。
 - 需要本机模型的检查（不进 CI）：
   - `PY tests/e2e.py 音频 zh 1`：真模型加本地假校对接口跑完整流程（`AGENT=1` 改走复制给 Agent，脚本自己粘贴假回复，`DIARIZE=1` 开启说话人区分，`BACKUPS='{"zh": ["mimo", "whisper"]}'` 指定备用模型）；
   - 这些脚本用临时数据目录，通过 `tests/local_models.py` 沿用本机设置里的模型路径；
+  - `PY tests/live_check.py 音频 [zh|ja|mix] [倍速]`：把文件当成录音按实时速度喂给实时转写，打印每段延迟，最后存成任务；`PY tests/overlay_check.py`：用假数据打开悬浮字幕窗（要图形界面，不要模型）；
   - `PY tests/speaker_run.py`、`tests/pause_check.py`、`tests/window_check.py`、`tests/ui_server.py`。
 - 会把数据发给设置里的校对接口的脚本（每次先问用户）：`tests/real_deepseek.py`、`tests/proof_only.py`。
 - lint：目前没有配置。
@@ -77,6 +79,13 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - **导出切条**：每句保留每个字的开始时间（`ct`，和 `qwen` 逐字对应，任务结束时由 `times` 转来）；导出时按 `job["line_max"]`（横屏 18 字、竖屏 12 字、不限 28 字，`subtitles.LINE_MAX`）拆长句，拆开处的时间用那个字的开始时间，改过的文字靠 difflib 对回 `qwen`，对不上或旧任务没有 `ct` 时按字数分摊。断点优先句末标点、逗号，其次按字形猜词的分界（`subtitles._score`：名词＋助词后、片假名词结束处、中文虚词前后；不拆常用词 `NO_SPLIT`、汉字词、促音和小写假名开头），再看停顿。没有分词工具，规则是凭经验定的。
 - **运行库自动选择**（issue #4）：`gpu_backend` 是 `auto` 或 `models.RUNTIMES` 里的某一个，`gpu_device` 是 `auto`（总显存最大且不少于 `MIN_VRAM_MB` 的那块）或显卡编号。自动模式的顺序：NVIDIA 驱动 580 以上 CUDA 13 → 528 以上 CUDA 12.6 → Vulkan → CPU（不支持 AVX2 时只有 CPU Legacy），驱动版本只用来筛选，真正能不能用看 `--diagnostics` 有没有枚举到 GPU（CUDA 初始化失败时 CrispASR 不报错、直接在 CPU 上跑，所以必须先诊断）。任务开始时选一次（`Queue._pick_runtime`），每次调 crispasr 都经过 `Queue._crispasr`：stderr 里是初始化失败、显存不足，或退出码是缺 DLL、指令集不支持时，自动模式换下一个运行库从头重跑这一步；手动模式直接报错，写明原因和已安装的其他运行库。实际设备记在 `job["device"]`（如 `CUDA 12.6 · RTX A6000（CUDA 13 初始化失败）`）和 `job["runtime"]`，进度页显示。速度统计按运行库分开存（`speed_rt`），中途换过运行库的那次不记。没有 `gpu_device` 的旧设置读取时改成自动。
 - **断点续跑**：每一步跑完后在输出旁写 `<输出>.key`，内容是输入的指纹（crispasr 命令、切块文件内容、模型文件大小；抽音频看源文件的路径、大小、修改时间；AI 大纲和校对看交给 AI 的数据）。接着跑时指纹一样就沿用（`_reusable`），否则先删 key 再重跑，所以跑到一半的输出不会被沿用。AI 的结果存在 `ai_outline.json` / `ai_proof.json`。任务开始时就存 job.json，带 `state`（running / done / stopped / failed）和 `params`（再跑一遍要的参数和排在后面的文件 `rest`）；`Api.resume_job` 用同一个目录接着跑。沿用的步骤在进度条上显示「沿用上次结果」，不进速度统计。历史页的「重新转写」只是把源文件和当时的设置放进新建页，新建一个任务从头跑。
+- **实时转写**（`#live` 页，`core/live.py`）：每次调 crispasr.exe 都要重新加载模型（单段 3–5 秒），所以实时改用 `crispasr --server` 常驻，切段在程序里做（取舍和实测数据见 decisions「实时转写用 crispasr --server 常驻，切段自己做」）。
+  - 录音线程每 100 毫秒交一块 16 kHz 单声道 PCM；loopback 没声音播放时不送数据，按真实时间补静音，多个音源才对得齐。
+  - `Segmenter` 按 30 毫秒一帧算音量，门限是环境噪声的 3 倍（不低于 `MIN_RMS`）；满 3 秒碰上 0.3 秒停顿就切，0.7 秒停顿算一句说完，一直不停时最长 8 秒在后半段最安静处切；一段说了 2 秒还没切时每 1.5 秒出一次草稿（`draft`），识别线程只在没有正式段排队时才做草稿。
+  - 词库只能在启动服务时用 `--context` 给（请求里的 `prompt` 对 Qwen 无效），所以开始前定好；近乎静音时 Qwen 会读出提示，沿用 `_echoes` 过滤。
+  - 实时不开对齐（省 2 GB 显存），结束后 `to_job` 用 `sentences.stitch` / `build` 重新断句，字按段内字数分摊时间；录音存在数据目录的 `recordings\`，任务目录里的 `audio.wav` 是它的硬链接。需要准确时间时从实时页「补跑完整流程」或历史里重新转写。
+  - 实时转写和文件转写、测速互斥（会抢显卡）。关主窗口时等存完任务再退出。悬浮窗是第二个 pywebview 窗口（`overlay.html`，置顶、无边框、透明），字号和底色存在设置 `live.style`。
+  - 还没做：对照层（备用模型跟着识别同样的段）和 AI 层（滚动修正、摘要），见 issue #8。
 - **任务数据**：每个任务一个目录 `%LOCALAPPDATA%\CaptionJury\jobs\<id>\`，里面有 job.json、音频和各模型的原始输出。
 
 ## 已知问题
