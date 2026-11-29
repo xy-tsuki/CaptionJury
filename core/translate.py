@@ -20,7 +20,7 @@ import json
 import random
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import httpx
 
@@ -655,15 +655,22 @@ def _ai_batch(chat, base, rows, lines):
 BATCH_ERRORS = (ValueError, KeyError, TypeError, httpx.HTTPError)
 
 
-def _pass(fn, chunks):
-    """并发跑 fn(每一块)，合并结果。返回 (结果, 出错的块数)；全部出错时抛出第一个错误。"""
+def _pass(fn, chunks, on_batch=None):
+    """并发跑 fn(每一块)，合并结果。返回 (结果, 出错的块数)；全部出错时抛出第一个错误。
+
+    on_batch(这一块的结果) 在每一块完成时调用（在调用方的线程里），用来报进度、及时存缓存。
+    """
     out, errors = {}, []
     with ThreadPoolExecutor(min(WORKERS, len(chunks)) or 1) as pool:
-        for j in [pool.submit(fn, c) for c in chunks]:
+        for j in as_completed([pool.submit(fn, c) for c in chunks]):
             try:
-                out.update(j.result())
+                got = j.result()
             except BATCH_ERRORS as e:
                 errors.append(e)
+                continue
+            out.update(got)
+            if on_batch and got:
+                on_batch(got)
     if errors and len(errors) == len(chunks):
         raise errors[0]
     return out, len(errors)
@@ -700,24 +707,25 @@ def _split_batch(chat, rows, out):
     return got
 
 
-def ai(chat, payload, lines=None, batch=AI_BATCH):
+def ai(chat, payload, lines=None, batch=AI_BATCH, on_batch=None):
     """用校对 AI 翻译，返回 {编号: 条目}。走接口时分批并发，交给 Agent 时全文一次给完。
 
     lines 是全文 {编号: 原文}，用来给每批带上前后文。走接口时：一批失败只丢这一批，没拿到的再分小批、
     最后一句一句地翻；拆成几条的句子没给对分段的，再专门要一次分段（小模型常不按条数分）。
+    on_batch(这一批的结果) 每翻完一批调用一次。
     """
     rows = payload["rows"]
     lines = lines or {}
     base = {k: v for k, v in payload.items() if k != "rows"}
     size = chat.batch and batch
-    out, _ = _pass(lambda c: _ai_batch(chat, base, c, lines), _cut(rows, size))
+    out, _ = _pass(lambda c: _ai_batch(chat, base, c, lines), _cut(rows, size), on_batch)
     if not size:  # Agent：用户粘贴一次就够了，不再追问
         return out
     for small in (max(1, size // 4), 1):
         left = [r for r in rows if r["id"] not in out]
         if left and small < size:
             try:
-                out.update(_pass(lambda c: _ai_batch(chat, base, c, lines), _cut(left, small))[0])
+                out.update(_pass(lambda c: _ai_batch(chat, base, c, lines), _cut(left, small), on_batch)[0])
             except BATCH_ERRORS:
                 pass
     ai_parts(chat, rows, out)
@@ -800,13 +808,20 @@ def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, repor
         saved = cache[0](key) if cache else None
         got = {int(k): v for k, v in (saved or {}).items()}
         lines = {i + 1: full_text(g).strip() for i, g in enumerate(gs)}
+        finished = set(got)
+
+        def on_batch(items):  # 每翻完一批报一次进度，不然长视频翻几分钟进度条一直不动
+            finished.update(items)
+            if report:
+                report(len(keep) + len(finished), len(todo))
         if saved is None:
-            got = ai(chat, payload, lines, batch)
+            got = ai(chat, payload, lines, batch, on_batch)
         elif chat is not None and chat.batch:  # 走接口时，上次没翻成的句子和没分好段的补上（Agent 不再追问）
             left = [r for r in payload["rows"] if r["id"] not in got]
             n = len(got)
             if left:
-                got.update(ai(chat, dict(payload, rows=left), lines, batch))
+                on_batch({})
+                got.update(ai(chat, dict(payload, rows=left), lines, batch, on_batch))
             if ai_parts(chat, payload["rows"], got) or len(got) != n:
                 saved = None
         if cache and saved is None:

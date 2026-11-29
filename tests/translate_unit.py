@@ -406,3 +406,20 @@ assert subtitles._target(Path("C:/v/a.mp4"), ".srt", "tr", job).name == "a.中�
 assert subtitles._target(Path("C:/v/a.mp4"), ".srt", "orig", job).name == "a.srt"
 
 print("translate_unit ok")
+
+# 走接口翻译时每翻完一批报一次进度
+job_p = {"name": "x.mp4", "segments": [seg(i, f"今日はいい天気{i}です", i, i + 1, "ja") for i in range(1, 6)]}
+seen_p = []
+
+
+class AllChat:
+    batch, attempts = 2, 1
+
+    def ask(self, system, payload, history=()):
+        return {"items": [{"id": r["id"], "text": "今天天气好" + str(r["id"])} for r in payload["segments"]]}, "raw"
+
+
+T.run(job_p, {"glossary": "", "proof_mode": "api"}, "zh", "proof", list(range(5)), chat=AllChat(),
+      report=lambda d, t: seen_p.append(d), batch=2)
+assert seen_p[0] == 0 and len(seen_p) >= 4 and seen_p[-1] == 5 and seen_p == sorted(seen_p), seen_p
+print("progress ok")
