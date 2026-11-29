@@ -14,6 +14,7 @@
 - 免费翻译接口（谷歌翻译、百度翻译）：不看上下文、不认词库，词库里的词先换成占位符，翻完换回来，
   占位符丢了的标成存疑；分段在译文的标点处按长度比例切，切不好就整句挂在第一条上。
 """
+import difflib
 import hashlib
 import json
 import random
@@ -23,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
-from . import deepseek
+from . import deepseek, subtitles
 
 LANG_NAME = {"zh": "中文", "ja": "日语"}
 KANA = re.compile(r"[぀-ヿ]")
@@ -162,42 +163,105 @@ def split_parts(full, weights):
     return parts
 
 
-# 标点切不开时退而求其次的切点：这些字后面（日语助词、中文虚词）
-SOFT_AFTER = set("はがをにでともへのねよかてし的了吗呢吧啊着过地得")
+# 标点切不开时退而求其次的切点。按字形猜词的分界，规则和导出切条共用（subtitles._score），中文再补一些：
+# 这些字前面多半是一个短语的开头
+ZH_START = set("就也都还把被跟和与或但而又再才让请我你他她它这那很")  # 「是、要、能、给」常在词里（倒是、主要、不能、发给），不算
+# 中文常见的双字词，不从中间断开（subtitles.NO_SPLIT 之外再补一些）
+ZH_WORDS = ("这个", "那个", "一个", "这些", "那些", "一些", "一下", "之后", "之前", "以后", "以前", "然后", "大家", "自己",
+            "非常", "可能", "应该", "需要", "希望", "不是", "只是", "也是", "还有", "关于", "虽然", "而且", "比如", "存在",
+            "意义", "时间", "问题", "内容", "部分", "工作", "开发", "研究", "说明", "介绍", "简单", "结束", "开始", "面试",
+            "今天", "明天", "昨天", "这样", "那样", "怎样", "一样", "其实", "当然", "所谓", "或者", "以及", "通过", "进行",
+            "也就是", "就是说", "或者说", "接收", "处理", "控制", "数据", "发生", "实际", "实施", "考虑", "功能", "电源",
+            "不能", "能不能", "倒是", "主要", "感兴趣", "直接", "传达", "老师", "最初", "决定", "稍微", "特别", "工程师", "程序", "印象")
 _WORD = re.compile(r"[A-Za-z0-9]")
 
 
+def _cut_score(text, p):
+    """在第 p 个字前面断开的好坏，越大越好（不含离比例位置的远近）。"""
+    n = len(text)
+    s = subtitles._score(text, [None] * n, p, n) + abs(p - n / 2) / n * 2  # 去掉它自带的“越靠中间越好”
+    prev, cur = text[p - 1], text[p]
+    if subtitles._kind(prev) == subtitles._kind(cur) == "han" and not KANA.search(text):
+        if any(text.startswith(w, p - k) for w in ZH_WORDS for k in range(1, len(w)) if p - k >= 0):
+            s -= 4
+        elif cur in ZH_START or any(text.startswith(w, p) or text.endswith(w, 0, p) for w in ZH_WORDS):
+            s += 1.5  # 短语开头的字前面、常用词的两头
+        elif prev not in subtitles.ZH_AFTER:
+            s -= 4  # 两个汉字中间，没有别的依据，多半在一个词里
+    return s
+
+
 def force_parts(full, weights):
-    """标点不够时硬切：按原文各条长度的比例找位置，就近挑标点、助词后面，不切开英文单词和数字，
-    不让标点落在下一段开头。译文的字比段数还少时返回 None。"""
+    """标点不够时硬切：在按原文各条长度比例算出的位置附近，挑最像词的分界的地方（标点、助词、虚词后面），
+    离比例位置越远扣分越多，切出特别短的一段（「请」「也」）扣分更多；几个切点一起挑（动态规划），
+    不切开英文单词和数字，不让标点落在下一段开头。译文的字比段数还少时返回 None。"""
     n, L = len(weights), len(full)
     if len(plain(full)) < n:
         return None
     total = sum(max(1, w) for w in weights)
-
-    def cost(p, want):
+    want = [L * sum(max(1, w) for w in weights[:k + 1]) / total for k in range(n - 1)]
+    size = [L * max(1, w) / total for w in weights]  # 每段按比例该有多长
+    score = {}
+    for p in range(1, L):
         a, b = full[p - 1], full[p]
-        if b in CUT_AFTER or (_WORD.match(a) and _WORD.match(b)):
-            return None  # 标点不放下一段开头，英文单词、数字不切开
-        bonus = 0 if a in CUT_AFTER else 1.5 if a in SOFT_AFTER else 3
-        return abs(p - want) + bonus
+        if b not in CUT_AFTER and not (_WORD.match(a) and _WORD.match(b)):  # 标点不放下一段开头，英文单词、数字不切开
+            score[p] = _cut_score(full, p)
 
-    cuts, acc, last = [], 0, 0
-    for k, w in enumerate(weights[:-1]):
-        acc += max(1, w)
-        want = L * acc / total
-        hi = L - (n - 1 - k)  # 后面每段至少留一个字
-        best = None
-        for p in range(last + 1, hi + 1):
-            c = cost(p, want) if p < L else None
-            if c is not None and plain(full[last:p]) and (best is None or c < best[0]):
-                best = (c, p)
-        if best is None:
-            return None
-        cuts.append(best[1])
-        last = best[1]
-    parts = [full[a:b] for a, b in zip([0] + cuts, cuts + [L])]
-    return parts if all(plain(p) for p in parts) else None
+    def short(a, b, k):  # 第 k 段是 full[a:b]，比该有的短太多时扣分
+        m = len(plain(full[a:b]))
+        return 0 if m >= min(2, size[k] * 0.4) else 6
+
+    # best[k][p]：前 k+1 段切完、第 k 个切点在 p 时的最小代价
+    best = [{p: (abs(p - want[0]) / max(L, 8) * 16 - score[p] + short(0, p, 0), None)
+             for p in score if plain(full[:p])}]
+    for k in range(1, n - 1):
+        row = {}
+        for p in score:
+            d = abs(p - want[k]) / max(L, 8) * 16 - score[p]
+            opts = [(c + d + short(q, p, k), q) for q, (c, _) in best[-1].items() if q < p and plain(full[q:p])]
+            if opts:
+                row[p] = min(opts)
+        best.append(row)
+    ends = [(c + short(p, L, n - 1), p) for p, (c, _) in best[-1].items() if plain(full[p:])]
+    if not ends:
+        return None
+    cuts = [min(ends)[1]]
+    for k in range(n - 2, 0, -1):
+        cuts.append(best[k][cuts[-1]][1])
+    cuts.reverse()
+    return [full[a:b] for a, b in zip([0] + cuts, cuts + [L])]
+
+
+def fit_parts(parts, full):
+    """AI 给的分段拼起来和整句译文不完全一样（改了几个字、换了标点）时，把它的切点按字对到整句上，
+    返回整句切成的几段；差得太多（比如把一段话重复了几遍）时返回 None。"""
+    joined = "".join(parts)
+    if joined == full:
+        return list(parts)
+    if not full or len(joined) > len(full) * 1.3:
+        return None
+    sm = difflib.SequenceMatcher(None, joined, full, autojunk=False)
+    if sm.ratio() < 0.8:
+        return None
+    blocks = sm.get_matching_blocks()
+
+    def to_full(i):  # joined 里第 i 个字前面的位置，对应到 full 里
+        for b in blocks:
+            if b.a <= i < b.a + b.size:
+                return b.b + i - b.a
+            if b.a > i:
+                return b.b
+        return len(full)
+
+    cuts, acc = [], 0
+    for x in parts[:-1]:
+        acc += len(x)
+        cuts.append(to_full(acc))
+    edges = [0] + cuts + [len(full)]
+    if any(a >= b for a, b in zip(edges, edges[1:])):
+        return None
+    out = [full[a:b] for a, b in zip(edges, edges[1:])]
+    return out if all(plain(x) for x in out) else None
 
 
 def place(group, full, parts=None):
@@ -511,8 +575,8 @@ def check_items(reply, want):
         parts = item.get("parts")
         if not (isinstance(parts, list) and len(parts) == want[sid] and all(isinstance(p, str) and p.strip() for p in parts)):
             parts = None
-        if parts and plain("".join(parts)) != plain(text):
-            text = "".join(parts)  # 分段和整句对不上时以分段为准，免得一条字幕里的话和整句不一致
+        if parts:  # 分段和整句对不上时把切点对到整句上；差太多（重复了几遍）就不要分段，后面再专门要
+            parts = fit_parts([p.strip() for p in parts], text)
         got[sid] = {"text": text, "parts": parts, "uncertain": bool(item.get("uncertain")),
                     "reason": str(item.get("reason") or "").strip()}
     return got, [i for i in want if i not in got]
@@ -520,6 +584,8 @@ def check_items(reply, want):
 
 # JSON 的残渣：小模型有时把 parts 写成一个字符串，里面带着 ['…', 或 」}, { 这样的格式字符
 JSON_JUNK = re.compile(r"[{}\[\]]|^\s*['\"]|['\"]\s*,?\s*$")
+# 小模型分段时会把同一段话写好几遍（「会问很多问题、会问很多问题，会问很多问题」）：去掉标点后有 4 个字以上的一段紧接着又出现
+REPEAT = re.compile(r"(.{4,})\1")
 
 
 def bad_translation(src, item, target, terms=()):
@@ -544,6 +610,8 @@ def bad_translation(src, item, target, terms=()):
         return "要翻成日语，译文里却没有假名"
     if len(a) >= 8 and len(b) < len(a) * 0.25:
         return "比原文短太多，可能没翻完"
+    if any(len(set(m.group(1))) > 2 for m in REPEAT.finditer(b)):  # 「哈哈哈哈」「谢谢谢谢」不算
+        return "同一段话重复了好几遍"
     return None
 
 
@@ -625,9 +693,10 @@ def _split_batch(chat, rows, out):
             continue
         parts = item.get("parts")
         if sid in want and isinstance(parts, list) and len(parts) == want[sid] \
-                and all(isinstance(p, str) and plain(p) for p in parts) \
-                and plain("".join(parts)) == plain(out[sid]["text"]):  # 改了字的不要
-            got[sid] = parts
+                and all(isinstance(p, str) and plain(p) for p in parts):
+            fit = fit_parts([p.strip() for p in parts], out[sid]["text"])  # 改了几个字的按字对回整句，改太多的不要
+            if fit:
+                got[sid] = fit
     return got
 
 
@@ -727,7 +796,7 @@ def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, repor
     terms = deepseek.glossary(cfg)
     if engine == "proof":
         payload = ai_payload(job, cfg, send, gs, target)
-        key = fingerprint("translate", payload, cfg.get("proof_mode"), cfg.get("proof_provider"), cfg.get("proof_model"))
+        key = fingerprint("translate", 2, payload, cfg.get("proof_mode"), cfg.get("proof_provider"), cfg.get("proof_model"))
         saved = cache[0](key) if cache else None
         got = {int(k): v for k, v in (saved or {}).items()}
         lines = {i + 1: full_text(g).strip() for i, g in enumerate(gs)}

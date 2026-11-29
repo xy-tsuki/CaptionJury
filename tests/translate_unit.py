@@ -36,6 +36,23 @@ assert [s["tr"] for s in g] == ["好", ""] and all(s["tr_whole"] for s in g)
 assert T.force_parts("我用USB连接", [3, 3]) == ["我用", "USB连接"]  # 不切开英文
 assert T.force_parts("我是固件开发部的片田。", [11, 4]) == ["我是固件开发部的", "片田。"]  # 优先在虚词后面切
 assert all(not p[0] in "，。" for p in T.force_parts("那么呢，用固件工程师这个标题，有两页幻灯片，", [6, 17, 7, 13]))
+# 硬切不从常用词中间断开，也不切出一个字的一段
+def cuts(parts):  # 各段之间的切点，用“左边最后一个字+右边第一个字”表示
+    return {x[-1] + y[0] for x, y in zip(parts, parts[1:])}
+
+
+assert not cuts(T.force_parts("面试结束后，请继续待在房间里。", [6, 10, 10, 9])) & {"结束", "房间"}
+assert "存在" not in cuts(T.force_parts("我们固件开发部的目的或者说存在的意义，", [17, 6, 9]))
+assert all(len(p) > 1 for p in T.force_parts("就是最大限度地发挥这个硬盘驱动器的性能，也就是俗称的大脑部分。", [8, 9, 11, 12]))
+# fit_parts：AI 的分段改了几个字时按字对回整句；把一段话重复几遍的不要
+assert T.fit_parts(["今天天气真好", "去散步吧"], "今天天气真好，去散步吧。") == ["今天天气真好，", "去散步吧。"]
+assert T.fit_parts(["我们会根据这个内容问很多问题、", "会问很多问题，", "会问很多问题，"], "我们会根据这个内容问很多问题、会问很多问题，会问很多问题，") is not None  # 拼起来一样就照用，重复交给 bad_translation
+assert T.fit_parts(["会问很多问题、", "会问很多问题，", "会问很多问题，"], "我们会根据这个内容问很多问题。") is None
+assert T.bad_translation("それに沿っていろいろとね質問させていただきますので", {"text": "我们会根据这个内容问很多问题、会问很多问题，会问很多问题，"}, "zh") == "同一段话重复了好几遍"
+assert T.bad_translation("ははは", {"text": "哈哈哈哈哈哈哈哈"}, "zh") is None
+# AI 的分段和整句对不上时，整句不再被分段顶掉
+got, _ = T.check_items({"items": [{"id": 1, "text": "我们会问很多问题。", "parts": ["我们会问", "很多问题、很多问题"]}]}, {1: 2})
+assert got[1]["text"] == "我们会问很多问题。" and got[1]["parts"] is None, got
 
 # ---------- 需要重翻 ----------
 g = [seg(1, "今日はいい天気ですね", 0, 2, "ja", src="x"), seg(2, "散歩に行きましょう", 2, 4, "ja", src="x")]
