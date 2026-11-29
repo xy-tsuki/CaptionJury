@@ -616,7 +616,7 @@ async function renderReview() {
     moveHead();
     if (S.stopAt != null && m.currentTime >= S.stopAt) { m.pause(); S.stopAt = null; }  // 播放这一条：到出点停
     const seg = j.segments.find((s) => m.currentTime >= s.a && m.currentTime < s.b);
-    if (seg && seg.id !== S.sel && !m.paused) select(seg.id, false, !!(document.activeElement && document.activeElement.closest('.trx')));
+    if (seg && seg.id !== S.sel && !m.paused) select(seg.id, false);
   };
   $('#jobsel').onchange = async (e) => { await openJob(e.target.value); renderReview(); };
   if ($('#tiprev')) $('#tiprev').onclick = (e) => { tipHide('review'); e.currentTarget.parentElement.remove(); };
@@ -907,7 +907,7 @@ function drawList() {
 function bindTrEdits() {
   $$('#list .trx[contenteditable]').forEach((x) => {
     const id = +x.dataset.tr;
-    x.onfocus = () => { if (S.sel !== id) select(id, false, true); };
+    x.onfocus = () => { if (S.sel !== id) select(id, false); };
     x.onkeydown = (e) => {
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); x.blur(); }
       if (e.key === 'Escape') { x.textContent = x.dataset.was || ''; x.blur(); }
@@ -1104,13 +1104,17 @@ async function confirmSeg() {
   drawFilters(); drawList(); drawCmp(); drawWave();
 }
 
-function select(id, seek, soft) {
+/* 切换选中的条目。列表只挪高亮、不重画：长视频有上千条，每条带一个可编辑的译文框，
+   整张重画一次要几百毫秒，播放时每换一条就重画，会把整台电脑拖卡（输入法、辅助功能服务跟着处理上千个输入框）。
+   内容变了的地方（改文字、改时间、删除、筛选）各自调 drawList。 */
+function select(id, seek) {
   S.sel = id;
   const s = current();
   const m = $('#media');
   if (seek && m) m.currentTime = s.a;
-  if (soft) $$('.row').forEach((r) => r.classList.toggle('sel', +r.dataset.id === id));  // 正在列表里改译文：不重画列表
-  else drawList();
+  $$('#list .row.sel').forEach((r) => r.classList.remove('sel'));
+  const now = $(`.row[data-id="${id}"]`);
+  if (now) now.classList.add('sel');
   drawCmp(); drawWave();
   const r = $(`.row[data-id="${id}"]`);
   if (r) r.scrollIntoView({ block: 'nearest' });
