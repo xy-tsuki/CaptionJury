@@ -1402,7 +1402,7 @@ async function renderSettings() {
       </section>
       <section class="sec" id="terms">
         <div><h2>校对术语</h2><p class="desc">人名、地名等固定写法，每行一条。Qwen 识别时作为提示，AI 校对时也会参考。</p></div>
-        <label class="lab"><span>术语表</span><textarea class="field" data-cfg="glossary" rows="6" placeholder="例如：&#10;星月&#10;麦当劳">${esc(c.glossary)}</textarea></label>
+        <label class="lab"><span>术语表</span><textarea class="field" data-cfg="glossary" rows="6" placeholder="每行一个词">${esc(c.glossary)}</textarea></label>
       </section>
     </div>
   </main>`;
