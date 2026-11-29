@@ -1,3 +1,4 @@
 pywebview
 httpx
 pywin32
+PyAudioWPatch

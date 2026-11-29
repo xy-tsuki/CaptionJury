@@ -1,0 +1,389 @@
+"""实时转写：边录边出字幕（issue #8）。
+
+每个模型起一个 crispasr --server 常驻进程（只听 127.0.0.1），模型只加载一次；录音按停顿切成 3–8 秒一段，
+一段一段发过去识别。调查数据和方案取舍见 docs/decisions.md「实时转写用 crispasr --server 常驻，切段自己做」。
+
+结束后把录音存成文件、文字稿存成普通任务，可以进校对页修改，也可以从历史里重新转写跑完整流程。
+"""
+import io
+import json
+import os
+import queue
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import wave
+from pathlib import Path
+
+import httpx
+
+from . import deepseek, lines, models, runtime, sentences, store
+from .live_audio import RATE, Capture, Segmenter
+from .pipeline import _echoes, _hint
+
+NO_WINDOW = 0x08000000
+READY_TIMEOUT = 180  # 秒；模型第一次加载可能很慢（Qwen 0.6B 实测第一次要近 2 分钟）
+REC_DIR = store.HOME / "recordings"
+
+
+def wav_bytes(pcm):
+    """16 kHz 单声道 16 位 PCM 包成 WAV 文件内容。"""
+    f = io.BytesIO()
+    with wave.open(f, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes(pcm)
+    return f.getvalue()
+
+
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class AsrServer:
+    """一个常驻的 crispasr --server 进程。
+
+    词库提示只能在启动时用 --context 给（请求里的 prompt 对应 --prompt，对 Qwen 无效）。
+    自动模式下运行库起不来（初始化失败、显存不足、缺 DLL）时换下一个，和流水线的规则一样。
+    """
+
+    def __init__(self, cfg, key, lang, context="", align=False):
+        self.cfg, self.key, self.lang, self.context = cfg, key, lang, context
+        self.align = align and Path(cfg.get("aligner_model", "")).is_file()
+        self.proc = None
+        self.rt = None
+        self.url = ""
+        self.client = httpx.Client(timeout=60)
+        self.log = []
+
+    def _cmd(self, rt, port):
+        cmd = [str(runtime.exe(self.cfg, rt["key"])), "--gpu-backend", rt["backend"]]
+        if rt["device"] is not None:
+            cmd += ["-dev", str(rt["device"])]
+        if not rt["gpu"]:
+            cmd += ["-t", str(runtime.threads())]
+        cmd += models.args(self.cfg, self.key) + ["-l", self.lang, "--server", "--host", "127.0.0.1", "--port", str(port)]
+        if self.align:
+            cmd += ["-am", self.cfg["aligner_model"]]
+        if self.context:
+            cmd += ["--context", self.context]
+        return cmd
+
+    def start(self, stopped=lambda: False):
+        failed = {}
+        while True:
+            self.rt = runtime.pick(self.cfg, failed, self.key)
+            why = self._launch(stopped)
+            if why is None:
+                return
+            if self.cfg.get("gpu_backend", "auto") != "auto":
+                raise RuntimeError(f"{models.MODELS[self.key]['label']} 启动失败：{self.rt['label']} {why}")
+            failed[self.rt["key"]] = why
+
+    def _launch(self, stopped):
+        """启动进程等它就绪；成功返回 None，运行库的问题返回原因，其他错误直接抛出。"""
+        port = _free_port()
+        self.url = f"http://127.0.0.1:{port}"
+        self.log = []
+        self.proc = subprocess.Popen(self._cmd(self.rt, port), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     creationflags=NO_WINDOW)
+        threading.Thread(target=self._read_log, args=(self.proc,), daemon=True).start()
+        t0 = time.time()
+        while time.time() - t0 < READY_TIMEOUT:
+            if stopped():
+                self.stop()
+                raise RuntimeError("已取消")
+            if self.proc.poll() is not None:
+                code = self.proc.returncode
+                why = runtime.failure(code, self.log)
+                if why:
+                    return why
+                raise RuntimeError(f"{models.MODELS[self.key]['label']} 启动失败（{code}）：" + " / ".join(self.log[-3:])[:300])
+            try:
+                if self.client.get(self.url + "/health", timeout=1).status_code == 200:
+                    return None
+            except httpx.HTTPError:
+                pass
+            time.sleep(0.3)
+        self.stop()
+        raise RuntimeError(f"{models.MODELS[self.key]['label']} 加载超时")
+
+    def _read_log(self, proc):
+        for raw in iter(proc.stdout.readline, b""):
+            self.log.append(raw.decode("utf-8", "replace").rstrip())
+            del self.log[:-40]
+
+    def transcribe(self, pcm, offset=0.0):
+        """识别一段音频，返回 (文字, 逐字时间)。逐字时间是 sentences.char_times 认的格式（厘秒，从录音开头算）。"""
+        if len(pcm) < RATE // 5:  # 不到 0.1 秒，服务端会拒绝
+            return "", []
+        files = {"file": ("seg.wav", wav_bytes(pcm), "audio/wav")}
+        if not self.align:
+            r = self.client.post(self.url + "/inference", files=files, data={"language": self.lang})
+            r.raise_for_status()
+            return r.json().get("text", "").strip(), []
+        # 只有 OpenAI 兼容的接口在 verbose_json 里带逐字时间
+        r = self.client.post(self.url + "/v1/audio/transcriptions", files=files,
+                             data={"language": self.lang, "response_format": "verbose_json"})
+        r.raise_for_status()
+        j = r.json()
+        words = [{"text": w["word"], "t0": round((offset + w["start"]) * 100), "t1": round((offset + w["end"]) * 100)}
+                 for s in j.get("segments", []) for w in s.get("words", [])]
+        return j.get("text", "").strip(), words
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.proc = None
+
+
+def to_job(items, lang, duration, source, terms=(), device="", line_max="wide"):
+    """把实时识别出的一段段文字整理成普通任务（校对页、导出都能直接用）。
+
+    items 是 [{"a", "b", "text", "words"}]，按时间排好；全文按标点和停顿重新断句（sentences.build），
+    没有逐字时间的字按字数在段里分摊。
+    """
+    slices = [(it["a"], it["b"], {}) for it in items]
+    texts = {i: it["text"] for i, it in enumerate(items)}
+    words = {i: it.get("words") or [] for i, it in enumerate(items)}
+    segs = sentences.build(sentences.stitch(slices, texts, words), lang)
+    segs = [s for s in segs if s["text"]]
+    for n, s in enumerate(segs, 1):
+        s["id"] = n
+        s["ct"] = [round(t[0], 2) if t else None for t in s.pop("times", None) or []]
+        s.pop("spoken_end", None)
+    src = Path(source)
+    job = {
+        "source": str(src), "name": src.name, "created": time.time(), "state": "done", "live": True,
+        # 从历史里「重新转写」时照这些参数放进新建页
+        "params": {"lang": lang, "opt": False, "formats": ["SRT"], "diarize": False, "compare": False,
+                   "terms": list(terms), "rest": [], "light": False},
+        "light": False, "lang": lang, "opt": False, "compare": False, "terms": list(terms), "duration": duration,
+        "segments": segs, "warnings": [], "speakers": {}, "speaker_tags": False, "no_punct": False,
+        "line_max": line_max, "device": device, "written": [],
+    }
+    if not any(words.values()):
+        job["warnings"].append("实时转写没有逐字时间，字幕时间是按字数估算的；需要准确时间可以在历史里重新转写")
+    lines.ensure(job)
+    return job
+
+
+class Session:
+    """一次实时转写：录音 → 切段 → Qwen 识别 → 显示；结束后存成任务。
+
+    state 给界面轮询：phase 是 idle / loading / live / saving / done / error；
+    items 是已识别的段（st 为 "tent" 表示暂定），draft 是正在说的这段的草稿。
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.state = {"phase": "idle", "error": "", "items": [], "draft": None, "elapsed": 0, "device": "",
+                      "lag": None, "job": None, "level": 0}
+        self.cap = None
+        self.servers = {}
+        self.stopping = threading.Event()
+        self.q = queue.Queue()
+        self.draft_job = None  # 只留最新的草稿请求，处理不过来时旧草稿直接作废
+
+    # ---------- 开始 ----------
+    def start(self, sources, lang, terms=(), align=False):
+        if self.state["phase"] in ("loading", "live", "saving"):
+            raise RuntimeError("实时转写已经在运行")
+        if not sources:
+            raise RuntimeError("请至少选一个音源")
+        cfg = store.load_config()
+        if not models.installed(cfg, "qwen"):
+            raise RuntimeError("找不到 Qwen3-ASR 1.7B 模型，请在设置里检查路径")
+        self.cfg = cfg
+        self.lang = lang
+        self.asr_lang = {"zh": "zh", "ja": "ja", "mix": "zh"}[lang]  # 和流水线一样：mix 用 zh，两种语言照说的写
+        self.terms = list(dict.fromkeys(deepseek.glossary(cfg) + list(terms)))
+        self.context = _hint(self.terms)
+        self.align = align
+        self.sources = list(sources)
+        self.stopping.clear()
+        self.q = queue.Queue()
+        self.draft_job = None
+        self.pending = []  # 已切下、还没识别完的段的起点（样本），这些音频不能从缓冲里丢
+        self.state.update(phase="loading", error="", items=[], draft=None, elapsed=0, lag=None, job=None, level=0,
+                          device="", warnings=[])
+        threading.Thread(target=self._boot, daemon=True).start()
+
+    def _boot(self):
+        try:
+            srv = AsrServer(self.cfg, "qwen", self.asr_lang, self.context, self.align)
+            self.servers["qwen"] = srv
+            srv.start(self.stopping.is_set)
+            self.state["device"] = runtime.describe(srv.rt)
+            REC_DIR.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%Y-%m-%d %H%M%S")
+            self.rec_path = REC_DIR / f"实时 {stamp}.wav"
+            self.rec = wave.open(str(self.rec_path), "wb")
+            self.rec.setnchannels(1)
+            self.rec.setsampwidth(2)
+            self.rec.setframerate(RATE)
+            self.seg = Segmenter()
+            self.buf = bytearray()  # 还要用到的录音（最早一段还没识别的起点之后）
+            self.buf0 = 0  # buf 第一个样本在录音里的位置
+            self.peaks = []
+            self.t_start = time.time()
+            self.worker = threading.Thread(target=self._work, daemon=True)
+            self.worker.start()
+            self.cap = Capture(self.sources, self._on_pcm, self._on_error)
+            self.cap.start()
+            self.state["phase"] = "live"
+        except Exception as e:
+            self._fail(e)
+
+    def _fail(self, e):
+        self.state.update(phase="error", error=str(e) or e.__class__.__name__)
+        self._teardown()
+
+    def _on_error(self, e):
+        self.state.update(phase="error", error=f"录音出错：{e}")
+        threading.Thread(target=self._teardown, daemon=True).start()
+
+    # ---------- 录音线程 ----------
+    def _on_pcm(self, pcm):
+        self.rec.writeframes(pcm)
+        a = memoryview(pcm).cast("h")
+        for i in range(0, len(a), 800):  # 每秒 20 个波形峰值，给校对页
+            part = a[i:i + 800]
+            self.peaks.append(min(100, max(max(part), -min(part)) * 100 // 16000))
+        self.state["level"] = self.peaks[-1] if self.peaks else 0
+        with self.lock:
+            self.buf += pcm
+            # 先把切下的段放进队列再裁剪缓冲，不然段的音频可能在排队前就被丢掉
+            for kind, s0, s1 in self.seg.feed(pcm):
+                if kind == "seg":
+                    self.pending.append(s0)
+                    self.q.put((s0, s1, time.time()))
+                else:
+                    self.draft_job = (s0, s1)
+                    self.q.put(None)  # 叫醒识别线程
+            self._trim()
+        self.state["elapsed"] = self.seg.n / RATE
+
+    def _trim(self):
+        """丢掉不会再用到的录音：最早一个排队的段、正在说的段（含前面留的余量）之前的部分。"""
+        keep = self.seg.start if self.seg.start is not None else self.seg.n - self.seg.pad
+        keep = min([keep] + self.pending)
+        drop = max(0, keep - self.buf0)
+        if drop > RATE:  # 攒够一秒再丢，少做几次拷贝
+            del self.buf[:drop * 2]
+            self.buf0 += drop
+
+    def _pcm(self, s0, s1):
+        with self.lock:
+            a = max(0, s0 - self.buf0) * 2
+            return bytes(self.buf[a:max(a, (s1 - self.buf0) * 2)])
+
+    # ---------- 识别线程 ----------
+    def _work(self):
+        srv = self.servers["qwen"]
+        while True:
+            item = self.q.get()
+            if item == "end":
+                return
+            if item is None:  # 草稿：只在没有正式段排队时做
+                d, self.draft_job = self.draft_job, None
+                if d and self.q.empty():
+                    self._draft(srv, d)
+                continue
+            s0, s1, t_cut = item
+            pcm = self._pcm(s0, s1)
+            with self.lock:
+                self.pending.remove(s0)
+            try:
+                text, words = srv.transcribe(pcm, s0 / RATE)
+            except (httpx.HTTPError, ValueError) as e:
+                self.state["warnings"].append(f"一段识别失败：{e}".splitlines()[0][:200])
+                text, words = "", []
+            if self.context and _echoes(text, self.context):  # 近乎静音时 Qwen 会把提示读出来
+                text, words = "", []
+            d = self.state["draft"]
+            if d and d["a"] < s1 / RATE:  # 这段的草稿作废
+                self.state["draft"] = None
+            if text and not sentences.is_filler(text):
+                self.state["items"].append({"i": len(self.state["items"]), "a": round(s0 / RATE, 2),
+                                            "b": round(s1 / RATE, 2), "text": text, "words": words, "st": "tent"})
+            self.state["lag"] = round(time.time() - t_cut, 2)
+
+    def _draft(self, srv, d):
+        s0, s1 = d
+        try:
+            text, _ = srv.transcribe(self._pcm(s0, s1), s0 / RATE)
+        except (httpx.HTTPError, ValueError):
+            return
+        if text and not (self.context and _echoes(text, self.context)):
+            self.state["draft"] = {"a": round(s0 / RATE, 2), "b": round(s1 / RATE, 2), "text": text}
+
+    # ---------- 结束 ----------
+    def stop(self, save=True):
+        if self.state["phase"] == "loading":
+            self.stopping.set()
+            return
+        if self.state["phase"] != "live":
+            return
+        self.state["phase"] = "saving"
+        threading.Thread(target=self._finish, args=(save,), daemon=True).start()
+
+    def _finish(self, save):
+        try:
+            self.cap.close()
+            self.cap = None
+            with self.lock:
+                for kind, s0, s1 in self.seg.flush():
+                    self.pending.append(s0)
+                    self.q.put((s0, s1, time.time()))
+            self.q.put("end")
+            self.worker.join(120)
+            self.state["draft"] = None
+            self.rec.close()
+            if save and self.state["items"]:
+                self.state["job"] = self._save()
+            elif not self.state["items"]:
+                self.rec_path.unlink(missing_ok=True)  # 一句话都没听到，不留空录音
+            self.state["phase"] = "done"
+        except Exception as e:
+            self._fail(e)
+        finally:
+            self._teardown()
+
+    def _save(self):
+        duration = self.seg.n / RATE
+        job = to_job(sorted(self.state["items"], key=lambda x: x["a"]), self.lang, duration, self.rec_path,
+                     self.terms, self.state["device"], self.cfg.get("line_max", "wide"))
+        jid, d = store.new_job_dir()
+        job["id"] = jid
+        try:  # 校对页从任务目录里的 audio.wav 播放；同一个盘上硬链接，不占双份空间
+            os.link(self.rec_path, d / "audio.wav")
+        except OSError:
+            shutil.copyfile(self.rec_path, d / "audio.wav")
+        (d / "peaks.json").write_text(json.dumps(self.peaks), encoding="utf-8")
+        (d / "live.json").write_text(json.dumps(self.state["items"], ensure_ascii=False), encoding="utf-8")
+        store.save_job(job)
+        return jid
+
+    def _teardown(self):
+        if self.cap:
+            self.cap.close()
+            self.cap = None
+        for s in self.servers.values():
+            s.stop()
+        self.servers = {}
+
+    def status(self, since=0):
+        s = self.state
+        return {"phase": s["phase"], "error": s["error"], "items": [{k: v for k, v in x.items() if k != "words"} for x in s["items"][since:]],
+                "total": len(s["items"]), "draft": s["draft"], "elapsed": s["elapsed"], "device": s["device"],
+                "lag": s["lag"], "job": s["job"], "level": s["level"], "warnings": s.get("warnings", [])[-3:]}
