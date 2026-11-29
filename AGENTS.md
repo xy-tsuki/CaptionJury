@@ -14,6 +14,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
   - 说话人区分：MOSS-Transcribe-Diarize 0.9B q4_k。
 - 校对：OpenAI 兼容格式的 chat/completions 接口（预置 DeepSeek、OpenAI、通义千问、Kimi、智谱、硅基流动、OpenRouter、Gemini、Claude，也可以填自定义地址），用 httpx 直接调用；或者"复制给 Agent"：程序给出提示词，用户粘贴回复。
 - 音频处理：ffmpeg。
+- 分词（只用来决定字幕在哪里断行）：中文 jieba 0.42.1，日语 TinySegmenter 0.4。
 - 密钥用 Windows DPAPI（pywin32 的 win32crypt）加密保存。
 
 ## 目录结构
@@ -31,6 +32,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - `core/deepseek.py`：校对 AI 的全部逻辑（文件名是历史原因）。服务商清单 `PROVIDERS`、接口客户端 `Chat`、大纲和术语提取、分批并发校对、对输出的结构校验和内容校验，以及 Agent 方式用的 `prompt_text` / `parse_reply` / `check_shape`。
 - `core/progress.py`：按历史运行时间估算进度和剩余时间。
 - `core/subtitles.py`：把句子排成字幕条并写出各种格式，包括双语（`render` / `units`）和只要译文。
+- `core/words.py`：分词。`bounds(text)` 返回词的分界（有假名用 TinySegmenter，否则 jieba），库不能用时返回 None，断行退回按字形猜的规则；启动时 `warm()` 在后台读 jieba 词典。
 - `core/lines.py`：校对页按每条字数把长句拆成一条条，换字数时拼回再拆（译文跟着拼回、重新分段）。
 - `core/translate.py`：翻译（中译日、日译中）。哪些句子要翻（`pick`）、需要重翻的判断（`stale`）、译文分段（`split_parts` / `place`）、免费接口（`Google`、`Baidu`）和术语占位符（`protect` / `restore`）、校对 AI 翻译的提示词和校验（`SYSTEM`、`ai`、`check_items`），以及翻一个任务的 `run`。后台线程和 Agent 粘贴在 `app.Translator`。
 - `core/store.py`：配置、加密密钥和任务文件，全部在 `%LOCALAPPDATA%\CaptionJury`（可用环境变量 `CAPTIONJURY_HOME` 改位置；设了它就不做旧目录迁移）。
@@ -82,7 +84,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
   - 校对页「最终字幕」旁边：原文改过、译文跟不上时出现「原文改了 · 更新译文」按钮（还没翻的是「翻译这一句」），改完原文也会弹提示；点了只重翻这一句（`startTr({ids})`）。
   - 导出：`job["tr_export"]`（orig / both / tr）、`tr_top`（译文在上）、ASS 译文字号 `tr_size` 和颜色 `tr_color`。双语文件名是「视频名.双语.srt」，只要译文是「视频名.中文.srt」，原文的文件名不变。
 - **改出入点**：校对页底部时间条上，每个方块左右边缘可以拖动；和相邻一条首尾相连时，交界处一起移动。松手才调 `set_times`，服务器把时间夹在前后两条之间。
-- **导出切条**：每句保留每个字的开始时间（`ct`，和 `qwen` 逐字对应，任务结束时由 `times` 转来）；导出时按 `job["line_max"]`（横屏 18 字、竖屏 12 字、不限 28 字，`subtitles.LINE_MAX`）拆长句，拆开处的时间用那个字的开始时间，改过的文字靠 difflib 对回 `qwen`，对不上或旧任务没有 `ct` 时按字数分摊。断点优先句末标点、逗号，其次按字形猜词的分界（`subtitles._score`：名词＋助词后、片假名词结束处、中文虚词前后；不拆常用词 `NO_SPLIT`、汉字词、促音和小写假名开头），再看停顿。没有分词工具，规则是凭经验定的。
+- **导出切条**：每句保留每个字的开始时间（`ct`，和 `qwen` 逐字对应，任务结束时由 `times` 转来）；导出时按 `job["line_max"]`（横屏 18 字、竖屏 12 字、不限 28 字，`subtitles.LINE_MAX`）拆长句，拆开处的时间用那个字的开始时间，改过的文字靠 difflib 对回 `qwen`，对不上或旧任务没有 `ct` 时按字数分摊。断点优先句末标点、逗号，其次词的分界（`subtitles._score`）：切在分词器说的词中间重扣分；中文以 jieba 为准，日语在 TinySegmenter 的分界上照样用按字形猜的规则（它把词尾、助动词也切开，口语里平假名连着的地方也常切错，两个平假名之间只轻扣），另外不切括号里、英文单词和数字中间，不把「ます」「ない」这类活用的后半截、「的、了」放在条首；再看停顿。几个切点一起挑（`split_line` / `_best_cuts`，动态规划）：条数先取最少，挤得太紧时可以多一两条（每多一条扣 `EXTRA_PIECE`），各条长短别差太多，最后剩一小截扣分。分词器不能用时全按字形猜。译文硬切（`translate.force_parts`）共用同一套打分。
 - **运行库自动选择**（issue #4）：`gpu_backend` 是 `auto` 或 `models.RUNTIMES` 里的某一个，`gpu_device` 是 `auto`（总显存最大且不少于 `MIN_VRAM_MB` 的那块）或显卡编号。自动模式的顺序：NVIDIA 驱动 580 以上 CUDA 13 → 528 以上 CUDA 12.6 → Vulkan → CPU（不支持 AVX2 时只有 CPU Legacy），驱动版本只用来筛选，真正能不能用看 `--diagnostics` 有没有枚举到 GPU（CUDA 初始化失败时 CrispASR 不报错、直接在 CPU 上跑，所以必须先诊断）。任务开始时选一次（`Queue._pick_runtime`），每次调 crispasr 都经过 `Queue._crispasr`：stderr 里是初始化失败、显存不足，或退出码是缺 DLL、指令集不支持时，自动模式换下一个运行库从头重跑这一步；手动模式直接报错，写明原因和已安装的其他运行库。实际设备记在 `job["device"]`（如 `CUDA 12.6 · RTX A6000（CUDA 13 初始化失败）`）和 `job["runtime"]`，进度页显示。速度统计按运行库分开存（`speed_rt`），中途换过运行库的那次不记。没有 `gpu_device` 的旧设置读取时改成自动。
 - **断点续跑**：每一步跑完后在输出旁写 `<输出>.key`，内容是输入的指纹（crispasr 命令、切块文件内容、模型文件大小；抽音频看源文件的路径、大小、修改时间；AI 大纲和校对看交给 AI 的数据）。接着跑时指纹一样就沿用（`_reusable`），否则先删 key 再重跑，所以跑到一半的输出不会被沿用。AI 的结果存在 `ai_outline.json` / `ai_proof.json`。任务开始时就存 job.json，带 `state`（running / done / stopped / failed）和 `params`（再跑一遍要的参数和排在后面的文件 `rest`）；`Api.resume_job` 用同一个目录接着跑。沿用的步骤在进度条上显示「沿用上次结果」，不进速度统计。历史页的「重新转写」只是把源文件和当时的设置放进新建页，新建一个任务从头跑。
 - **任务数据**：每个任务一个目录 `%LOCALAPPDATA%\CaptionJury\jobs\<id>\`，里面有 job.json、音频和各模型的原始输出。
