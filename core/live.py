@@ -20,7 +20,7 @@ from pathlib import Path
 import httpx
 
 from . import deepseek, lines, models, runtime, sentences, store
-from .live_audio import RATE, Capture, Segmenter
+from .live_audio import RATE, Capture, Segmenter, devices  # noqa: F401  devices 给 app.live_devices 用
 from .pipeline import _echoes, _hint
 
 NO_WINDOW = 0x08000000

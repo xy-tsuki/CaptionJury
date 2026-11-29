@@ -117,4 +117,11 @@ job = live.to_job(items, "zh", 2.0, "x.wav")
 assert job["segments"][0]["ct"][:2] == [0.3, 0.6], job["segments"][0]
 assert not job["warnings"]
 
+# app.py 用到的 live 模块接口都得有（曾经漏导入 devices，界面报“读不到录音设备”）
+import re  # noqa: E402
+
+app_src = (Path(__file__).resolve().parent.parent / "app.py").read_text(encoding="utf-8")
+for name in set(re.findall(r"\blive\.([A-Za-z_]\w*)", app_src)) - {"py"}:
+    assert hasattr(live, name), f"core.live 没有 {name}"
+
 print("live_unit: 全部通过")
