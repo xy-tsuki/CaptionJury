@@ -28,9 +28,14 @@ T.place(g, "今天天气真好，去散步吧。", ["今天天气真好，", "�
 assert [s["tr"] for s in g] == ["今天天气真好，", "去散步吧。"] and not any(s.get("tr_whole") for s in g)
 T.place(g, "今天天气真好，去散步吧。", ["只有一段"])
 assert [s["tr"] for s in g] == ["今天天气真好，", "去散步吧。"]
-T.place(g, "今天天气真好去散步吧", None)
-assert [s["tr"] for s in g] == ["今天天气真好去散步吧", ""] and all(s["tr_whole"] for s in g)
+T.place(g, "今天天气真好去散步吧", None)  # 没有标点：硬切成两段，不再整句挂在第一条上
 assert T.full_tr(g) == "今天天气真好去散步吧"
+assert "".join(s["tr"] for s in g) == "今天天气真好去散步吧" and all(s["tr"] for s in g) and not any(s.get("tr_whole") for s in g)
+T.place(g, "好", None)  # 字比段数还少才整句挂第一条
+assert [s["tr"] for s in g] == ["好", ""] and all(s["tr_whole"] for s in g)
+assert T.force_parts("我用USB连接", [3, 3]) == ["我用", "USB连接"]  # 不切开英文
+assert T.force_parts("我是固件开发部的片田。", [11, 4]) == ["我是固件开发部的", "片田。"]  # 优先在虚词后面切
+assert all(not p[0] in "，。" for p in T.force_parts("那么呢，用固件工程师这个标题，有两页幻灯片，", [6, 17, 7, 13]))
 
 # ---------- 需要重翻 ----------
 g = [seg(1, "今日はいい天気ですね", 0, 2, "ja", src="x"), seg(2, "散歩に行きましょう", 2, 4, "ja", src="x")]
@@ -243,6 +248,54 @@ try:
     raise AssertionError("全部失败时应该报错")
 except ValueError:
     pass
+
+
+class FlakyChat:
+    """多于 2 句的批总是坏掉（像小模型一次翻太多就乱）；拆成几条的句子不给分段，单独要分段时才给。"""
+    batch, attempts = 8, 2
+
+    def __init__(self):
+        self.calls = []
+
+    def ask(self, system, payload, history=()):
+        if system == T.SPLIT_SYSTEM:
+            self.calls.append("split")
+            return {"items": [{"id": it["id"], "parts": [it["text"][:2], it["text"][2:]]} for it in payload["items"]]}, "raw"
+        rows = payload["segments"]
+        self.calls.append(len(rows))
+        if len(rows) > 2:
+            raise ValueError("回复里的 JSON 不完整")
+        return {"items": [{"id": r["id"], "text": "译文第%d句话" % r["id"]} for r in rows]}, "raw"
+
+
+rows = [{"id": i, "text": "原文の%d番目です" % i} for i in range(1, 9)] + [{"id": 9, "text": "前半と後半", "parts": ["前半と", "後半"]}]
+fc = FlakyChat()
+got = T.ai(fc, {"target": "中文", "rows": rows}, batch=8)
+assert sorted(got) == list(range(1, 10))  # 整批坏掉的分小批、一句一句补上
+assert got[9]["parts"] == ["译文", "第9句话"] and "split" in fc.calls  # 没给分段的专门要一次
+
+# 沿用缓存时，上次没翻成的句子补上，不重翻已有的
+job3 = {"name": "x.mp4", "segments": [seg(1, "今日はいい天気", 0, 2, "ja"), seg(2, "公園まで", 2, 3, "ja")]}
+saved3 = {}
+cfg3 = {"glossary": "", "proof_mode": "api"}
+
+
+class HalfChat:
+    batch, attempts = 40, 1
+
+    def __init__(self, ids):
+        self.ids, self.asked = ids, []
+
+    def ask(self, system, payload, history=()):
+        self.asked.append([r["id"] for r in payload["segments"]])
+        return {"items": [{"id": r["id"], "text": zh(r["text"])} for r in payload["segments"] if r["id"] in self.ids]}, "raw"
+
+
+st = T.run(job3, cfg3, "zh", "proof", [0, 1], chat=HalfChat({1}), cache=(saved3.get, saved3.__setitem__))
+assert st["failed"] == 1
+hc = HalfChat({1, 2})
+st = T.run(job3, cfg3, "zh", "proof", [0, 1], chat=hc, cache=(saved3.get, saved3.__setitem__))
+assert st["failed"] == 0 and hc.asked[0] == [2] and job3["segments"][1]["tr"] == "到公园"
 
 
 class FakeChat:

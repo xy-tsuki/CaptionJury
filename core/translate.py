@@ -162,13 +162,53 @@ def split_parts(full, weights):
     return parts
 
 
+# 标点切不开时退而求其次的切点：这些字后面（日语助词、中文虚词）
+SOFT_AFTER = set("はがをにでともへのねよかてし的了吗呢吧啊着过地得")
+_WORD = re.compile(r"[A-Za-z0-9]")
+
+
+def force_parts(full, weights):
+    """标点不够时硬切：按原文各条长度的比例找位置，就近挑标点、助词后面，不切开英文单词和数字，
+    不让标点落在下一段开头。译文的字比段数还少时返回 None。"""
+    n, L = len(weights), len(full)
+    if len(plain(full)) < n:
+        return None
+    total = sum(max(1, w) for w in weights)
+
+    def cost(p, want):
+        a, b = full[p - 1], full[p]
+        if b in CUT_AFTER or (_WORD.match(a) and _WORD.match(b)):
+            return None  # 标点不放下一段开头，英文单词、数字不切开
+        bonus = 0 if a in CUT_AFTER else 1.5 if a in SOFT_AFTER else 3
+        return abs(p - want) + bonus
+
+    cuts, acc, last = [], 0, 0
+    for k, w in enumerate(weights[:-1]):
+        acc += max(1, w)
+        want = L * acc / total
+        hi = L - (n - 1 - k)  # 后面每段至少留一个字
+        best = None
+        for p in range(last + 1, hi + 1):
+            c = cost(p, want) if p < L else None
+            if c is not None and plain(full[last:p]) and (best is None or c < best[0]):
+                best = (c, p)
+        if best is None:
+            return None
+        cuts.append(best[1])
+        last = best[1]
+    parts = [full[a:b] for a, b in zip([0] + cuts, cuts + [L])]
+    return parts if all(plain(p) for p in parts) else None
+
+
 def place(group, full, parts=None):
-    """把整句译文放到这句的几条上：parts 给了且条数对就按它，否则按比例切，切不好整句挂在第一条上。"""
+    """把整句译文放到这句的几条上：parts 给了且条数对就按它，否则按比例在标点处切，再不行硬切；
+    译文太短切不开时整句挂在第一条上。"""
     n = len(group)
     if parts is not None and (len(parts) != n or any(not plain(p) for p in parts)):
         parts = None
     if parts is None:
-        parts = split_parts(full, [len(plain(s.get("text", ""))) for s in group])
+        weights = [len(plain(s.get("text", ""))) for s in group]
+        parts = split_parts(full, weights) or force_parts(full, weights)
     whole = parts is None
     for k, s in enumerate(group):
         s["tr"] = (full if k == 0 else "") if whole else parts[k].strip()
@@ -543,26 +583,90 @@ def _ai_batch(chat, base, rows, lines):
     return got
 
 
+# 一批失败时能接着翻别的批的错误（回复解析不了、接口偶尔出错）；用户取消等其他异常照常抛出
+BATCH_ERRORS = (ValueError, KeyError, TypeError, httpx.HTTPError)
+
+
+def _pass(fn, chunks):
+    """并发跑 fn(每一块)，合并结果。返回 (结果, 出错的块数)；全部出错时抛出第一个错误。"""
+    out, errors = {}, []
+    with ThreadPoolExecutor(min(WORKERS, len(chunks)) or 1) as pool:
+        for j in [pool.submit(fn, c) for c in chunks]:
+            try:
+                out.update(j.result())
+            except BATCH_ERRORS as e:
+                errors.append(e)
+    if errors and len(errors) == len(chunks):
+        raise errors[0]
+    return out, len(errors)
+
+
+def _cut(rows, size):
+    return [rows[a:a + size] for a in range(0, len(rows), size)] if size else [rows]
+
+
+SPLIT_SYSTEM = """你是字幕编辑。每句话的原文在字幕里被拆成了几条，译文是整句的，请把译文也拆成同样多段，和原文一条一条对应。
+输入 items 每项：id、parts（原文的几条，按顺序）、text（整句译文）。
+- 段数必须和 parts 一样，每段都不能为空，每段对应原文那一条的意思；语序不同时按意思尽量对应。
+- 不要改动、增删译文里的任何字，只能在字之间切开：几段首尾相连必须正好等于 text。
+只输出 JSON：{"items":[{"id":编号,"parts":["第1段","第2段"]}]}"""
+SPLIT_BATCH = 20
+
+
+def _split_batch(chat, rows, out):
+    items = [{"id": r["id"], "parts": r["parts"], "text": out[r["id"]]["text"]} for r in rows]
+    reply, _ = chat.ask(SPLIT_SYSTEM, {"items": items})
+    want = {r["id"]: len(r["parts"]) for r in rows}
+    got = {}
+    for item in reply.get("items") or []:
+        try:
+            sid = int(item.get("id"))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        parts = item.get("parts")
+        if sid in want and isinstance(parts, list) and len(parts) == want[sid] \
+                and all(isinstance(p, str) and plain(p) for p in parts) \
+                and plain("".join(parts)) == plain(out[sid]["text"]):  # 改了字的不要
+            got[sid] = parts
+    return got
+
+
 def ai(chat, payload, lines=None, batch=AI_BATCH):
     """用校对 AI 翻译，返回 {编号: 条目}。走接口时分批并发，交给 Agent 时全文一次给完。
 
-    lines 是全文 {编号: 原文}，用来给每批带上前后文。
+    lines 是全文 {编号: 原文}，用来给每批带上前后文。走接口时：一批失败只丢这一批，没拿到的再分小批、
+    最后一句一句地翻；拆成几条的句子没给对分段的，再专门要一次分段（小模型常不按条数分）。
     """
     rows = payload["rows"]
     lines = lines or {}
     base = {k: v for k, v in payload.items() if k != "rows"}
     size = chat.batch and batch
-    spans = [(a, min(a + size, len(rows))) for a in range(0, len(rows), size)] if size else [(0, len(rows))]
-    out, errors = {}, []
-    with ThreadPoolExecutor(WORKERS if size else 1) as pool:
-        for j in [pool.submit(_ai_batch, chat, base, rows[a:b], lines) for a, b in spans]:
+    out, _ = _pass(lambda c: _ai_batch(chat, base, c, lines), _cut(rows, size))
+    if not size:  # Agent：用户粘贴一次就够了，不再追问
+        return out
+    for small in (max(1, size // 4), 1):
+        left = [r for r in rows if r["id"] not in out]
+        if left and small < size:
             try:
-                out.update(j.result())
-            except ValueError as e:  # 一批的回复始终解析不了：这批算没翻，别的批照常
-                errors.append(e)
-    if errors and len(errors) == len(spans):  # 全军覆没多半是接口或模型的问题，报给用户
-        raise errors[0]
+                out.update(_pass(lambda c: _ai_batch(chat, base, c, lines), _cut(left, small))[0])
+            except BATCH_ERRORS:
+                pass
+    ai_parts(chat, rows, out)
     return out
+
+
+def ai_parts(chat, rows, out):
+    """拆成几条的句子没给对分段的，专门再要一次分段，就地写进 out。返回补上了几句。"""
+    need = [r for r in rows if r.get("parts") and r["id"] in out and not out[r["id"]].get("parts")]
+    if not need:
+        return 0
+    try:
+        parts, _ = _pass(lambda c: _split_batch(chat, c, out), _cut(need, SPLIT_BATCH))
+    except BATCH_ERRORS:
+        return 0
+    for sid, p in parts.items():
+        out[sid]["parts"] = p
+    return len(parts)
 
 
 
@@ -624,13 +728,20 @@ def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, repor
     if engine == "proof":
         payload = ai_payload(job, cfg, send, gs, target)
         key = fingerprint("translate", payload, cfg.get("proof_mode"), cfg.get("proof_provider"), cfg.get("proof_model"))
-        got = cache[0](key) if cache else None
-        if got is None:
-            lines = {i + 1: full_text(g).strip() for i, g in enumerate(gs)}
+        saved = cache[0](key) if cache else None
+        got = {int(k): v for k, v in (saved or {}).items()}
+        lines = {i + 1: full_text(g).strip() for i, g in enumerate(gs)}
+        if saved is None:
             got = ai(chat, payload, lines, batch)
-            if cache:
-                cache[1](key, got)
-        got = {int(k): v for k, v in got.items()}
+        elif chat is not None and chat.batch:  # 走接口时，上次没翻成的句子和没分好段的补上（Agent 不再追问）
+            left = [r for r in payload["rows"] if r["id"] not in got]
+            n = len(got)
+            if left:
+                got.update(ai(chat, dict(payload, rows=left), lines, batch))
+            if ai_parts(chat, payload["rows"], got) or len(got) != n:
+                saved = None
+        if cache and saved is None:
+            cache[1](key, got)
         for i in send:
             item = got.get(i + 1)
             if not item:
