@@ -8,6 +8,9 @@ from importlib import metadata
 from pathlib import Path
 
 out = Path(sys.argv[1])
+# 包里没带许可证文件的，用仓库里存的一份（来源写在 THIRD_PARTY.txt 里）
+OWN = {"jieba": ("jieba-LICENSE.txt", "https://github.com/fxsjy/jieba/blob/master/LICENSE")}
+HERE = Path(__file__).parent / "licenses"
 out.mkdir(parents=True, exist_ok=True)
 SKIP = {"pip", "setuptools", "wheel"}
 rows = []
@@ -34,6 +37,10 @@ for dist in sorted(metadata.distributions(), key=lambda d: d.metadata["Name"].lo
             dest = dest.with_suffix(".txt")
         shutil.copy(dist.locate_file(f), dest)
         saved.append(dest.name)
+    if not saved and name.lower() in OWN:
+        fname, src = OWN[name.lower()]
+        shutil.copy(HERE / fname, out / fname)
+        saved.append(f"{fname}（取自 {src}）")
     rows.append(f"{name} {dist.version}  {lic}  {', '.join(saved) or '（包里没有许可证文件）'}")
 
 rows += [
