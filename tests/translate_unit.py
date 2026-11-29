@@ -184,6 +184,67 @@ assert set(got) == {1, 2, 3} and sorted(missing) == [4, 5], (got, missing)
 assert got[2]["parts"] == ["去散", "步吧。"] and got[3]["parts"] is None
 
 
+ZH = {"今日はいい天気": "今天天气好", "散歩に行こう、": "去散步吧，", "公園まで": "到公园", "それな": "就是",
+      "散歩に行こう、公園まで": "去散步吧，到公园"}
+
+
+def zh(text):
+    """假译文：译文要像中文，不然会被 bad_translation 当成没翻。"""
+    return ZH[text]
+
+
+# 明显不对的译文（2026-11-29 实测免费小模型遇到的几种）
+B = T.bad_translation
+assert B("星街さんも一緒に来られたらよかったのに", {"text": "星街さんも一緒に来られたらよかったのに"}, "zh")  # 原样抄回
+assert B("みなさんこんばんは、今日は浅草に遊びに来ています。", {"text": "第1段"}, "zh")  # 短得离谱
+assert B("我抽到了大吉！", {"text": "大吉を引き当てました！」}, {"}, "ja")  # JSON 残渣
+assert B("要是星街也一起来就好了", {"text": "x", "parts": ["['要是星街也一起来就好了呢，'"]}, "ja")
+assert B("这个真的好好吃，外皮很软。", {"text": "这个真的好好吃，外皮很软啊。"}, "ja")  # 翻成日语却没有假名
+assert not B("大吉！", {"text": "大吉！"}, "ja")  # 太短的本来就可能一样
+assert not B("我抽到了大吉！", {"text": "大吉を引いた！"}, "ja")
+assert not B("雷門の前、めっちゃ人が多いですね。", {"text": "雷门前，人超多啊。"}, "zh")
+assert not B("星街すいせいの配信、見ました？", {"text": "你看了星街すいせい的直播吗？"}, "zh", ["星街すいせい"])  # 词库里的假名名字
+
+
+class BadChat:
+    """第一次把第 2 句原样抄回，第二次改好。"""
+    batch, attempts = 40, 2
+
+    def __init__(self):
+        self.asked = []
+
+    def ask(self, system, payload, history=()):
+        self.asked.append(list(history))
+        rows = payload["segments"]
+        if not history:
+            return {"items": [{"id": rows[0]["id"], "text": "今天天气好"}, {"id": rows[1]["id"], "text": rows[1]["text"]}]}, "raw"
+        return {"items": [{"id": rows[1]["id"], "text": "去散步吧，到公园"}]}, "raw"
+
+
+bc = BadChat()
+got = T.ai(bc, {"target": "中文", "rows": [{"id": 1, "text": "今日はいい天気"}, {"id": 2, "text": "散歩に行こう、公園まで"}]})
+assert got[2]["text"] == "去散步吧，到公园" and "id 2 和原文一样" in bc.asked[1][0][1]
+
+
+class BrokenChat:
+    """有一批的回复始终解析不了。"""
+    batch, attempts = 1, 1
+
+    def ask(self, system, payload, history=()):
+        if payload["segments"][0]["id"] == 2:
+            raise ValueError("回复里的 JSON 不完整")
+        return {"items": [{"id": 1, "text": "今天天气好"}]}, "raw"
+
+
+got = T.ai(BrokenChat(), {"target": "中文", "rows": [{"id": 1, "text": "今日はいい天気"}, {"id": 2, "text": "公園まで"}]}, batch=1)
+assert list(got) == [1]  # 坏的那批算没翻，别的照常
+try:
+    T.ai(BrokenChat(), {"target": "中文", "rows": [{"id": 2, "text": "公園まで"}]}, batch=1)
+    raise AssertionError("全部失败时应该报错")
+except ValueError:
+    pass
+
+
 class FakeChat:
     """假的校对 AI：第一次漏一句，第二次补上。"""
     batch, attempts = 40, 2
@@ -195,11 +256,11 @@ class FakeChat:
         self.asked.append((payload, list(history)))
         rows = payload["segments"]
         if not history:
-            items = [{"id": r["id"], "text": "译" + r["text"], **({"parts": ["译" + p for p in r["parts"]]} if r.get("parts") else {})}
+            items = [{"id": r["id"], "text": zh(r["text"]), **({"parts": [zh(p) for p in r["parts"]]} if r.get("parts") else {})}
                      for r in rows[1:]]
             items[-1]["uncertain"], items[-1]["reason"] = True, "听不清"
         else:
-            items = [{"id": rows[0]["id"], "text": "补" + rows[0]["text"]}]
+            items = [{"id": rows[0]["id"], "text": "补" + zh(rows[0]["text"])}]
         return {"items": items}, "raw"
 
 
@@ -215,8 +276,8 @@ stats = T.run(job, cfg, "zh", "proof", todo, chat=chat, cache=(saved.get, saved.
 segs = job["segments"]
 assert job["tr_lang"] == "zh"
 assert segs[1]["tr"] == "这句是中文。" and segs[1]["tr_st"] == "keep"  # 已经是中文：原样保留
-assert segs[0]["tr"] == "补今日はいい天気" and segs[0]["tr_by"] == "ai"
-assert [segs[2]["tr"], segs[3]["tr"]] == ["译散歩に行こう、", "译公園まで"]
+assert segs[0]["tr"] == "补今天天气好" and segs[0]["tr_by"] == "ai"
+assert [segs[2]["tr"], segs[3]["tr"]] == ["去散步吧，", "到公园"]
 assert segs[4]["tr_st"] == "ask" and segs[4]["tr_why"] == "听不清"
 assert stats == {"done": 2, "keep": 1, "ask": 1, "failed": 0}, stats
 first = chat.asked[0][0]

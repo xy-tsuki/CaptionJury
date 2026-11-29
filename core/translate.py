@@ -477,6 +477,35 @@ def check_items(reply, want):
     return got, [i for i in want if i not in got]
 
 
+# JSON 的残渣：小模型有时把 parts 写成一个字符串，里面带着 ['…', 或 」}, { 这样的格式字符
+JSON_JUNK = re.compile(r"[{}\[\]]|^\s*['\"]|['\"]\s*,?\s*$")
+
+
+def bad_translation(src, item, target, terms=()):
+    """一条译文明显不对时返回原因：没翻（和原文一样、翻成中文却满是假名）、短得离谱、混着 JSON 格式字符。
+
+    实测免费小模型会这样（2026-11-29）：Qwen2.5-7B 把拆成两条的句子原样抄回来；Hunyuan-MT-7B 回「第1段」；
+    GLM-4-Flash 旧版把分段写成带方括号的字符串。
+    """
+    text = item["text"]
+    pieces = [text] + list(item.get("parts") or [])
+    if any(JSON_JUNK.search(p) for p in pieces):
+        return "混着 JSON 格式字符"
+    a, b = plain(src), plain(text)
+    if len(a) >= 5 and a == b:  # 太短的可能本来就一样（「大吉！」）
+        return "和原文一样，没有翻译"
+    kana = b
+    for w in terms:  # 词库里的假名名字（すいせい）原样留在中文译文里是对的，不算
+        kana = kana.replace(plain(w), "")
+    if target == "zh" and len(KANA.findall(kana)) > max(2, len(b) * 0.3):
+        return "要翻成中文，译文里却大多是假名"
+    if target == "ja" and len(b) >= 8 and not KANA.search(b):
+        return "要翻成日语，译文里却没有假名"
+    if len(a) >= 8 and len(b) < len(a) * 0.25:
+        return "比原文短太多，可能没翻完"
+    return None
+
+
 def _context(lines, ids, before):
     """一批前后的几句（按全文的编号取，不只是这次要翻的句子），只给 AI 看上下文。"""
     if before:
@@ -492,11 +521,23 @@ def _ai_batch(chat, base, rows, lines):
     want = {r["id"]: len(r.get("parts") or [1]) for r in rows}
     ids = list(want)
     payload = dict(base, context_before=_context(lines, ids, True), segments=rows, context_after=_context(lines, ids, False))
+    src = {r["id"]: r["text"] for r in rows}
+    target = next((k for k, v in LANG_NAME.items() if v == base.get("target")), None)
+
+    def screen(got):  # 明显不对的译文当作没输出，返回 {编号: 原因}
+        bad = {i: why for i, it in got.items() if (why := bad_translation(src[i], it, target, base.get("glossary") or ()))}
+        for i in bad:
+            got.pop(i)
+        return bad
+
     reply, raw = chat.ask(SYSTEM, payload)
     got, missing = check_items(reply, want)
-    if missing and chat.attempts > 1:  # 漏了的句子再要一次
-        reply2, _ = chat.ask(SYSTEM, payload, [(raw, f"下面这些 id 没有输出或者格式不对：{missing}。请只输出这些句子，格式同前。")])
-        more, missing = check_items(reply2, {i: want[i] for i in missing})
+    bad = screen(got)
+    if (missing or bad) and chat.attempts > 1:  # 漏了的、明显不对的再要一次
+        why = "；".join([f"id {i} 没有输出或者格式不对" for i in missing] + [f"id {i} {r}" for i, r in bad.items()])
+        reply2, _ = chat.ask(SYSTEM, payload, [(raw, f"{why}。请只重新输出这些句子的译文，格式同前。")])
+        more, _ = check_items(reply2, {i: want[i] for i in [*missing, *bad]})
+        screen(more)
         got.update(more)
     return got
 
@@ -511,10 +552,15 @@ def ai(chat, payload, lines=None, batch=AI_BATCH):
     base = {k: v for k, v in payload.items() if k != "rows"}
     size = chat.batch and batch
     spans = [(a, min(a + size, len(rows))) for a in range(0, len(rows), size)] if size else [(0, len(rows))]
-    out = {}
+    out, errors = {}, []
     with ThreadPoolExecutor(WORKERS if size else 1) as pool:
         for j in [pool.submit(_ai_batch, chat, base, rows[a:b], lines) for a, b in spans]:
-            out.update(j.result())
+            try:
+                out.update(j.result())
+            except ValueError as e:  # 一批的回复始终解析不了：这批算没翻，别的批照常
+                errors.append(e)
+    if errors and len(errors) == len(spans):  # 全军覆没多半是接口或模型的问题，报给用户
+        raise errors[0]
     return out
 
 
