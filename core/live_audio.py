@@ -32,8 +32,9 @@ class Segmenter:
     """
 
     def __init__(self, min_len=3.0, max_len=8.0, pause=0.3, end_pause=0.7, pad=0.2, min_speech=0.25,
-                 draft_after=2.0, draft_every=1.5):
+                 draft_after=2.0, draft_every=1.5, gap=3.0):
         r = RATE
+        self.gap = int(gap * r)
         self.min_len, self.max_len = int(min_len * r), int(max_len * r)
         self.pause, self.end_pause, self.pad = int(pause * r), int(end_pause * r), int(pad * r)
         self.min_speech = int(min_speech * r)
@@ -52,18 +53,23 @@ class Segmenter:
         return max(MIN_RMS, (self.floor or 0) * LOUD)
 
     def _noise(self, level):
-        # 安静时快速跟上环境噪声，说话时只极慢地往上调，免得把人声当成噪声
+        # 最小值跟踪：比当前噪声低时很快跟下去，否则不管这一帧多响，都只极慢地往上爬（约 20 秒翻一倍）。
+        # 以前把低于门限的帧都当噪声、按 2% 往上调，连续讲话时字和字之间的弱音也算进去，
+        # 几秒内噪声就涨到讲话音量的一半，门限超过大部分人声，整段被当成静音丢掉。
         if self.floor is None:
-            self.floor = level
+            self.floor = max(level, 1.0)
         elif level < self.floor:
             self.floor = self.floor * 0.7 + level * 0.3
-        elif level < self.threshold():
-            self.floor = self.floor * 0.98 + level * 0.02
         else:
-            self.floor *= 1.0005
+            self.floor *= 1.0011
 
     def _open(self, frame_start):
-        self.start = max(self.cut_floor, frame_start - self.pad)
+        # 和上一段隔得不远（GAP 秒内）就从上一段的终点接着切，中间的音频不丢：
+        # 停顿里常有轻声的字尾、换气后的弱音，交给模型判断比按音量扔掉稳妥
+        if self.cut_floor and frame_start - self.cut_floor <= self.gap:
+            self.start = self.cut_floor
+        else:
+            self.start = max(self.cut_floor, frame_start - self.pad)
         self.voiced = 0
         self.frames = []
         self.last_draft = 0

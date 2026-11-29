@@ -117,6 +117,19 @@ job = live.to_job(items, "zh", 2.0, "x.wav")
 assert job["segments"][0]["ct"][:2] == [0.3, 0.6], job["segments"][0]
 assert not job["warnings"]
 
+# 连续讲话（字间有弱音、不停顿）：噪声估计不能涨到人声里，整段都要切进去、段间不留空
+# （以前噪声每帧涨 2%，几秒后门限高过人声，2–5 秒的话被当成静音丢掉）
+talk = b"".join(voice(0.2, rnd.choice([1000, 1500, 2200])) + voice(0.1, 350) for _ in range(100))
+s, ev = run(noise(1, 100) + talk + noise(1.5, 100))
+got = segs(ev)
+assert got and got[0][0] <= 1.0 and got[-1][1] >= 30.9, got
+assert all(b == a2 for (_, b), (a2, _) in zip(got, got[1:])), got  # 首尾相接
+assert s.threshold() < 1000, s.threshold()
+
+# 两段之间隔得远（超过 gap 秒）时不接着切，长静音不交给模型
+got = segs(run(noise(1) + voice(1.5) + noise(5) + voice(1.5) + noise(2))[1])
+assert len(got) == 2 and got[1][0] > got[0][1] + 3, got
+
 # app.py 用到的 live 模块接口都得有（曾经漏导入 devices，界面报“读不到录音设备”）
 import re  # noqa: E402
 
