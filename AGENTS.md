@@ -32,6 +32,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - `core/progress.py`：按历史运行时间估算进度和剩余时间。
 - `core/subtitles.py`：把句子排成字幕条并写出各种格式。
 - `core/live.py`：实时转写（issue #8）。`AsrServer` 起 `crispasr --server` 常驻进程；`Session` 管录音 → 切段 → 识别 → 显示，结束后 `to_job` 存成普通任务。`core/live_audio.py`：按音量的人声检测和切段（`Segmenter`，不依赖录音库）、音源列表和多音源录音混音（`Capture`）。
+- `core/winpos.py`：悬浮窗按物理像素摆放（混合缩放的多屏下不经过 pywebview 的坐标换算），`place` 是可单测的纯函数。
 - `core/lines.py`：校对页按每条字数把长句拆成一条条，换字数时拼回再拆。
 - `core/store.py`：配置、加密密钥和任务文件，全部在 `%LOCALAPPDATA%\CaptionJury`（可用环境变量 `CAPTIONJURY_HOME` 改位置；设了它就不做旧目录迁移）。
 - `ui/`：前端页面（首次运行引导、新建、进度、校对和逐句对照各模型结果、历史记录、设置）。左侧导航，没有构建步骤；颜色变量都在 `app.css` 开头，字幕状态（一致 / 已确认 / 已修正 / 存疑 / 初稿）在列表、筛选和时间轴上用同一套颜色。
@@ -44,7 +45,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - 构建安装包：`powershell -ExecutionPolicy Bypass -File packaging\build.ps1`，输出 `build\installer\CaptionJury-Setup-<版本>.exe`。需要 Python 3.11 和 Inno Setup 6.5 以上；本机没有 Inno Setup 时加 `-SkipInstaller` 只出 `build\dist\CaptionJury\CaptionJury.exe`（目录结构和安装后一样，可以直接运行）。
 - 发版：改 `core/version.py` → 合并到 main → 推送 `vX.Y.Z` tag，`.github/workflows/release.yml` 会构建安装包并发 Release。在 Actions 页面手动运行同一个流程只构建、不发版，安装包在构建产物里，用来发版前试装。
 - 语法检查：`PY -m compileall -q app.py core tests`
-- 单元测试（不需要模型和网络）：`PY tests/speakers_unit.py`、`PY tests/deepseek_unit.py`、`PY tests/backups_unit.py`、`PY tests/download_unit.py`、`PY tests/extras_unit.py`、`PY tests/align_unit.py`、`PY tests/runtime_unit.py`、`PY tests/resume_unit.py`、`PY tests/migrate_unit.py`、`PY tests/live_unit.py`
+- 单元测试（不需要模型和网络）：`PY tests/speakers_unit.py`、`PY tests/deepseek_unit.py`、`PY tests/backups_unit.py`、`PY tests/download_unit.py`、`PY tests/extras_unit.py`、`PY tests/align_unit.py`、`PY tests/runtime_unit.py`、`PY tests/resume_unit.py`、`PY tests/migrate_unit.py`、`PY tests/live_unit.py`、`PY tests/winpos_unit.py`
 - 字错率：`PY tests/cer.py 参考稿_VID_1001.txt 结果.srt [job.json ...] [-v]`
 - 按读音的字错率（写法不同、读音相同不算错，日语内容用这个）：`PY tests/cer_kana.py 参考稿.txt 结果.srt job.json [-- 参考稿2.txt 结果2 ...] [-v]`，多段时给出加权合计。需要另装 `pykakasi`（不进 requirements.txt）。宣传和比较用的精度数字以它为准。
 - 需要本机模型的检查（不进 CI）：
@@ -86,7 +87,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
   - 两遍识别：每段先出暂定（`st: "tent"`），暂定段攒够 `P2_MIN`（12）秒且识别线程空闲、最晚 `P2_MAX`（25）秒、或停下来 `P2_IDLE`（1.5）秒时，把这段音频整段再识别一遍，`revise` 按句末标点拆开（超过 `LINE_CHARS` 30 字再用 `subtitles.split_line` 拆）、按字数分时间，替换成定稿（`final`）；第二遍字数不到第一遍 `P2_KEEP`（六成）时保留第一遍。原因是短段上下文少，日语同音词、句尾常错（实测 3–8 秒一段写错的，15–28 秒一段都写对了）。每替换一次 `state["rev"]` 加一，界面轮询带上 rev，对不上就整份重取。已知：窗口边界可能落在一句话中间，那句会被拆在两条定稿里。
   - 实时不开对齐（省 2 GB 显存），结束后 `to_job` 用 `sentences.stitch` / `build` 重新断句，字按段内字数分摊时间；录音存在数据目录的 `recordings\`，任务目录里的 `audio.wav` 是它的硬链接。需要准确时间时从实时页「补跑完整流程」或历史里重新转写。
   - 转写中可以换音源（`Session.set_sources` / `Api.live_sources`）：关掉旧录音、按关闭耗时补静音（时间轴和录音文件对得上），再开新的，打不开就换回原来的。实时页的样式类都带 `lv-` 前缀，`app.css` 里校对页已经有 `.final` 等通用类名。
-  - 实时转写和文件转写、测速互斥（会抢显卡）。关主窗口时等存完任务再退出。悬浮窗是第二个 pywebview 窗口（`overlay.html`，置顶、无边框、透明），字号、底色和行数（1–3）存在设置 `live.style`，位置和大小关窗时存进 `live.overlay`。`easy_drag` 关着：只有字幕区（`.pywebview-drag-region`）能拖，右下角手柄靠 `Api.live_overlay_size` 改大小。无边框透明窗口建出来比给的尺寸小一圈，加载后要再 `resize` 一次。
+  - 实时转写和文件转写、测速互斥（会抢显卡）。关主窗口时等存完任务再退出。悬浮窗是第二个 pywebview 窗口（`overlay.html`，置顶、无边框、透明），字号、底色和行数（1–3）存在设置 `live.style`，位置不用 pywebview 的坐标：主副屏缩放不同时它的逻辑像素换算会把窗口放到屏幕外（实测只在任务栏里能看到），所以隐藏着建窗，加载后由 `core/winpos.py` 用 `GetWindowRect` / `SetWindowPos` 按各显示器工作区摆好再显示，关窗时存矩形 `live.overlay_rect`（同一进程里的屏幕坐标，前后一致即可）；位置不在任何屏幕上时放回主屏下方正中（`winpos.place`）。`easy_drag` 关着：只有字幕区（`.pywebview-drag-region`）能拖，右下角手柄靠 `Api.live_overlay_size` 改大小。
   - 还没做：对照层（备用模型跟着识别同样的段）和 AI 层（滚动修正、摘要），见 issue #8。
 - **任务数据**：每个任务一个目录 `%LOCALAPPDATA%\CaptionJury\jobs\<id>\`，里面有 job.json、音频和各模型的原始输出。
 
