@@ -130,6 +130,73 @@ assert s.threshold() < 1000, s.threshold()
 got = segs(run(noise(1) + voice(1.5) + noise(5) + voice(1.5) + noise(2))[1])
 assert len(got) == 2 and got[1][0] > got[0][1] + 3, got
 
+# ---------- 第二遍识别（定稿） ----------
+got = live.revise("今日はいい天気です。散歩に行きましょう！はい", 10.0, 20.0)
+assert [x["text"] for x in got] == ["今日はいい天気です。", "散歩に行きましょう！", "はい"], got
+assert got[0]["a"] == 10.0 and got[-1]["b"] == 20.0 and all(x["st"] == "final" for x in got)
+assert all(a["b"] == b["a"] for a, b in zip(got, got[1:]))  # 按字数分摊，首尾相接
+
+assert live.p2_due(26, 0, True)  # 再忙也最晚 P2_MAX 秒做
+assert not live.p2_due(13, 0, True)  # 有段在排队：先出第一遍
+assert live.p2_due(13, 0, False)
+assert not live.p2_due(5, 0.5, False) and live.p2_due(5, 2.0, False)  # 停下来够久才做
+assert not live.p2_due(0, 5, False)
+
+
+class FakeAsr:
+    """假的识别服务：短段写「短」，长段（第二遍）写「长」，字数和时长成正比。short_p2 时第二遍只给几个字（模拟整段漏听）。"""
+
+    def __init__(self, short_p2=False):
+        self.short_p2, self.calls = short_p2, []
+
+    def transcribe(self, pcm, offset):
+        sec = len(pcm) / 2 / RATE
+        self.calls.append(round(sec, 1))
+        if sec > 9:
+            return ("长。" if self.short_p2 else "长" * int(sec * 4) + "。第二句。"), []
+        return "短" * int(sec * 4) + "。", []
+
+
+class Rec:
+    def writeframes(self, pcm):
+        pass
+
+
+def live_run(asr, pcm):
+    s = live.Session()
+    s.lang, s.context, s.q, s.draft_job, s.pending, s.tent, s.last_seg = "ja", "", __import__("queue").Queue(), None, [], None, 0
+    s.state.update(items=[], warnings=[], draft=None)
+    s.seg, s.buf, s.buf0, s.peaks, s.rec, s.servers = Segmenter(), bytearray(), 0, [], Rec(), {"qwen": asr}
+    w = __import__("threading").Thread(target=s._work)
+    w.start()
+    step = int(0.1 * RATE) * 2
+    for i in range(0, len(pcm), step):
+        s._on_pcm(pcm[i:i + step])
+    for _, a, b in s.seg.flush():
+        s.pending.append(a)
+        s.q.put((a, b, 0))
+    s.q.put("end")
+    w.join(10)
+    return s
+
+
+speech = noise(1) + b"".join(voice(2.6) + noise(0.4) for _ in range(12)) + noise(1)  # 约 38 秒，每 3 秒一停
+s = live_run(FakeAsr(), speech)
+items = s.state["items"]
+assert items and all(x["st"] == "final" for x in items), items
+# 只剩一段暂定时第二遍听的是同一段音频，直接定稿，所以最多留一条「短」
+assert any("长" in x["text"] for x in items) and sum("短" in x["text"] for x in items) <= 1, [x["text"] for x in items]
+assert [x["i"] for x in items] == list(range(len(items))) and s.state["rev"] >= 1
+assert all(a["a"] <= b["a"] for a, b in zip(items, items[1:]))
+assert s.tent is None and max(s.servers["qwen"].calls) <= live.P2_MAX + 9, s.servers["qwen"].calls
+st = s.status(0, None)
+assert st["reset"] and st["total"] == len(items) and not s.status(len(items), st["rev"])["reset"]
+
+# 第二遍字数太少（整段漏听）时保留第一遍的文字，只是标成定稿
+s = live_run(FakeAsr(short_p2=True), speech)
+items = s.state["items"]
+assert items and all(x["st"] == "final" for x in items) and all("短" in x["text"] for x in items), items
+
 # app.py 用到的 live 模块接口都得有（曾经漏导入 devices，界面报“读不到录音设备”）
 import re  # noqa: E402
 

@@ -56,12 +56,18 @@ live.Capture = FileCapture
 s = live.Session()
 s.start([0], LANG)
 t0 = time.time()
-seen = 0
-while s.state["phase"] in ("loading", "live"):
-    st = s.status(seen)
+seen, rev, shown = 0, None, {}
+while s.state["phase"] in ("loading", "live", "saving"):
+    st = s.status(seen, rev)
+    if st["reset"]:  # 第二遍定稿替换了暂定段：只打印新出现的定稿
+        seen = 0
     for it in st["items"]:
-        print(f"[{it['a']:7.2f}–{it['b']:7.2f}] 延迟 {st['lag']}s  {it['text']}")
-    seen = st["total"]
+        key = (it["a"], it["text"])
+        if key not in shown:
+            shown[key] = 1
+            tag = "定稿" if it["st"] == "final" else "暂定"
+            print(f"[{it['a']:7.2f}–{it['b']:7.2f}] {tag} 延迟 {st['lag']}s  {it['text']}")
+    seen, rev = st["total"], st["rev"]
     if st["phase"] == "live" and s.cap and getattr(s.cap, "done", False):
         s.stop()
     if st["phase"] == "error":

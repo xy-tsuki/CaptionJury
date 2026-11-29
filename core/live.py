@@ -9,6 +9,7 @@ import io
 import json
 import os
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -183,17 +184,49 @@ def to_job(items, lang, duration, source, terms=(), device="", line_max="wide"):
     return job
 
 
+# 第二遍识别（定稿）：短段上下文太少，日语同音词、句尾常错（2026-11-30 实测 3–8 秒一段写错的
+# 「認知症は」「ジャーナル」，换成 15–28 秒一段都写对了）。所以暂定的段攒够 P2_MIN 秒、识别线程空闲时，
+# 把这段时间的音频整段再识别一遍替换掉；一直忙也最晚在 P2_MAX 秒时做；停下来 P2_IDLE 秒也做。
+P2_MIN = 12.0
+P2_MAX = 25.0
+P2_IDLE = 1.5
+P2_KEEP = 0.6  # 第二遍的字数不到第一遍的这个比例时，多半是整段漏听，保留第一遍
+_SENT_END = re.compile(r"[^。！？!?]+[。！？!?]*")
+
+
+def revise(text, a, b):
+    """把第二遍识别的整段文字按句末标点拆成一条条，时间在 [a, b] 里按字数分摊。"""
+    parts = [p.strip() for p in _SENT_END.findall(text) if p.strip()]
+    total = sum(len(p) for p in parts) or 1
+    out, t = [], a
+    for p in parts:
+        t2 = t + (b - a) * len(p) / total
+        out.append({"a": round(t, 2), "b": round(t2, 2), "text": p, "words": [], "st": "final"})
+        t = t2
+    return out
+
+
+def p2_due(span, idle, busy):
+    """该不该做第二遍：span 是暂定段覆盖的秒数，idle 是停下来多久了，busy 是还有没有段在排队。"""
+    if span >= P2_MAX:
+        return True
+    if busy:
+        return False
+    return span >= P2_MIN or (idle >= P2_IDLE and span > 0)
+
+
 class Session:
     """一次实时转写：录音 → 切段 → Qwen 识别 → 显示；结束后存成任务。
 
     state 给界面轮询：phase 是 idle / loading / live / saving / done / error；
-    items 是已识别的段（st 为 "tent" 表示暂定），draft 是正在说的这段的草稿。
+    items 是已识别的段：st 为 "tent" 是第一遍的暂定结果，"final" 是第二遍整段重识别后的定稿；
+    第二遍会替换掉一串暂定段，每替换一次 rev 加一，界面据此整页重取。draft 是正在说的这段的草稿。
     """
 
     def __init__(self):
         self.lock = threading.Lock()
         self.state = {"phase": "idle", "error": "", "items": [], "draft": None, "elapsed": 0, "device": "",
-                      "lag": None, "job": None, "level": 0}
+                      "lag": None, "job": None, "level": 0, "rev": 0}
         self.cap = None
         self.servers = {}
         self.stopping = threading.Event()
@@ -220,8 +253,10 @@ class Session:
         self.q = queue.Queue()
         self.draft_job = None
         self.pending = []  # 已切下、还没识别完的段的起点（样本），这些音频不能从缓冲里丢
+        self.tent = None  # 还没定稿的暂定段覆盖的 [起点, 终点]（样本），第二遍要用这段音频
+        self.last_seg = 0.0  # 最近一段识别完的时刻，判断停下来多久了
         self.state.update(phase="loading", error="", items=[], draft=None, elapsed=0, lag=None, job=None, level=0,
-                          device="", warnings=[])
+                          device="", warnings=[], rev=self.state.get("rev", 0) + 1)
         threading.Thread(target=self._boot, daemon=True).start()
 
     def _boot(self):
@@ -284,7 +319,7 @@ class Session:
     def _trim(self):
         """丢掉不会再用到的录音：最早一个排队的段、正在说的段（含前面留的余量）之前的部分。"""
         keep = self.seg.start if self.seg.start is not None else self.seg.n - self.seg.pad
-        keep = min([keep] + self.pending)
+        keep = min([keep] + self.pending + ([self.tent[0]] if self.tent else []))
         drop = max(0, keep - self.buf0)
         if drop > RATE:  # 攒够一秒再丢，少做几次拷贝
             del self.buf[:drop * 2]
@@ -299,8 +334,13 @@ class Session:
     def _work(self):
         srv = self.servers["qwen"]
         while True:
-            item = self.q.get()
+            try:
+                item = self.q.get(timeout=0.5)
+            except queue.Empty:  # 没有新段：停下来够久就把剩下的暂定段定稿
+                self._maybe_p2(srv)
+                continue
             if item == "end":
+                self._maybe_p2(srv, final=True)
                 return
             if item is None:  # 草稿：只在没有正式段排队时做
                 d, self.draft_job = self.draft_job, None
@@ -309,15 +349,10 @@ class Session:
                 continue
             s0, s1, t_cut = item
             pcm = self._pcm(s0, s1)
-            with self.lock:
+            with self.lock:  # 先记进暂定范围再从 pending 去掉，音频才不会被裁掉
+                self.tent = [self.tent[0] if self.tent else s0, s1]
                 self.pending.remove(s0)
-            try:
-                text, words = srv.transcribe(pcm, s0 / RATE)
-            except (httpx.HTTPError, ValueError) as e:
-                self.state["warnings"].append(f"一段识别失败：{e}".splitlines()[0][:200])
-                text, words = "", []
-            if self.context and _echoes(text, self.context):  # 近乎静音时 Qwen 会把提示读出来
-                text, words = "", []
+            text, words = self._asr(srv, pcm, s0)
             d = self.state["draft"]
             if d and d["a"] < s1 / RATE:  # 这段的草稿作废
                 self.state["draft"] = None
@@ -325,6 +360,46 @@ class Session:
                 self.state["items"].append({"i": len(self.state["items"]), "a": round(s0 / RATE, 2),
                                             "b": round(s1 / RATE, 2), "text": text, "words": words, "st": "tent"})
             self.state["lag"] = round(time.time() - t_cut, 2)
+            self.last_seg = time.time()
+            self._maybe_p2(srv)
+
+    def _asr(self, srv, pcm, s0):
+        try:
+            text, words = srv.transcribe(pcm, s0 / RATE)
+        except (httpx.HTTPError, ValueError) as e:
+            self.state["warnings"].append(f"一段识别失败：{e}".splitlines()[0][:200])
+            return "", []
+        if self.context and _echoes(text, self.context):  # 近乎静音时 Qwen 会把提示读出来
+            return "", []
+        return text, words
+
+    def _maybe_p2(self, srv, final=False):
+        """到时候了就把暂定段覆盖的整段音频再识别一遍，用结果替换这些暂定段。"""
+        if not self.tent:
+            return
+        s0, s1 = self.tent
+        span = (s1 - s0) / RATE
+        opened = self.seg.start is not None  # 还在说：别在半句话上定稿
+        idle = 0 if opened else time.time() - self.last_seg
+        if not final and not p2_due(span, idle, not self.q.empty()):
+            return
+        items = self.state["items"]
+        old = [x for x in items if x["st"] == "tent" and x["a"] >= s0 / RATE - 0.01]
+        keep = [x for x in items if x not in old]
+        if len(old) <= 1:  # 只有一段：第二遍和第一遍听的是同一段音频，直接定稿
+            text = None
+        else:
+            text, _ = self._asr(srv, self._pcm(s0, s1), s0)
+            if sentences.is_filler(text) or len(text) < P2_KEEP * sum(len(x["text"]) for x in old):
+                text = None  # 长段整段漏听时保留第一遍
+        new = revise(text, s0 / RATE, s1 / RATE) if text else [x | {"st": "final"} for x in old]
+        merged = sorted(keep + new, key=lambda x: x["a"])
+        for i, x in enumerate(merged):
+            x["i"] = i
+        with self.lock:  # tent 只在识别线程里改，这期间不会有新段并进来
+            self.tent = None
+        self.state["items"] = merged
+        self.state["rev"] += 1
 
     def _draft(self, srv, d):
         s0, s1 = d
@@ -397,8 +472,12 @@ class Session:
             s.stop()
         self.servers = {}
 
-    def status(self, since=0):
+    def status(self, since=0, rev=None):
+        """给界面轮询。since 是界面已有几条；rev 和现在的对不上（第二遍替换过、或者新开了一次）时整份重给，reset 为 True。"""
         s = self.state
-        return {"phase": s["phase"], "error": s["error"], "items": [{k: v for k, v in x.items() if k != "words"} for x in s["items"][since:]],
-                "total": len(s["items"]), "draft": s["draft"], "elapsed": s["elapsed"], "device": s["device"],
+        items, reset = s["items"], rev != s["rev"]
+        if reset:
+            since = 0
+        return {"phase": s["phase"], "error": s["error"], "items": [{k: v for k, v in x.items() if k != "words"} for x in items[since:]],
+                "total": len(items), "rev": s["rev"], "reset": reset, "draft": s["draft"], "elapsed": s["elapsed"], "device": s["device"],
                 "lag": s["lag"], "job": s["job"], "level": s["level"], "warnings": s.get("warnings", [])[-3:]}

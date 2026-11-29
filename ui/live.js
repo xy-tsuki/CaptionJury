@@ -17,7 +17,7 @@ async function renderLive() {
     LV.src = { mic: pick(LV.devs.mic), loop: pick(LV.devs.loop), useMic: !keep.length || LV.devs.mic.some((d) => keep.includes(d.index)), useLoop: LV.devs.loop.some((d) => keep.includes(d.index)) };
   }
   const st = await api().live_status(0);
-  LV.items = st.items; LV.since = st.total; LV.phase = st.phase;
+  LV.items = st.items; LV.since = st.total; LV.rev = st.rev; LV.phase = st.phase;
   const opts = (list, cur) => list.map((d) => `<option value="${d.index}" ${d.index === cur ? 'selected' : ''}>${esc(d.name)}${d.default ? '（默认）' : ''}</option>`).join('');
   const langs = Object.entries(LANGS).map(([id, l]) => `<button type="button" class="${LV.lang === id ? 'on' : ''}" aria-pressed="${LV.lang === id}" data-llang="${id}">${l}</button>`).join('');
   view.innerHTML = `
@@ -125,7 +125,7 @@ function drawGo() {
 async function startLive() {
   const r = await api().live_start(liveSources().map(String), LV.lang, LV.terms);
   if (r.error) return toast(r.error);
-  LV.items = []; LV.since = 0; LV.follow = true;
+  LV.items = []; LV.since = 0; LV.rev = null; LV.follow = true;
   $('#lvtext').innerHTML = '';
   if (!LV.overlay) { LV.overlay = await api().live_overlay(true); $('#lvov').checked = LV.overlay; }
   pollLive();
@@ -149,7 +149,7 @@ function drawLive(st) {
     d.querySelector('.x').textContent = st.draft.text;
   } else if (d) d.remove();
   if (!LV.items.length && !st.draft) {
-    box.innerHTML = `<div class="lv-empty faint">${LV.phase === 'idle' ? '选好音源后点「开始实时转写」，说的话会一段段出现在这里，先显示的是暂定结果。' : LV.phase === 'live' ? '正在听……' : ''}</div>`;
+    box.innerHTML = `<div class="lv-empty faint">${LV.phase === 'idle' ? '选好音源后点「开始实时转写」，说的话会一段段出现在这里。先显示的是浅色的暂定结果，攒够十几秒或停下来时，会把这段整段再识别一遍，换成更准的定稿。' : LV.phase === 'live' ? '正在听……' : ''}</div>`;
     box.dataset.n = 0;
   } else $('.lv-empty', box)?.remove();
   if (LV.follow) box.scrollTop = box.scrollHeight;
@@ -184,9 +184,11 @@ async function pollLive() {
   clearTimeout(LV.timer);
   if (location.hash !== '#live') return;
   try {
-    const st = await api().live_status(LV.since);
-    if (st.total < LV.since) { LV.items = []; LV.since = 0; return pollLive(); }  // 新开了一次
-    LV.items = LV.items.concat(st.items); LV.since = st.total;
+    const st = await api().live_status(LV.since, LV.rev);
+    // reset：第二遍定稿替换了暂定段，或者新开了一次，整份重给，正文整页重画
+    if (st.reset) { LV.items = st.items; const box = $('#lvtext'); if (box) box.dataset.n = ''; }
+    else LV.items = LV.items.concat(st.items);
+    LV.since = st.total; LV.rev = st.rev;
     const was = LV.phase;
     LV.phase = st.phase;
     drawLive(st);

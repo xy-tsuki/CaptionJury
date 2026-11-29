@@ -560,8 +560,8 @@ class Api:
     def live_stop(self):
         self._live.stop()
 
-    def live_status(self, since=0):
-        return self._live.status(since)
+    def live_status(self, since=0, rev=None):
+        return self._live.status(since, rev)
 
     def live_caption(self):
         """悬浮窗要显示的：最近两段文字、正在说的草稿，以及字号和透明度。"""
