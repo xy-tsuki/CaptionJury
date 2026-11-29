@@ -252,10 +252,13 @@ finally:
     live.Capture = real_cap
 
 # app.py 用到的 live 模块接口都得有（曾经漏导入 devices，界面报“读不到录音设备”）
-import re  # noqa: E402
+import ast  # noqa: E402
 
-app_src = (Path(__file__).resolve().parent.parent / "app.py").read_text(encoding="utf-8")
-for name in set(re.findall(r"\blive\.([A-Za-z_]\w*)", app_src)) - {"py"}:
+# 按语法树找 live.xxx 的属性访问，注释和字符串里提到的（比如设置项 live.overlay）不算
+tree = ast.parse((Path(__file__).resolve().parent.parent / "app.py").read_text(encoding="utf-8"))
+used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "live"}
+assert {"Session", "devices", "style"} <= used, used
+for name in used:
     assert hasattr(live, name), f"core.live 没有 {name}"
 
 print("live_unit: 全部通过")
