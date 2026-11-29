@@ -136,6 +136,12 @@ assert [x["text"] for x in got] == ["今日はいい天気です。", "散歩に
 assert got[0]["a"] == 10.0 and got[-1]["b"] == 20.0 and all(x["st"] == "final" for x in got)
 assert all(a["b"] == b["a"] for a, b in zip(got, got[1:]))  # 按字数分摊，首尾相接
 
+# 只有逗号没有句号的长段（日语常见）也要拆成不超过 LINE_CHARS 字的几条，不然一条几百字
+long = "、".join(["今日は本当にありがとうございました"] * 8)
+got = live.revise(long, 0.0, 30.0)
+assert len(got) > 3 and all(len(x["text"]) <= live.LINE_CHARS for x in got), [x["text"] for x in got]
+assert "".join(x["text"] for x in got) == long and got[-1]["b"] == 30.0
+
 assert live.p2_due(26, 0, True)  # 再忙也最晚 P2_MAX 秒做
 assert not live.p2_due(13, 0, True)  # 有段在排队：先出第一遍
 assert live.p2_due(13, 0, False)
@@ -196,6 +202,54 @@ assert st["reset"] and st["total"] == len(items) and not s.status(len(items), st
 s = live_run(FakeAsr(short_p2=True), speech)
 items = s.state["items"]
 assert items and all(x["st"] == "final" for x in items) and all("短" in x["text"] for x in items), items
+
+# ---------- 转写中换音源 ----------
+class FakeCap:
+    made, bad = [], set()
+
+    def __init__(self, indexes, on_pcm, on_error=None):
+        self.indexes, self.closed = list(indexes), False
+        FakeCap.made.append(self)
+
+    def start(self):
+        if set(self.indexes) & FakeCap.bad:
+            raise OSError("设备被占用")
+
+    def close(self):
+        self.closed = True
+
+
+real_cap, live.Capture = live.Capture, FakeCap
+try:
+    s = live.Session()
+    s.state.update(phase="live", items=[], warnings=[])
+    s.seg, s.buf, s.buf0, s.peaks, s.rec, s.pending, s.tent, s.q = Segmenter(), bytearray(), 0, [], Rec(), [], None, __import__("queue").Queue()
+    s.sources, s.cap = [1], FakeCap([1], None)
+    old = s.cap
+    s.set_sources([1, 2])
+    assert old.closed and s.cap.indexes == [1, 2] and s.sources == [1, 2]
+    s.set_sources([1, 2])  # 没变就不重开
+    assert len(FakeCap.made) == 2
+    try:
+        s.set_sources([])
+        raise AssertionError("两个音源都去掉应该报错")
+    except RuntimeError as e:
+        assert "至少" in str(e)
+    FakeCap.bad = {3}
+    try:
+        s.set_sources([3])
+        raise AssertionError("打不开的音源应该报错")
+    except RuntimeError as e:
+        assert "换回" in str(e)
+    assert s.cap.indexes == [1, 2] and s.sources == [1, 2] and not s.cap.closed  # 换回原来的
+    s.state["phase"] = "saving"
+    try:
+        s.set_sources([1])
+        raise AssertionError("不在转写时不能换")
+    except RuntimeError:
+        pass
+finally:
+    live.Capture = real_cap
 
 # app.py 用到的 live 模块接口都得有（曾经漏导入 devices，界面报“读不到录音设备”）
 import re  # noqa: E402

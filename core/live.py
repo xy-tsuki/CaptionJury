@@ -20,7 +20,7 @@ from pathlib import Path
 
 import httpx
 
-from . import deepseek, lines, models, runtime, sentences, store
+from . import deepseek, lines, models, runtime, sentences, store, subtitles
 from .live_audio import RATE, Capture, Segmenter, devices  # noqa: F401  devices 给 app.live_devices 用
 from .pipeline import _echoes, _hint
 
@@ -194,9 +194,16 @@ P2_KEEP = 0.6  # 第二遍的字数不到第一遍的这个比例时，多半是
 _SENT_END = re.compile(r"[^。！？!?]+[。！？!?]*")
 
 
+LINE_CHARS = 30  # 定稿每条最多这么多字：日语长段常常整段只有逗号没有句号，不拆的话一条几百字，悬浮窗只显示得下开头
+
+
 def revise(text, a, b):
-    """把第二遍识别的整段文字按句末标点拆成一条条，时间在 [a, b] 里按字数分摊。"""
-    parts = [p.strip() for p in _SENT_END.findall(text) if p.strip()]
+    """把第二遍识别的整段文字按句末标点拆成一条条，太长的再按逗号、词的分界拆，时间在 [a, b] 里按字数分摊。"""
+    parts = []
+    for p in _SENT_END.findall(text):
+        p = p.strip()
+        if p:
+            parts += [p[i:j] for i, j in subtitles.split_line(p, [None] * len(p), LINE_CHARS)]
     total = sum(len(p) for p in parts) or 1
     out, t = [], a
     for p in parts:
@@ -225,6 +232,7 @@ class Session:
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.switch = threading.Lock()  # 换音源和结束不能同时进行
         self.state = {"phase": "idle", "error": "", "items": [], "draft": None, "elapsed": 0, "device": "",
                       "lag": None, "job": None, "level": 0, "rev": 0}
         self.cap = None
@@ -294,6 +302,30 @@ class Session:
     def _on_error(self, e):
         self.state.update(phase="error", error=f"录音出错：{e}")
         threading.Thread(target=self._teardown, daemon=True).start()
+
+    def set_sources(self, sources):
+        """转写中换音源：关掉旧的录音、按关掉花的时间补静音（时间轴和录音文件对得上），再开新的。
+        新音源打不开时换回原来的。切段和识别不受影响，接着往下走。"""
+        sources = list(sources)
+        if not sources:
+            raise RuntimeError("至少留一个音源")
+        with self.switch:
+            if self.state["phase"] != "live" or not self.cap:
+                raise RuntimeError("实时转写没有在运行")
+            if sources == self.sources:
+                return
+            t0 = time.perf_counter()
+            self.cap.close()
+            self.cap = None
+            self._on_pcm(b"\0\0" * int((time.perf_counter() - t0) * RATE))
+            try:
+                cap = Capture(sources, self._on_pcm, self._on_error)
+                cap.start()
+            except Exception as e:
+                self.cap = Capture(self.sources, self._on_pcm, self._on_error)
+                self.cap.start()
+                raise RuntimeError(f"打不开这个音源，已换回原来的：{e}") from e
+            self.cap, self.sources = cap, sources
 
     # ---------- 录音线程 ----------
     def _on_pcm(self, pcm):
@@ -429,8 +461,10 @@ class Session:
 
     def _finish(self, save):
         try:
-            self.cap.close()
-            self.cap = None
+            with self.switch:  # 正在换音源时等它换完再关
+                if self.cap:
+                    self.cap.close()
+                    self.cap = None
             with self.lock:
                 for kind, s0, s1 in self.seg.flush():
                     self.pending.append(s0)

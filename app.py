@@ -560,6 +560,15 @@ class Api:
     def live_stop(self):
         self._live.stop()
 
+    def live_sources(self, sources):
+        """转写中换音源（勾选麦克风 / 系统声音、换设备）。"""
+        try:
+            self._live.set_sources([int(x) for x in sources])
+        except RuntimeError as e:
+            return {"error": str(e)}
+        store.save_config({"live": store.load_config().get("live", {}) | {"sources": sources}})
+        return {"ok": True}
+
     def live_status(self, since=0, rev=None):
         return self._live.status(since, rev)
 

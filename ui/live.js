@@ -35,7 +35,7 @@ async function renderLive() {
           <select class="field" id="lvmicdev" aria-label="麦克风设备">${opts(LV.devs.mic, LV.src.mic)}</select>
           <label class="check"><input type="checkbox" id="lvloop" ${LV.src.useLoop ? 'checked' : ''} ${LV.devs.loop.length ? '' : 'disabled'}>系统声音（正在播放的声音）</label>
           <select class="field" id="lvloopdev" aria-label="系统声音设备">${opts(LV.devs.loop, LV.src.loop)}</select>
-          <span class="faint small">组会用麦克风；看直播、网课选系统声音；线上会议两个一起选。</span>
+          <span class="faint small">组会用麦克风；看直播、网课选系统声音；线上会议两个一起选。转写中也可以换。</span>
         </div>
         <div class="m-sec"><span class="lbl">识别语言</span><div class="seg" role="group" aria-label="识别语言">${langs}</div></div>
         <div class="m-sec"><label class="lbl" for="lvterms">词库</label>
@@ -65,10 +65,23 @@ function liveSources() {
 
 function bindLive() {
   $$('[data-llang]').forEach((b) => { b.onclick = () => { LV.lang = b.dataset.llang; $$('[data-llang]').forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); }); }; });
-  $('#lvmic').onchange = () => { LV.src.useMic = $('#lvmic').checked; drawGo(); };
-  $('#lvloop').onchange = () => { LV.src.useLoop = $('#lvloop').checked; drawGo(); };
-  $('#lvmicdev').onchange = () => { LV.src.mic = Number($('#lvmicdev').value); };
-  $('#lvloopdev').onchange = () => { LV.src.loop = Number($('#lvloopdev').value); };
+  // 转写中也能改音源：改完马上切换；切换失败（比如两个都取消了）就把界面改回去
+  const sync = () => {
+    LV.src = { mic: Number($('#lvmicdev').value), loop: Number($('#lvloopdev').value), useMic: $('#lvmic').checked, useLoop: $('#lvloop').checked };
+  };
+  const change = async (el) => {
+    const prev = { ...LV.src };
+    sync();
+    if (LV.phase !== 'live') return drawGo();
+    const r = await api().live_sources(liveSources().map(String));
+    if (r.error) {
+      toast(r.error);
+      LV.src = prev;
+      $('#lvmic').checked = prev.useMic; $('#lvloop').checked = prev.useLoop;
+      $('#lvmicdev').value = String(prev.mic); $('#lvloopdev').value = String(prev.loop);
+    }
+  };
+  ['#lvmic', '#lvloop', '#lvmicdev', '#lvloopdev'].forEach((id) => { $(id).onchange = () => change($(id)); });
   $('#lvterms').oninput = () => { LV.terms = $('#lvterms').value; };
   $('#lvimp').onclick = async () => {
     const r = await api().import_terms();
@@ -118,7 +131,8 @@ function drawGo() {
   }
   $$('.m-form input, .m-form select, .m-form textarea, .m-form .seg button').forEach((el) => {
     if (['lvov', 'lvsize', 'lvop'].includes(el.id)) return;  // 悬浮窗随时可以调
-    el.disabled = busy || (el.id === 'lvmic' && !LV.devs.mic.length) || (el.id === 'lvloop' && !LV.devs.loop.length);
+    const src = ['lvmic', 'lvloop', 'lvmicdev', 'lvloopdev'].includes(el.id);  // 音源在转写中也能换，加载和保存时不行
+    el.disabled = (src ? busy && LV.phase !== 'live' : busy) || (el.id === 'lvmic' && !LV.devs.mic.length) || (el.id === 'lvloop' && !LV.devs.loop.length);
   });
 }
 
@@ -132,7 +146,8 @@ async function startLive() {
 }
 
 function lineHtml(it) {
-  return `<p class="lv-line ${it.st || ''}" lang="${langAttr(LV.lang === 'mix' ? (/[぀-ヿ]/.test(it.text) ? 'ja' : 'zh') : LV.lang)}"><span class="mono t">${hms(it.a)}</span><span class="x">${esc(it.text)}</span></p>`;
+  // 类名加 lv- 前缀：app.css 里校对页已经有 .final（下面的 span 一律 12px），不加会把定稿的字变小
+  return `<p class="lv-line ${it.st ? 'lv-' + it.st : ''}" lang="${langAttr(LV.lang === 'mix' ? (/[぀-ヿ]/.test(it.text) ? 'ja' : 'zh') : LV.lang)}"><span class="mono t">${hms(it.a)}</span><span class="x">${esc(it.text)}</span></p>`;
 }
 
 function drawLive(st) {
