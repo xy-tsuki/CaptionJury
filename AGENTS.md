@@ -31,7 +31,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - `core/deepseek.py`：校对 AI 的全部逻辑（文件名是历史原因）。服务商清单 `PROVIDERS`、接口客户端 `Chat`、大纲和术语提取、分批并发校对、对输出的结构校验和内容校验，以及 Agent 方式用的 `prompt_text` / `parse_reply` / `check_shape`。
 - `core/progress.py`：按历史运行时间估算进度和剩余时间。
 - `core/subtitles.py`：把句子排成字幕条并写出各种格式。
-- `core/live.py`：实时转写（issue #8）。`AsrServer` 起 `crispasr --server` 常驻进程；`Session` 管录音 → 切段 → 识别 → 显示，结束后 `to_job` 存成普通任务。`core/live_audio.py`：按音量的人声检测和切段（`Segmenter`，不依赖录音库）、音源列表和多音源录音混音（`Capture`）。
+- `core/live.py`：实时转写（issue #8）。`AsrServer` 起 `crispasr --server` 常驻进程；`Session` 管录音 → 切段 → 识别 → 显示，结束后 `to_job` 存成普通任务。`core/live_audio.py`：按音量的人声检测和切段（`Segmenter`，不依赖录音库）、音源列表和多音源录音混音（`Capture`）。`core/live_ai.py`：实时的 AI 层（`LiveAI`：滚动修正、摘要、翻译）。
 - `core/winpos.py`：悬浮窗按物理像素摆放（混合缩放的多屏下不经过 pywebview 的坐标换算），`place` 是可单测的纯函数。
 - `core/lines.py`：校对页按每条字数把长句拆成一条条，换字数时拼回再拆。
 - `core/store.py`：配置、加密密钥和任务文件，全部在 `%LOCALAPPDATA%\CaptionJury`（可用环境变量 `CAPTIONJURY_HOME` 改位置；设了它就不做旧目录迁移）。
@@ -45,7 +45,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - 构建安装包：`powershell -ExecutionPolicy Bypass -File packaging\build.ps1`，输出 `build\installer\CaptionJury-Setup-<版本>.exe`。需要 Python 3.11 和 Inno Setup 6.5 以上；本机没有 Inno Setup 时加 `-SkipInstaller` 只出 `build\dist\CaptionJury\CaptionJury.exe`（目录结构和安装后一样，可以直接运行）。
 - 发版：改 `core/version.py` → 合并到 main → 推送 `vX.Y.Z` tag，`.github/workflows/release.yml` 会构建安装包并发 Release。在 Actions 页面手动运行同一个流程只构建、不发版，安装包在构建产物里，用来发版前试装。
 - 语法检查：`PY -m compileall -q app.py core tests`
-- 单元测试（不需要模型和网络）：`PY tests/speakers_unit.py`、`PY tests/deepseek_unit.py`、`PY tests/backups_unit.py`、`PY tests/download_unit.py`、`PY tests/extras_unit.py`、`PY tests/align_unit.py`、`PY tests/runtime_unit.py`、`PY tests/resume_unit.py`、`PY tests/migrate_unit.py`、`PY tests/live_unit.py`、`PY tests/winpos_unit.py`
+- 单元测试（不需要模型和网络）：`PY tests/speakers_unit.py`、`PY tests/deepseek_unit.py`、`PY tests/backups_unit.py`、`PY tests/download_unit.py`、`PY tests/extras_unit.py`、`PY tests/align_unit.py`、`PY tests/runtime_unit.py`、`PY tests/resume_unit.py`、`PY tests/migrate_unit.py`、`PY tests/live_unit.py`、`PY tests/winpos_unit.py`、`PY tests/live_ai_unit.py`
 - 字错率：`PY tests/cer.py 参考稿_VID_1001.txt 结果.srt [job.json ...] [-v]`
 - 按读音的字错率（写法不同、读音相同不算错，日语内容用这个）：`PY tests/cer_kana.py 参考稿.txt 结果.srt job.json [-- 参考稿2.txt 结果2 ...] [-v]`，多段时给出加权合计。需要另装 `pykakasi`（不进 requirements.txt）。宣传和比较用的精度数字以它为准。
 - 需要本机模型的检查（不进 CI）：
@@ -88,7 +88,13 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
   - 实时不开对齐（省 2 GB 显存），结束后 `to_job` 用 `sentences.stitch` / `build` 重新断句，字按段内字数分摊时间；录音存在数据目录的 `recordings\`，任务目录里的 `audio.wav` 是它的硬链接。需要准确时间时从实时页「补跑完整流程」或历史里重新转写。
   - 转写中可以换音源（`Session.set_sources` / `Api.live_sources`）：关掉旧录音、按关闭耗时补静音（时间轴和录音文件对得上），再开新的，打不开就换回原来的。实时页的样式类都带 `lv-` 前缀，`app.css` 里校对页已经有 `.final` 等通用类名。
   - 实时转写和文件转写、测速互斥（会抢显卡）。关主窗口时等存完任务再退出。悬浮窗是第二个 pywebview 窗口（`overlay.html`，置顶、无边框、透明），字号、底色和行数（1–3）存在设置 `live.style`，位置不用 pywebview 的坐标：主副屏缩放不同时它的逻辑像素换算会把窗口放到屏幕外（实测只在任务栏里能看到），所以隐藏着建窗，加载后由 `core/winpos.py` 用 `GetWindowRect` / `SetWindowPos` 按各显示器工作区摆好再显示，关窗时存矩形 `live.overlay_rect`（同一进程里的屏幕坐标，前后一致即可）；位置不在任何屏幕上时放回主屏下方正中（`winpos.place`）。`easy_drag` 关着：只有字幕区（`.pywebview-drag-region`）能拖，右下角手柄靠 `Api.live_overlay_size` 改大小。
-  - 还没做：对照层（备用模型跟着识别同样的段）和 AI 层（滚动修正、摘要），见 issue #8。
+  - AI 层（`core/live_ai.py`，默认全关，实时页右侧开关，转写中也能开关，设置存在 `live.ai`）：单独线程，网络出错只记提示、隔 `RETRY_AFTER` 秒再试，不影响转写和保存。只处理定稿，按定稿编号 `k` 对回（列表会被第二遍重排，`i` 不可靠）。
+    - 接口：`engine` 是 `llm`（免费大模型，`FREE_LLM` 里的硅基流动 GLM-4-9B-0414 / 智谱 glm-4-flash-250414，和翻译分支 `translate.FREE_LLM` 同一组，合并后可以并成一处；密钥 `keys\<服务商>.key` 和翻译共用）或 `proof`（设置里的校对 AI，只能是接口方式）。复制给 Agent 等不及实时，不支持。
+    - 修正：定稿攒够 `FIX_SEC`（20）秒、或最早一句等了 `FIX_WAIT`（40）秒、或结束时交给 AI，附词库、摘要、前几句和第一遍的写法（`p1`，两遍写法不同处多半是错处）；只采用改了字（不只是标点）、长度和原文差不多、相似度过半的改动（`accept_fix`），原文存在条目的 `asr`，文字稿上虚线下划线、悬停看原文。存任务时用改过的字，原来的识别结果留在 live.json。
+    - 翻译：有定稿就翻（`tr` 跟着 `tr_src`，修正改了字的重翻，漏翻的重试一次）；悬浮窗原文下面显示译文（样式 `tr` 可关）。译文暂不进任务（翻译分支合并后再接）。
+    - 摘要：第一版攒到 `SUM_SEC/3` 秒就出，之后每 `SUM_SEC`（90）秒把新内容并进上一版（话题 + 要点 + 决定 + 待办，`check_summary` 整理结构）；语言跟翻译目标，没开翻译用中文。开了修正时只用修正过的句子。摘要栏可切要点 / 导图（`mindSvg` 自己排版画 SVG，没用第三方库），点话题跳到文字稿；存任务时写进 `job["live_summary"]` 和任务目录的 `summary.md`。
+    - 结束时识别线程收尾后等 AI 把剩下的做完（最多 90 秒）再存。
+  - 还没做：对照层（备用模型跟着识别同样的段），见 issue #8。
 - **任务数据**：每个任务一个目录 `%LOCALAPPDATA%\CaptionJury\jobs\<id>\`，里面有 job.json、音频和各模型的原始输出。
 
 ## 已知问题
