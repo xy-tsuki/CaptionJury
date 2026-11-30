@@ -21,7 +21,8 @@ import app  # noqa: E402
 from core import winpos  # noqa: E402
 
 api = app.Api()
-api._live.state.update(phase="live", items=[{"text": "大家好，今天我们开组会。"}, {"text": "先看一下上周的实验结果。", "tr": "先週の実験結果を見ましょう。"}],
+CAP = [{"text": "大家好，今天我们开组会。"}, {"text": "先看一下上周的实验结果。", "tr": "先週の実験結果を見ましょう。"}]
+api._live.state.update(phase="live", items=CAP, cap=CAP,  # 悬浮窗显示只追加的字幕流
                        draft={"a": 1, "b": 2, "text": "最近的中国の若者って"})
 api.live_style({"size": 36, "opacity": 0.4})
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)

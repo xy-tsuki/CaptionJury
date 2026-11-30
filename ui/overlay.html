@@ -39,7 +39,7 @@ async function tick() {
     // 显示 lines 行：正在说的草稿放最后一行，前面是最近几条；只有最新的一行用大字。有 AI 译文时译文跟在原文下面
     const n = Math.max(1, Math.min(3, s.style.lines || 2));
     const items = s.items.map((x) => (typeof x === 'string' ? { text: x } : x));
-    const shown = s.draft ? (n > 1 ? items.slice(-(n - 1)) : []).concat([{ text: s.draft, tr: s.draft_tr, draft: true }]) : items.slice(-n);
+    const shown = s.draft ? (n > 1 ? items.slice(-(n - 1)) : []).concat([{ text: s.draft, draft: true }]) : items.slice(-n);
     const showTr = s.style.tr !== false;
     const html = shown.map((x, i) => {
       const old = i < shown.length - 1 ? 'old' : '';

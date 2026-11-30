@@ -182,7 +182,7 @@ function drawLive(st) {
     if (!d) { box.insertAdjacentHTML('beforeend', '<p class="lv-line draft" id="lvdraft"><span class="mono t"></span><span class="x"></span></p>'); d = $('#lvdraft'); }
     box.append(d);
     d.querySelector('.t').textContent = hms(st.draft.a);
-    d.querySelector('.x').innerHTML = esc(st.draft.text) + (st.draft.tr ? `<span class="tr">${esc(st.draft.tr)}</span>` : '');
+    d.querySelector('.x').textContent = st.draft.text;
   } else if (d) d.remove();
   if (!LV.items.length && !st.draft) {
     box.innerHTML = `<div class="lv-empty faint">${LV.phase === 'idle' ? '选好音源后点「开始实时转写」，说的话会一段段出现在这里。先显示的是浅色的暂定结果，攒够十几秒或停下来时，会把这段整段再识别一遍，换成更准的定稿。' : LV.phase === 'live' ? '正在听……' : ''}</div>`;
@@ -246,9 +246,9 @@ function drawAi() {
   const opt = (pairs, cur) => pairs.map(([k, v]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${esc(v)}</option>`).join('');
   const usesAi = c.fix || c.summary || (c.tr && c.tr_engine === 'ai');
   let trWho = '';
-  if (c.tr && c.tr_engine === 'google') trWho = '<span class="faint small">不用密钥，最快（零点几秒），正在说的话也会翻；中国大陆要能访问谷歌。</span>';
+  if (c.tr && c.tr_engine === 'google') trWho = '<span class="faint small">不用密钥，最快（零点几秒）；中国大陆要能访问谷歌。不是官方接口，请求多了会被限流，被限流时自动歇一会儿再试。</span>';
   else if (c.tr && c.tr_engine === 'baidu') {
-    trWho = LV.ai.baidu ? '<span class="faint small">已保存百度翻译的 APP ID 和密钥。中国大陆能直接用；一秒最多请求一次，所以只翻说完的句子。</span>'
+    trWho = LV.ai.baidu ? '<span class="faint small">已保存百度翻译的 APP ID 和密钥。中国大陆能直接用；一秒最多请求一次。</span>'
       : `<div class="lv-key lv-key2"><input class="field" id="lvbdid" placeholder="APP ID" autocomplete="off"><input class="field" type="password" id="lvbdkey" placeholder="密钥" autocomplete="off"><button class="btn sm" type="button" id="lvbdsave">保存</button></div>
          <span class="faint small">在百度翻译开放平台（fanyi-api.baidu.com）注册、开通通用文本翻译后拿到，个人认证后每月有免费额度。</span>`;
   } else if (c.tr) trWho = '<span class="faint small">用下面选的 AI 翻译：术语更准，但一句要几秒到十几秒。</span>';

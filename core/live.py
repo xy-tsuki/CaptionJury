@@ -233,7 +233,7 @@ class Session:
     def __init__(self):
         self.lock = threading.Lock()
         self.switch = threading.Lock()  # 换音源和结束不能同时进行
-        self.state = {"phase": "idle", "error": "", "items": [], "draft": None, "elapsed": 0, "device": "",
+        self.state = {"phase": "idle", "error": "", "items": [], "cap": [], "draft": None, "elapsed": 0, "device": "",
                       "lag": None, "job": None, "level": 0, "rev": 0}
         self.cap = None
         self.servers = {}
@@ -278,7 +278,7 @@ class Session:
         self.last_seg = 0.0  # 最近一段识别完的时刻，判断停下来多久了
         self.k = 0  # 定稿的编号（不随列表重排变），AI 修正、翻译按它对回
         self.g = 0  # 第二遍的组号
-        self.state.update(phase="loading", error="", items=[], draft=None, elapsed=0, lag=None, job=None, level=0,
+        self.state.update(phase="loading", error="", items=[], cap=[], draft=None, elapsed=0, lag=None, job=None, level=0,
                           device="", warnings=[], rev=self.state.get("rev", 0) + 1)
         self.ai = live_ai.LiveAI(self)
         self.ai.set_conf(live_ai.conf(cfg))
@@ -408,8 +408,11 @@ class Session:
                 self.state["draft"] = None
             if text and not sentences.is_filler(text):
                 self.k += 1  # 暂定段也有编号：翻译跟着暂定段走，按编号对回
-                self.state["items"].append({"i": len(self.state["items"]), "k": self.k, "a": round(s0 / RATE, 2),
-                                            "b": round(s1 / RATE, 2), "text": text, "words": words, "st": "tent"})
+                it = {"i": len(self.state["items"]), "k": self.k, "a": round(s0 / RATE, 2),
+                      "b": round(s1 / RATE, 2), "text": text, "words": words, "st": "tent"}
+                self.state["items"].append(it)
+                # 悬浮窗的字幕流：只追加不替换（第二遍要晚十几秒，那时这几句早已滚出悬浮窗，换掉只会让字和译文闪）
+                self.state["cap"] = self.state["cap"][-19:] + [it]
                 if self.ai:
                     self.ai.wakes["tr"].set()
             self.state["lag"] = round(time.time() - t_cut, 2)
@@ -446,6 +449,8 @@ class Session:
             if sentences.is_filler(text) or len(text) < P2_KEEP * sum(len(x["text"]) for x in old):
                 text = None  # 长段整段漏听时保留第一遍
         new = revise(text, s0 / RATE, s1 / RATE) if text else [x | {"st": "final"} for x in old]
+        if text:
+            live_ai.carry_tr(old, new)  # 先沿用暂定段的译文，结束时再按定稿重翻
         self.g += 1
         for x in new:
             self.k += 1
@@ -467,13 +472,8 @@ class Session:
         except (httpx.HTTPError, ValueError):
             return
         if text and not (self.context and _echoes(text, self.context)):
-            old = self.state["draft"] or {}
             new = {"a": round(s0 / RATE, 2), "b": round(s1 / RATE, 2), "text": text}
-            if old.get("a") == new["a"] and old.get("tr"):  # 同一段的新草稿：先沿用上一版译文，免得译文一闪一闪
-                new["tr"] = old["tr"]
             self.state["draft"] = new
-            if self.ai:
-                self.ai.wakes["tr"].set()
 
     def busy(self):
         return self.state["phase"] in ("loading", "live", "saving")

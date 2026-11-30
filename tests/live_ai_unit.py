@@ -13,6 +13,8 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 from core import live_ai  # noqa: E402
 from core.live_ai import LiveAI, accept_fix, check_summary, summary_md  # noqa: E402
+live_ai.MT_GAP = 0  # 测试里不用隔开请求
+live_ai.FIX_SEC, live_ai.FIX_WAIT = 8.0, 15.0  # 下面的修正用例按这两个数写的
 
 # ---------- 修正是否采用 ----------
 assert accept_fix("今日はジャンルの話です", "今日はジャーナルの話です")  # 专有名词改对
@@ -29,6 +31,19 @@ assert [t["title"] for t in s["topics"]] == ["开场", "实验"] and s["topics"]
 assert s["topics"][1]["points"] == ["结果不错", "3"] and s["decisions"] == ["下周交"] and s["todos"] == [], s
 assert check_summary({"items": []}) is None and check_summary({"topics": [{"x": 1}]}) is None
 md = summary_md(s, "组会")
+
+# 合并：没提到的话题、要点、决定、待办都保留；带 id 的更新原话题，id 0 开新话题；同名话题并进去
+old = {"topics": [{"id": 1, "title": "开场", "t": 0, "points": ["打招呼", "介绍议程"]}, {"id": 2, "title": "实验", "t": 60, "points": ["结果不错"]}],
+       "decisions": ["下周交"], "todos": ["写报告"]}
+upd = check_summary({"topics": [{"id": 2, "title": "实验结果", "t": 60, "points": ["准确率 92%"]}, {"id": 0, "title": "下一步", "t": 120, "points": ["加数据"]},
+                                {"id": 0, "title": "开场", "t": 0, "points": ["主持人是小王"]}],
+                     "decisions": ["下周交。"], "todos": ["整理数据"]})
+m = live_ai.merge_summary(old, upd)
+assert [(t["id"], t["title"]) for t in m["topics"]] == [(1, "开场"), (2, "实验结果"), (3, "下一步")], m
+assert m["topics"][1]["points"] == ["准确率 92%", "结果不错"] and m["topics"][0]["points"] == ["主持人是小王", "打招呼", "介绍议程"], m
+assert m["decisions"] == ["下周交"] and m["todos"] == ["写报告", "整理数据"], m
+assert old["topics"][1]["points"] == ["结果不错"]  # 不改旧的那份
+assert live_ai.merge_summary(None, upd)["topics"][0]["id"] == 1
 assert md.startswith("# 组会") and "## 实验（01:05）" in md and "## 决定\n- 下周交" in md, md
 
 
@@ -67,14 +82,12 @@ class FakeChat:
         if kind == "tr":
             # 中文句子原样写回（已经是目标语言），其余加「译：」
             return {"items": [{"k": x["k"], "tr": x["text"] if x["text"] == "你好" else "译：" + x["text"]} for x in payload["lines"]]}, ""
-        topics = (payload["summary"] or {}).get("topics", []) + [{"title": f"话题{len(self.calls)}", "t": payload["new"][0]["t"], "points": ["要点"]}]
-        return {"topics": topics, "decisions": [], "todos": ["写报告"]}, ""
+        # 只回新话题（id 0），旧的不回：程序要原样保留
+        return {"topics": [{"id": 0, "title": f"话题{len(self.calls)}", "t": payload["new"][0]["t"], "points": ["要点"]}], "decisions": [], "todos": ["写报告"]}, ""
 
 
 class FakeMT:
-    """假的翻译接口（谷歌那样能翻草稿）。"""
-    drafts = True
-
+    """假的翻译接口。"""
     def __init__(self, fail=0):
         self.calls, self.fail = [], fail
 
@@ -132,22 +145,67 @@ assert ai.step_tr() and not chat.calls and mt.calls == [["こんにちは", "你
 a, b = sess.state["items"]
 assert a["tr"] == "MT:こんにちは" and b["tr"] == "" and b["tr_src"] == "你好", (a, b)
 assert not ai.step_tr()
-a["text"] = "こんばんは"  # 第二遍或修正改了字：重翻
+a["text"] = "こんばんは"  # 暂定段改了字：马上重翻
 assert ai.step_tr() and a["tr"] == "MT:こんばんは" and mt.calls[-1] == ["こんばんは"]
 ai.set_conf({"tr": "en"})  # 换目标语言全部重翻
 assert ai.step_tr() and len(mt.calls[-1]) == 2
 
-# 正在说的草稿也翻（谷歌够快）；百度这类不翻草稿；AI 翻译不翻草稿
+# 一样的原文不再请求
+sess, ai, chat, mt = make({"tr": "zh"})
+sess.add(0, 3, "はい", st="tent")
+ai.step_tr()
+sess.add(3, 6, "はい", st="tent")
+assert ai.step_tr() and len(mt.calls) == 1 and sess.state["items"][1]["tr"] == "MT:はい"
+
+# 定稿、修正改过字的：转写中先留着旧译文不重翻（省请求、不闪），结束时统一重翻
+sess, ai, chat, mt = make({"tr": "zh"})
+sess.add(0, 3, "ジャンルの話", st="final")
+ai.step_tr()
+x = sess.state["items"][0]
+x["text"] = "ジャーナルの話"
+assert not ai.step_tr() and x["tr"] == "MT:ジャンルの話"
+assert ai.step_tr(ending=True) and x["tr"] == "MT:ジャーナルの話"
+
+# 正在说的草稿不翻
 sess, ai, chat, mt = make({"tr": "zh"})
 sess.state["draft"] = {"a": 0, "b": 2, "text": "ありがとう"}
-assert ai.step_tr() and sess.state["draft"]["tr"] == "MT:ありがとう"
-assert not ai.step_tr()  # 草稿没变不再翻
-mt.drafts = False
-sess.state["draft"] = {"a": 0, "b": 3, "text": "ありがとうございます"}
-assert not ai.step_tr()
-sess, ai, chat, mt = make({"tr": "zh", "tr_engine": "ai"})
-sess.state["draft"] = {"a": 0, "b": 2, "text": "ありがとう"}
-assert not ai.step_tr() and not chat.calls
+assert not ai.step_tr() and not mt.calls
+
+# 悬浮窗字幕流优先：暂定段被第二遍换掉后还在字幕流里，照样先翻它
+sess, ai, chat, mt = make({"tr": "zh"})
+t = {"k": 50, "a": 9, "b": 12, "text": "最新のひとこと", "st": "tent"}
+sess.state["cap"] = [t]
+sess.add(0, 3, "古い定稿", st="final")
+assert ai.step_tr() and mt.calls[0] == ["最新のひとこと"] and t["tr"]
+assert ai.step_tr() and mt.calls[1] == ["古い定稿"]
+
+# 第二遍换成定稿：暂定段的译文按字数分给定稿，标成临时，结束时重翻
+old = [{"text": "今日は天気がいい。散歩しよう", "tr": "今天天气好。去散步吧", "tr_lang": "zh"},
+       {"text": "公園まで", "tr": "到公园", "tr_lang": "zh"}]
+new = [{"text": "今日は天気がいい。"}, {"text": "散歩しよう、公園まで"}]
+live_ai.carry_tr(old, new)
+assert new[0]["tr"] == "今天天气好。" and new[1]["tr"] == "去散步吧到公园" and new[1]["tr_tmp"] and new[1]["tr_src"] is None, new
+new = [{"text": "a"}, {"text": "b"}, {"text": "c"}]
+live_ai.carry_tr([{"text": "abc", "tr": "One. Two.", "tr_lang": "en"}], new)
+assert [x["tr"] for x in new] == ["One.", "", "Two."], new
+sess, ai, chat, mt = make({"tr": "en"})
+sess.state["items"] = new
+for i, x in enumerate(new):
+    x.update(k=i + 1, a=i, b=i + 1, st="final")
+assert ai.step_tr() and mt.calls[-1] == ["b"]  # 转写中只补翻分不到译文的
+assert ai.step_tr(ending=True) and mt.calls[-1] == ["a", "c"]  # 结束时临时译文全部重翻
+
+# 被谷歌限流（429）：一次比一次歇得久，成功一次就恢复
+sess, ai, chat, mt = make({"tr": "zh"})
+ai._fail("tr", ValueError("谷歌翻译返回 429（请求太频繁，过一会儿再试）"))
+assert ai.backoff == live_ai.BACKOFF[0] and "30 秒后再试" in sess.state["ai"]["error"]
+ai._fail("tr", ValueError("谷歌翻译返回 429"))
+assert ai.backoff == 60
+sess.add(0, 3, "はい", st="tent")
+ai.fail_at["tr"] -= 30
+assert not ai.step_tr()  # 还要歇 60 秒
+ai.fail_at["tr"] -= 31
+assert ai.step_tr() and ai.backoff == 0 and sess.state["ai"]["error"] == ""
 
 # AI 翻译：一次最多 TR_MAX_AI 句，积压时先翻最新的；只带出现在这几句里的词库词
 sess, ai, chat, mt = make({"tr": "zh", "tr_engine": "ai"})
@@ -174,12 +232,12 @@ sess.add(0, 3, "こんにちは")
 assert ai.step_tr() and ai.step_tr() and not ai.step_tr() and len(chat.calls) == 2
 assert sess.state["items"][0]["tr"] == ""
 
-# 修正改了字的句子重翻
+# 修正改了字的句子结束时重翻
 sess, ai, chat, mt = make({"fix": True, "tr": "zh"})
 sess.add(0, 21, "ジャンルの話")
 assert ai.step_tr() and sess.state["items"][0]["tr"] == "MT:ジャンルの話"
-assert ai.step_fix() and ai.wakes["tr"].is_set()
-assert ai.step_tr() and sess.state["items"][0]["tr"] == "MT:ジャーナルの話"
+assert ai.step_fix() and not ai.step_tr()
+assert ai.step_tr(ending=True) and sess.state["items"][0]["tr"] == "MT:ジャーナルの話"
 
 # 摘要：第一次攒到 SUM_FIRST 秒就出（暂定段也算，不等定稿和修正），之后每 SUM_SEC 秒增量更新，结束时更新到最后
 sess, ai, chat, mt = make({"summary": True, "fix": True})

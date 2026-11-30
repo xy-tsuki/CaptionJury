@@ -2,12 +2,15 @@
 
 三件事各跑一个线程（互不等待：摘要一次要十几秒，不能挡住翻译），网络出错只记一条提示，过一会儿再试，
 不影响转写和保存。
-- 翻译：跟着第一遍的暂定段走，出一段翻一段（不等第二遍定稿，定稿要晚 12–25 秒）；第二遍替换、修正改了字的重翻。
-  默认用谷歌翻译（不用密钥，一次零点几秒），正在说的草稿也翻；也可以用百度翻译或 AI（慢，但术语更准）。
+- 翻译：跟着第一遍的暂定段走，出一段翻一段（不等第二遍定稿，定稿要晚 12–25 秒）。第二遍定稿先沿用暂定段的译文
+  （carry_tr），修正改了字的也先留着旧译文，结束时再统一重翻：转写中每改一次就重翻，请求多了会被谷歌限流
+  （2026-11-30 实测三分钟左右就回 429），译文也会刚出来就消失。正在说的草稿不翻。
+  默认用谷歌翻译（不用密钥，一次零点几秒）；也可以用百度翻译或 AI（慢，但术语更准）。
 - 修正：定稿攒够 FIX_SEC 秒（或最早一句等了 FIX_WAIT 秒、或结束时）交给 AI，只改有依据的识别错误
   （同音字、专有名词、第一遍和第二遍写法不同的地方），改动太大的不采用（accept_fix）。
-- 摘要：先攒 SUM_FIRST 秒出第一版，之后每 SUM_SEC 秒在上一版上增量更新（按话题分点，另列决定和待办）；
-  用暂定段也行，不等定稿和修正。
+- 摘要：先攒 SUM_FIRST 秒出第一版，之后每 SUM_SEC 秒增量更新（按话题分点，另列决定和待办）；
+  用暂定段也行，不等定稿和修正。AI 只回有变化的话题（带 id）和新的决定、待办，由 merge_summary 并进去，
+  没提到的一律保留：让小模型每次重写整份摘要，它会把前面的话题顶掉（2026-11-30 用户实测）。
 
 AI 接口和校对 AI 共用 deepseek.Chat：可以用设置里的校对 AI（只能是接口方式），也可以用免费大模型
 （硅基流动、智谱，密钥按服务商存，和翻译用的是同一个文件）。复制给 Agent 的方式等不及实时，不支持。
@@ -35,14 +38,19 @@ TR_LANGS = {"zh": "简体中文", "ja": "日语", "en": "英语"}
 TR_ENGINES = {"google": "谷歌翻译", "baidu": "百度翻译", "ai": "AI"}
 BAIDU_KEY = "baidutr"  # 和翻译分支同一个文件：两行，APP ID、密钥
 
-FIX_SEC = 8.0  # 定稿攒够这么多秒交给 AI 修正
-FIX_WAIT = 15.0  # 最早一句没修正的等了这么久（按录音时间）也交
+FIX_SEC = 30.0  # 定稿攒够这么多秒交给 AI 修正（修正不急：改过的字只进文字稿，译文结束时才重翻）
+FIX_WAIT = 60.0  # 最早一句没修正的等了这么久（按录音时间）也交
 FIX_MAX = 20  # 一次最多这么多句
 TR_MAX_AI = 6  # AI 翻译一次最多几句（越少越快，积压时先翻最新的）
 TR_MAX_MT = 40  # 翻译接口一次最多几句
+TR_MAX_END = 30  # 结束时重翻，一次最多几句
+CAP_SHOW = 4  # 悬浮窗字幕流最近几条优先翻
+MT_GAP = 1.0  # 翻译接口两次请求至少隔这么久
+BACKOFF = (30.0, 300.0)  # 被限流（429）后先歇 30 秒，再犯就翻倍，最多 5 分钟
 SUM_FIRST = 20.0  # 第一版摘要攒这么多秒就出
 SUM_SEC = 60.0  # 之后每多这么多秒的新内容更新一次
-SUM_MAX_TOPICS = 8
+SUM_MAX_TOPICS = 30  # 只防失控，正常不会到
+SUM_POINTS = 8  # 每个话题最多几条要点
 RETRY_AFTER = {"tr": 5.0, "fix": 20.0, "sum": 20.0}  # 请求失败后隔这么久再试
 LANE_NAME = {"tr": "翻译", "fix": "修正", "sum": "摘要"}
 BEFORE = 2  # 修正、翻译时带上前面几句作上下文（多了只会让请求变慢）
@@ -99,7 +107,6 @@ def _post(url, params=None, data=None, timeout=10):
 
 class Google:
     """谷歌翻译的网页接口（client=gtx）：不用密钥、很快，但不是官方接口，可能限流，中国大陆要能访问谷歌才行。"""
-    drafts = True  # 够快，正在说的草稿也翻
     CODES = {"zh": "zh-CN", "ja": "ja", "en": "en"}
 
     def __init__(self, post=_post):
@@ -128,8 +135,7 @@ class Google:
 
 class Baidu:
     """百度翻译开放平台：要 APP ID 和密钥，个人认证后每月有免费额度，中国大陆能直接用。
-    标准版每秒只能请求一次、额度有限，所以不翻草稿。"""
-    drafts = False
+    标准版每秒只能请求一次、额度有限。"""
     URL = "https://fanyi-api.baidu.com/api/trans/vip/translate"
     CODES = {"zh": "zh", "ja": "jp", "en": "en"}
     GAP = 1.05
@@ -169,6 +175,34 @@ def make_mt(engine):
     return Google()
 
 
+_SENT_END = re.compile(r"(?<=[。！？!?…])|(?<=\.)\s+")
+
+
+def carry_tr(old, new):
+    """第二遍把一串暂定段换成定稿时，先把暂定段的译文按字数分给新的定稿，免得译文消失；
+    这些译文标成 tr_tmp，结束时再按定稿重翻。分不到的句子留空，转写中会补翻。"""
+    done = [x for x in old if x.get("tr")]
+    if not done or not new:
+        return
+    lang = done[0].get("tr_lang")
+    sep = " " if lang == "en" else ""
+    pieces = [p.strip() for x in done for p in _SENT_END.split(x["tr"]) if p and p.strip()]
+    weights = [max(1, len(plain(x["text"]))) for x in new]
+    total, n = sum(weights), len(pieces)
+    out = [[] for _ in new]
+    acc = 0
+    bounds = []
+    for w in weights:  # 每条定稿在全部字数里的结束位置
+        acc += w
+        bounds.append(acc / total)
+    for i, p in enumerate(pieces):
+        mid = (i + 0.5) / n
+        j = next(j for j, b in enumerate(bounds) if mid <= b + 1e-9)
+        out[j].append(p)
+    for x, ps in zip(new, out):
+        x.update(tr=sep.join(ps), tr_src=None, tr_lang=lang, tr_tmp=True)
+
+
 def accept_fix(old, new):
     """AI 改的这句能不能用：不能空、要真的改了字（只动标点的不算）、和原文要大体对得上。"""
     a, b = plain(old), plain(new)
@@ -199,32 +233,67 @@ TR_SYS = """把 lines 每句译成{lang}，口语、简洁，当字幕用；专�
 只回复 JSON：{{"items": [{{"k": 编号, "tr": "译文"}}]}}"""
 
 SUM_SYS = """给正在进行的会议（或直播、课程）做实时摘要，用{lang}写。
-输入：summary 上一版（可能为空）；new 之后新说的话（t 是秒数）；terms 词库。
-在上一版上更新：新内容归进已有话题或开新话题，不要无故删掉旧要点。每个话题：标题（≤12 字）、开始秒数 t、2–4 条要点（每条 ≤30 字，写具体内容）。
-明确的决定放 decisions，要做的事放 todos，没有就空列表。话题最多 {n} 个，按时间排。
-只回复 JSON：{{"topics": [{{"title": "", "t": 秒数, "points": [""]}}], "decisions": [], "todos": []}}"""
+输入：summary 已有的摘要（话题带 id，可能为空）；new 之后新说的话（t 是秒数）；terms 词库。
+只根据 new 更新：new 接着某个已有话题说的，输出那个话题（带原 id），points 写这个话题完整的要点（保留原有要点，补上新的）；
+new 开了新话题的，输出新话题（id 写 0）。没有变化的旧话题不要输出，程序会原样保留。
+每个话题：标题（≤16 字）、开始秒数 t、要点（每条一句话、写具体内容：谁说了什么、数字、结论，不写“讨论了某事”这种空话）。
+new 里新出现的明确决定放 decisions，新出现的待办（谁、做什么、什么时候）放 todos，只写新的，没有就空列表。
+只回复 JSON：{{"topics": [{{"id": 0, "title": "", "t": 秒数, "points": [""]}}], "decisions": [], "todos": []}}"""
+
+
+def _strs(v, n=10):
+    return [str(x).strip()[:120] for x in (v or []) if isinstance(x, (str, int, float)) and str(x).strip()][:n]
 
 
 def check_summary(reply):
-    """摘要回复的结构对不对，对就整理好返回，不对返回 None。"""
+    """摘要回复的结构对不对，对就整理好返回（话题带 id，没有就是 0），不对返回 None。"""
     if not isinstance(reply, dict) or not isinstance(reply.get("topics"), list):
         return None
     topics = []
-    for t in reply["topics"][:SUM_MAX_TOPICS]:
+    for t in reply["topics"]:
         if not isinstance(t, dict) or not str(t.get("title") or "").strip():
             continue
-        pts = [str(p).strip()[:80] for p in (t.get("points") or []) if isinstance(p, (str, int, float)) and str(p).strip()]
         try:
             at = max(0.0, float(t.get("t") or 0))
         except (TypeError, ValueError):
             at = 0.0
-        topics.append({"title": str(t["title"]).strip()[:30], "t": at, "points": pts[:8]})
+        try:
+            tid = int(t.get("id") or 0)
+        except (TypeError, ValueError):
+            tid = 0
+        topics.append({"id": tid, "title": str(t["title"]).strip()[:30], "t": at, "points": _strs(t.get("points"), SUM_POINTS)})
     if not topics and reply["topics"]:
         return None
+    return {"topics": sorted(topics, key=lambda x: x["t"]), "decisions": _strs(reply.get("decisions")), "todos": _strs(reply.get("todos"))}
 
-    def strs(v):
-        return [str(x).strip()[:80] for x in (v or []) if isinstance(x, (str, int, float)) and str(x).strip()][:10]
-    return {"topics": sorted(topics, key=lambda x: x["t"]), "decisions": strs(reply.get("decisions")), "todos": strs(reply.get("todos"))}
+
+def _similar(a, b):
+    return difflib.SequenceMatcher(None, plain(a), plain(b)).ratio() >= 0.6
+
+
+def merge_summary(old, upd):
+    """把这次的更新并进已有摘要：AI 没提到的话题、要点、决定和待办一律保留（小模型重写整份摘要时会把前面的顶掉）。"""
+    old = old or {"topics": [], "decisions": [], "todos": []}
+    topics = [dict(t, points=list(t["points"])) for t in old.get("topics", [])]
+    by_id = {t["id"]: t for t in topics}
+    next_id = max([t["id"] for t in topics] + [0]) + 1
+    for t in upd["topics"]:
+        cur = by_id.get(t["id"])
+        if cur is None:  # 新话题（id 是 0 或对不上的）；标题和已有的一样时并进去
+            cur = next((x for x in topics if x["title"] == t["title"]), None)
+        if cur is None:
+            t = dict(t, id=next_id)
+            next_id += 1
+            topics.append(t)
+            by_id[t["id"]] = t
+            continue
+        pts = list(t["points"]) + [p for p in cur["points"] if not any(_similar(p, q) for q in t["points"])]
+        cur.update(title=t["title"] or cur["title"], points=pts[:SUM_POINTS])
+
+    def add(a, b):
+        return (a + [x for x in b if not any(_similar(x, y) for y in a)])[:20]
+    return {"topics": sorted(topics, key=lambda x: x["t"])[:SUM_MAX_TOPICS],
+            "decisions": add(old.get("decisions", []), upd["decisions"]), "todos": add(old.get("todos", []), upd["todos"])}
 
 
 def summary_md(s, title=""):
@@ -262,6 +331,9 @@ class LiveAI:
         self.fail_at = {k: 0.0 for k in self.LANES}
         self.errors = {}
         self.busy = set()
+        self.cache = {}  # (目标语言, 原文) -> 译文
+        self.mt_last = 0.0
+        self.backoff = 0.0  # 被限流后这条线要歇多久，0 表示按 RETRY_AFTER
         session.state.update(ai={"busy": "", "error": "", "fixed": 0, "calls": 0, "secs": {}}, summary=None, srev=0)
 
     def wake(self):
@@ -326,10 +398,15 @@ class LiveAI:
 
     def _cool(self, lane, ending):
         """刚出过错：歇一会儿再请求（结束时不歇）。"""
-        return not ending and time.time() - self.fail_at[lane] < RETRY_AFTER[lane]
+        wait = self.backoff if lane == "tr" and self.backoff else RETRY_AFTER[lane]
+        return not ending and time.time() - self.fail_at[lane] < wait
 
     def _fail(self, lane, e):
-        self.errors[lane] = str(e).splitlines()[0][:160] if str(e) else e.__class__.__name__
+        msg = str(e).splitlines()[0][:160] if str(e) else e.__class__.__name__
+        if lane == "tr" and "429" in msg:  # 被限流：一次比一次歇得久
+            self.backoff = min(BACKOFF[1], self.backoff * 2) if self.backoff else BACKOFF[0]
+            msg += f"，{int(self.backoff)} 秒后再试"
+        self.errors[lane] = msg
         self.fail_at[lane] = time.time()
         self._show()
 
@@ -351,6 +428,8 @@ class LiveAI:
         ai = self.s.state["ai"]
         ai["secs"] = dict(ai["secs"], **{lane: round(time.time() - t0, 1)})
         ai["calls"] += 1
+        if lane == "tr":
+            self.backoff = 0.0
         if self.errors.pop(lane, None) is not None:
             self._show()
         return out
@@ -373,44 +452,63 @@ class LiveAI:
     def _need_tr(self, x):
         return (x.get("tr_src") != x["text"] or x.get("tr_lang") != self.conf["tr"]) and x.get("tr_try", 0) < 2
 
+    def _need_now(self, x):
+        """转写中要马上翻的：暂定段（悬浮窗显示的就是它们），以及第二遍定稿后一点译文都没有的。
+        定稿和修正改过字的句子先沿用暂定段的译文，结束时再统一重翻：每改一次就重翻，请求太多会被谷歌限流，译文也会一闪一闪。"""
+        if not self._need_tr(x):
+            return False
+        return x.get("st") == "tent" or not x.get("tr") or x.get("tr_lang") != self.conf["tr"]
+
     def step_tr(self, ending=False):
         c = self.conf
         if c["tr"] not in TR_LANGS or self._cool("tr", ending):
             return False
         items = self.s.state["items"]
         ai = c["tr_engine"] == "ai"
-        todo = [x for x in items if self._need_tr(x)][-(TR_MAX_AI if ai else TR_MAX_MT):]  # 积压时先翻最新的
-        if todo:
-            self.translate(items, todo)
-            return True
-        d = self.s.state.get("draft")
-        if ai or ending or not d or not d.get("text") or d.get("tr_src") == d["text"]:
+        if ending:
+            todo = [x for x in items if self._need_tr(x)][:TR_MAX_END]
+        else:
+            # 悬浮窗的字幕流优先（暂定段被第二遍换掉后还留在那里），再翻文字稿里缺译文的，积压时先翻最新的
+            cap = [x for x in self.s.state.get("cap", [])[-CAP_SHOW:] if self._need_tr(x)]
+            todo = cap or [x for x in items if self._need_now(x)][-(TR_MAX_AI if ai else TR_MAX_MT):]
+        if not todo:
             return False
-        if self.mt is None:
-            self.mt = self.make_mt(c["tr_engine"])
-        if not self.mt.drafts:
-            return False
-        src = d["text"]
-        tr = str(self._timed("tr", lambda: self.mt.lines([src], c["tr"]))[0]).strip()
-        d.update(tr="" if plain(tr) == plain(src) or bad_tr(src, tr) else tr, tr_src=src)
+        self.translate(items, todo)
         return True
+
+    def _cached(self, lang, text):
+        return self.cache.get((lang, text))
 
     def translate(self, items, todo):
         lang = self.conf["tr"]
-        if self.conf["tr_engine"] == "ai":
-            text = "".join(x["text"] for x in todo)
-            i = items.index(todo[0]) if todo[0] in items else 0
+        got = {}
+        ask = []
+        for x in todo:  # 一样的原文不再请求（比如第二遍和第一遍写法一样）
+            hit = self._cached(lang, x["text"])
+            if hit is None:
+                ask.append(x)
+            else:
+                got[x["k"]] = hit
+        if ask and self.conf["tr_engine"] == "ai":
+            text = "".join(x["text"] for x in ask)
+            i = items.index(ask[0]) if ask[0] in items else len(items)
             before = [{"text": x["text"], "tr": x.get("tr", "")} for x in items[max(0, i - BEFORE):i]]
             payload = {"terms": [t for t in self.s.terms if t in text][:20], "before": before,
-                       "lines": [{"k": x["k"], "text": x["text"]} for x in todo]}
+                       "lines": [{"k": x["k"], "text": x["text"]} for x in ask]}
             reply = self._ask("tr", TR_SYS.format(lang=TR_LANGS[lang]), payload)
-            got = {it.get("k"): str(it.get("tr") or "").strip() for it in reply.get("items") or [] if isinstance(it, dict)}
-        else:
+            got.update({it.get("k"): str(it.get("tr") or "").strip() for it in reply.get("items") or [] if isinstance(it, dict)})
+        elif ask:
             if self.mt is None:
                 self.mt = self.make_mt(self.conf["tr_engine"])
-            srcs = [x["text"] for x in todo]
-            out = self._timed("tr", lambda: self.mt.lines(srcs, lang))
-            got = {x["k"]: str(t).strip() for x, t in zip(todo, out)}
+            wait = self.mt_last + MT_GAP - time.time()  # 两次请求至少隔开一点，免得被限流
+            if wait > 0:
+                time.sleep(wait)
+            srcs = [x["text"] for x in ask]
+            try:
+                out = self._timed("tr", lambda: self.mt.lines(srcs, lang))
+            finally:
+                self.mt_last = time.time()
+            got.update({x["k"]: str(t).strip() for x, t in zip(ask, out)})
         for x in todo:
             tr = got.get(x["k"])
             if tr is None or bad_tr(x["text"], tr):
@@ -420,7 +518,11 @@ class LiveAI:
                 tr = ""
             if plain(tr) == plain(x["text"]):
                 tr = ""  # 本来就是目标语言，不重复显示
+            if len(self.cache) > 2000:
+                self.cache.clear()
+            self.cache[(lang, x["text"])] = tr
             x.update(tr=tr, tr_src=x["text"], tr_lang=lang, tr_try=0)
+            x.pop("tr_tmp", None)
         self.s.bump()
 
     # ---------- 修正 ----------
@@ -482,10 +584,11 @@ class LiveAI:
         prev = {k: v for k, v in (self.s.state["summary"] or {}).items() if k != "upto"}
         payload = {"summary": prev, "terms": [t for t in self.s.terms if t in text][:30],
                    "new": [{"t": round(x["a"]), "text": x["text"]} for x in ready]}
-        reply = self._ask("sum", SUM_SYS.format(lang=lang, n=SUM_MAX_TOPICS), payload)
-        s = check_summary(reply)
-        if s is None:
+        reply = self._ask("sum", SUM_SYS.format(lang=lang), payload)
+        upd = check_summary(reply)
+        if upd is None:
             raise ValueError("回复格式不对，过一会儿再试")
+        s = merge_summary(self.s.state["summary"], upd)
         s["upto"] = ready[-1]["b"]
         self.sum_upto = ready[-1]["b"]
         self.s.state["summary"] = s
