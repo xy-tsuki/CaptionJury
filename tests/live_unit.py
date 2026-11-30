@@ -171,6 +171,7 @@ class Rec:
 def live_run(asr, pcm):
     s = live.Session()
     s.lang, s.context, s.q, s.draft_job, s.pending, s.tent, s.last_seg = "ja", "", __import__("queue").Queue(), None, [], None, 0
+    s.k = s.g = 0
     s.state.update(items=[], warnings=[], draft=None)
     s.seg, s.buf, s.buf0, s.peaks, s.rec, s.servers = Segmenter(), bytearray(), 0, [], Rec(), {"qwen": asr}
     w = __import__("threading").Thread(target=s._work)
@@ -195,6 +196,7 @@ texts = [x["text"] for x in items]
 last_long = max(i for i, t in enumerate(texts) if "长" in t)
 assert all("短" not in t for t in texts[:last_long]), texts
 assert [x["i"] for x in items] == list(range(len(items))) and s.state["rev"] >= 1
+assert len({x["k"] for x in items}) == len(items) and all(x["g"] for x in items)  # 定稿编号唯一，AI 按它对回
 assert all(a["a"] <= b["a"] for a, b in zip(items, items[1:]))
 assert s.tent is None and max(s.servers["qwen"].calls) <= live.P2_MAX + 9, s.servers["qwen"].calls
 st = s.status(0, None)

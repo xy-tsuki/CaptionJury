@@ -15,7 +15,7 @@ from pathlib import Path
 import webview
 from webview.dom import DOMEventHandler
 
-from core import bench, deepseek, download, lines, live, models, pipeline, runtime, store, subtitles, winpos
+from core import bench, deepseek, download, lines, live, live_ai, models, pipeline, runtime, store, subtitles, winpos
 from core.version import VERSION
 
 # 打包成 exe 后，界面文件在 PyInstaller 解出的目录（sys._MEIPASS）里
@@ -572,14 +572,38 @@ class Api:
         store.save_config({"live": store.load_config().get("live", {}) | {"sources": sources}})
         return {"ok": True}
 
-    def live_status(self, since=0, rev=None):
-        return self._live.status(since, rev)
+    def live_status(self, since=0, rev=None, srev=None):
+        return self._live.status(since, rev, srev)
 
     def live_caption(self):
-        """悬浮窗要显示的：最近几条文字（最多 3 条，显示几行看样式里的 lines）、正在说的草稿，以及样式。"""
+        """悬浮窗要显示的：最近几条文字和译文（最多 3 条，显示几行看样式里的 lines）、正在说的草稿，以及样式。"""
         s = self._live.state
-        return {"items": [x["text"] for x in s["items"][-3:]], "draft": (s["draft"] or {}).get("text", ""),
-                "phase": s["phase"], "style": live.style(store.load_config())}
+        return {"items": [{"text": x["text"], "tr": x.get("tr", "")} for x in s["items"][-3:]],
+                "draft": (s["draft"] or {}).get("text", ""), "phase": s["phase"], "style": live.style(store.load_config())}
+
+    def live_ai_get(self):
+        """实时 AI 的设置，以及能用哪些接口、密钥存了没有。"""
+        cfg = store.load_config()
+        c = live_ai.conf(cfg)
+        free = [{"id": p, "label": deepseek.PROVIDERS[p][0], "model": m, "key": store.has_key(p)} for p, m in live_ai.FREE_LLM.items()]
+        proof = {"label": deepseek.label(cfg), "agent": cfg.get("proof_mode") == "agent", "key": store.has_key()}
+        return {"conf": c, "free": free, "proof": proof, "langs": live_ai.TR_LANGS}
+
+    def live_ai_set(self, changes):
+        cfg = store.load_config()
+        c = live_ai.conf(cfg) | {k: v for k, v in (changes or {}).items() if k in live_ai.CONF}
+        store.save_config({"live": cfg.get("live", {}) | {"ai": c}})
+        self._live.set_ai(c)
+        return self.live_ai_get()
+
+    def live_ai_key(self, provider, key):
+        """保存免费大模型的密钥（DPAPI 加密，和翻译用的是同一个文件）。"""
+        if provider not in live_ai.FREE_LLM:
+            return {"error": "不认识这个服务商"}
+        if not str(key).strip():
+            return {"error": "密钥是空的"}
+        store.set_key(str(key), provider)
+        return self.live_ai_get()
 
     def live_style(self, changes):
         cfg = store.load_config()

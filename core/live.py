@@ -20,14 +20,14 @@ from pathlib import Path
 
 import httpx
 
-from . import deepseek, lines, models, runtime, sentences, store, subtitles
+from . import deepseek, lines, live_ai, models, runtime, sentences, store, subtitles
 from .live_audio import RATE, Capture, Segmenter, devices  # noqa: F401  devices 给 app.live_devices 用
 from .pipeline import _echoes, _hint
 
 NO_WINDOW = 0x08000000
 READY_TIMEOUT = 180  # 秒；模型第一次加载可能很慢（Qwen 0.6B 实测第一次要近 2 分钟）
 REC_DIR = store.HOME / "recordings"
-STYLE = {"size": 30, "opacity": 0.6, "lines": 2}  # 悬浮窗的默认字号（像素）、底色不透明度、显示几行（1–3）
+STYLE = {"size": 30, "opacity": 0.6, "lines": 2, "tr": True}  # 悬浮窗的默认字号（像素）、底色不透明度、显示几行（1–3）、有译文时显示译文
 
 
 def style(cfg):
@@ -240,6 +240,19 @@ class Session:
         self.stopping = threading.Event()
         self.q = queue.Queue()
         self.draft_job = None  # 只留最新的草稿请求，处理不过来时旧草稿直接作废
+        self.revlock = threading.Lock()
+        self.ai = None
+        self.terms = []
+
+    def bump(self):
+        """条目内容变了（第二遍替换、AI 修正或翻译），界面整份重取。识别线程和 AI 线程都会调。"""
+        with self.revlock:
+            self.state["rev"] += 1
+
+    def set_ai(self, conf):
+        """转写中也能开关 AI 修正、摘要、翻译。"""
+        if self.ai:
+            self.ai.set_conf(conf)
 
     # ---------- 开始 ----------
     def start(self, sources, lang, terms=(), align=False):
@@ -263,8 +276,12 @@ class Session:
         self.pending = []  # 已切下、还没识别完的段的起点（样本），这些音频不能从缓冲里丢
         self.tent = None  # 还没定稿的暂定段覆盖的 [起点, 终点]（样本），第二遍要用这段音频
         self.last_seg = 0.0  # 最近一段识别完的时刻，判断停下来多久了
+        self.k = 0  # 定稿的编号（不随列表重排变），AI 修正、翻译按它对回
+        self.g = 0  # 第二遍的组号
         self.state.update(phase="loading", error="", items=[], draft=None, elapsed=0, lag=None, job=None, level=0,
                           device="", warnings=[], rev=self.state.get("rev", 0) + 1)
+        self.ai = live_ai.LiveAI(self)
+        self.ai.set_conf(live_ai.conf(cfg))
         threading.Thread(target=self._boot, daemon=True).start()
 
     def _boot(self):
@@ -292,6 +309,7 @@ class Session:
             self.cap = Capture(self.sources, self._on_pcm, self._on_error)
             self.cap.start()
             self.state["phase"] = "live"
+            self.ai.start()
         except Exception as e:
             self._fail(e)
 
@@ -425,13 +443,19 @@ class Session:
             if sentences.is_filler(text) or len(text) < P2_KEEP * sum(len(x["text"]) for x in old):
                 text = None  # 长段整段漏听时保留第一遍
         new = revise(text, s0 / RATE, s1 / RATE) if text else [x | {"st": "final"} for x in old]
+        self.g += 1
+        for x in new:
+            self.k += 1
+            x.update(k=self.k, g=self.g)
+        if text and self.ai:  # 第一遍的写法留给 AI 修正时对照
+            self.ai.p1[self.g] = "".join(x["text"] for x in old)
         merged = sorted(keep + new, key=lambda x: x["a"])
         for i, x in enumerate(merged):
             x["i"] = i
         with self.lock:  # tent 只在识别线程里改，这期间不会有新段并进来
             self.tent = None
         self.state["items"] = merged
-        self.state["rev"] += 1
+        self.bump()
 
     def _draft(self, srv, d):
         s0, s1 = d
@@ -472,6 +496,8 @@ class Session:
             self.q.put("end")
             self.worker.join(120)
             self.state["draft"] = None
+            if self.ai:  # AI 把最后几句修正、翻译完，摘要更新到最后
+                self.ai.finish(90)
             self.rec.close()
             if save and self.state["items"]:
                 self.state["job"] = self._save()
@@ -495,10 +521,18 @@ class Session:
             shutil.copyfile(self.rec_path, d / "audio.wav")
         (d / "peaks.json").write_text(json.dumps(self.peaks), encoding="utf-8")
         (d / "live.json").write_text(json.dumps(self.state["items"], ensure_ascii=False), encoding="utf-8")
+        if self.state.get("summary"):
+            job["live_summary"] = self.state["summary"]
+            (d / "summary.md").write_text(live_ai.summary_md(self.state["summary"], self.rec_path.stem), encoding="utf-8")
+        if self.state.get("ai", {}).get("fixed"):
+            job["warnings"].append(f"实时 AI 修正了 {self.state['ai']['fixed']} 句，原来的识别结果存在任务目录的 live.json 里")
         store.save_job(job)
         return jid
 
     def _teardown(self):
+        if self.ai:
+            self.ai.ending.set()
+            self.ai.wake.set()
         if self.cap:
             self.cap.close()
             self.cap = None
@@ -506,12 +540,15 @@ class Session:
             s.stop()
         self.servers = {}
 
-    def status(self, since=0, rev=None):
-        """给界面轮询。since 是界面已有几条；rev 和现在的对不上（第二遍替换过、或者新开了一次）时整份重给，reset 为 True。"""
+    def status(self, since=0, rev=None, srev=None):
+        """给界面轮询。since 是界面已有几条；rev 和现在的对不上（第二遍替换、AI 改过、或者新开了一次）时整份重给，reset 为 True。
+        srev 是界面手上摘要的版本，对不上才带摘要。"""
         s = self.state
         items, reset = s["items"], rev != s["rev"]
         if reset:
             since = 0
         return {"phase": s["phase"], "error": s["error"], "items": [{k: v for k, v in x.items() if k != "words"} for x in items[since:]],
                 "total": len(items), "rev": s["rev"], "reset": reset, "draft": s["draft"], "elapsed": s["elapsed"], "device": s["device"],
-                "lag": s["lag"], "job": s["job"], "level": s["level"], "warnings": s.get("warnings", [])[-3:]}
+                "lag": s["lag"], "job": s["job"], "level": s["level"], "warnings": s.get("warnings", [])[-3:],
+                "ai": s.get("ai"), "srev": s.get("srev", 0),
+                "summary": s.get("summary") if srev != s.get("srev", 0) else None}
