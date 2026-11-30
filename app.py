@@ -69,6 +69,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             path = UI / (parts[1] or "index.html")
         elif parts[0] == TOKEN and len(parts) == 1:
             path = UI / "index.html"
+        elif parts[0] == TOKEN and len(parts) == 3 and parts[1] == "vendor" and re.fullmatch(r"[\w.-]+\.js", parts[2]):
+            path = UI / "vendor" / parts[2]  # 前端第三方库（导图）
         elif parts[0] == TOKEN and len(parts) == 4 and parts[1] == "media" and re.fullmatch(r"[0-9a-f]{12}", parts[2]):
             if parts[3] == "audio":
                 path = store.JOBS / parts[2] / "audio.wav"

@@ -3,7 +3,7 @@
    和 app.js 共用 $、S、api、toast、esc 等；后端在 core/live.py。 */
 
 const LV = { devs: null, items: [], since: 0, phase: 'idle', timer: null, terms: '', overlay: false, style: null, follow: true,
-  ai: null, aiState: null, summary: null, srev: null, sumView: 'list' };
+  ai: null, aiState: null, summary: null, srev: null, sumView: 'list', sumBig: false, mm: null, mmObs: null, mmMd: null };
 const LIVE_PHASE = { idle: '', loading: '正在加载模型…', live: '正在听', saving: '正在识别最后几句、保存…', done: '已结束', error: '出错了' };
 const AI_ON = (c) => c && (c.fix || c.summary || !!c.tr);
 
@@ -244,7 +244,7 @@ function drawAi() {
   if (!box || !LV.ai) return;
   const c = LV.ai.conf, free = LV.ai.free.find((f) => f.id === c.provider) || LV.ai.free[0], proof = LV.ai.proof;
   const opt = (pairs, cur) => pairs.map(([k, v]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${esc(v)}</option>`).join('');
-  const usesAi = c.fix || c.summary || (c.tr && c.tr_engine === 'ai');
+  const usesAi = c.fix || (c.summary && !c.sum_engine) || (c.summary && c.sum_engine === 'llm') || (c.tr && c.tr_engine === 'ai');
   let trWho = '';
   if (c.tr && c.tr_engine === 'google') trWho = '<span class="faint small">不用密钥，最快（零点几秒）；中国大陆要能访问谷歌。不是官方接口，请求多了会被限流，被限流时自动歇一会儿再试。</span>';
   else if (c.tr && c.tr_engine === 'baidu') {
@@ -270,7 +270,9 @@ function drawAi() {
     ${trWho}
     <span class="lbl lv-lbl2">AI（需要联网）</span>
     <label class="check"><input type="checkbox" id="lvaifix" ${c.fix ? 'checked' : ''}>修正字幕（同音字、专有名词）</label>
-    <label class="check"><input type="checkbox" id="lvaisum" ${c.summary ? 'checked' : ''}>会议摘要（分点、导图）</label>
+    <label class="check"><input type="checkbox" id="lvaisum" ${c.summary ? 'checked' : ''}>会议纪要（要点、导图）</label>
+    ${c.summary ? `<label class="lv-range lv-tr lv-sume"><span>纪要用</span><select class="field" id="lvaisume" aria-label="纪要用哪个 AI">${opt([['', '和修正一样'], ['llm', '免费大模型'], ['proof', '校对 AI']], c.sum_engine || '')}</select></label>
+      <span class="faint small">纪要每两分钟按整段重写一次，不急，建议用写得更好的校对 AI（比如 DeepSeek）；免费小模型写得比较潦草。${c.sum_engine === 'proof' ? (proof.agent ? '<span class="warn">校对 AI 现在是「复制给 Agent」方式，实时用不了。</span>' : proof.key ? `现在用 ${esc(proof.label)}。` : `<span class="warn">校对 AI（${esc(proof.label)}）还没有保存密钥。</span>`) : ''}</span>` : ''}
     <div class="seg small" role="group" aria-label="用哪个 AI">${eng}</div>
     ${usesAi ? who : ''}
     <span class="faint small">${AI_ON(c) ? '开着的这几项会把识别出的文字发给所选服务商。转写中也能开关。' : '都不开就只在本机识别，不联网。'}</span>
@@ -282,6 +284,7 @@ function drawAi() {
   };
   $('#lvaifix').onchange = () => set({ fix: $('#lvaifix').checked });
   $('#lvaisum').onchange = () => set({ summary: $('#lvaisum').checked });
+  if ($('#lvaisume')) $('#lvaisume').onchange = () => set({ sum_engine: $('#lvaisume').value });
   $('#lvaitr').onchange = () => set({ tr: $('#lvaitr').value });
   if ($('#lvaitre')) $('#lvaitre').onchange = () => set({ tr_engine: $('#lvaitre').value });
   $$('[data-lvaieng]').forEach((b) => { b.onclick = () => set({ engine: b.dataset.lvaieng }); });
@@ -312,11 +315,72 @@ function drawAiState(a) {
   el.className = `small ${a.error ? 'lv-err' : 'faint'}`;
 }
 
-function sumMd(s) {
-  const out = ['# 会议摘要', ''];
-  (s.topics || []).forEach((t) => { out.push(`## ${t.title}（${hms(t.t)}）`); t.points.forEach((p) => out.push(`- ${p}`)); out.push(''); });
-  [['决定', 'decisions'], ['待办', 'todos']].forEach(([n, k]) => { if ((s[k] || []).length) { out.push(`## ${n}`); s[k].forEach((p) => out.push(`- ${p}`)); out.push(''); } });
-  return out.join('\n').trim() + '\n';
+/* 纪要是 AI 写的多层级 Markdown 大纲（core/live_ai.py 的 SUM_SYS）：# 标题、## 话题 [分:秒]、- 要点（可再缩进）。
+   这里只认这几种写法，解析成树：要点视图画成嵌套列表，导图交给 markmap（ui/vendor，MIT）。 */
+function tsSec(s) {
+  const p = s.split(':').map(Number);
+  return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1];
+}
+
+function mdInline(text) {
+  // 先转义再加标记：内容来自 AI，不能当 HTML 直接用
+  return esc(text)
+    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/[\[［【]((?:\d{1,2}:)?\d{1,2}:\d{2})[\]］】]/g, (_, t) => `<span class="lv-ts" data-t="${tsSec(t)}">${t}</span>`);
+}
+
+function mdTree(md) {
+  const root = { content: '纪要', children: [], depth: 0 };
+  const heads = [root];  // heads[n] 是最近的 n 级标题
+  let items = [];  // 当前标题下的列表：[{indent, node}]
+  for (const raw of String(md || '').split('\n')) {
+    if (!raw.trim()) continue;
+    const h = raw.match(/^\s*(#{1,6})\s+(.*)$/);
+    if (h) {
+      const level = h[1].length, text = h[2].trim();
+      if (level === 1) { root.content = mdInline(text); root.title = text; items = []; continue; }
+      let parent = root;
+      for (let l = level - 1; l >= 1; l--) if (heads[l]) { parent = heads[l]; break; }
+      const t = text.match(/[\[［【]((?:\d{1,2}:)?\d{1,2}:\d{2})[\]］】]/);
+      const node = { content: mdInline(text.replace(t ? t[0] : '', '').trim()), children: [], head: true, t: t ? tsSec(t[1]) : null, title: text };
+      parent.children.push(node);
+      heads[level] = node; heads.length = level + 1;
+      items = [];
+      continue;
+    }
+    const li = raw.match(/^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/);
+    const indent = li ? li[1].replace(/\t/g, '  ').length : 0;
+    const text = li ? li[2] : raw.trim();
+    const node = { content: mdInline(text), children: [] };
+    while (items.length && items[items.length - 1].indent >= indent) items.pop();
+    const parent = items.length ? items[items.length - 1].node : heads[heads.length - 1];
+    parent.children.push(node);
+    items.push({ indent, node });
+  }
+  return root;
+}
+
+function treeHtml(nodes) {
+  return nodes.length ? `<ul>${nodes.map((n) => `<li>${n.content}${treeHtml(n.children)}</li>`).join('')}</ul>` : '';
+}
+
+function sumListHtml(tree) {
+  const sec = (n) => {
+    const kind = /^(决定|决策|Decisions?|決定)/i.test(n.title || '') ? 'lv-decisions' : /^(待办|待辦|To-?dos?|Action|宿題|ToDo)/i.test(n.title || '') ? 'lv-todos' : '';
+    const title = n.t != null
+      ? `<button type="button" class="lv-tt" data-t="${n.t}"><span class="mono">${hms(n.t)}</span>${n.content}</button>`
+      : `<b class="lv-tt">${n.content}</b>`;
+    const subs = n.children.filter((c) => c.head), pts = n.children.filter((c) => !c.head);
+    return `<section class="lv-topic ${kind}">${title}${treeHtml(pts)}${subs.map(sec).join('')}</section>`;
+  };
+  const pts = tree.children.filter((c) => !c.head);
+  return `<h3 class="lv-sumtitle">${tree.content}</h3>${treeHtml(pts)}${tree.children.filter((c) => c.head).map(sec).join('')}`;
+}
+
+function mmData(n) {
+  // markmap 的节点：content 是 HTML（已转义），话题带上时间
+  const time = n.t != null ? ` <span class="lv-ts" data-t="${n.t}">${hms(n.t)}</span>` : '';
+  return { content: n.content + time, children: n.children.map(mmData) };
 }
 
 function drawSum() {
@@ -326,30 +390,69 @@ function drawSum() {
   box.hidden = !on && !LV.summary;
   $('.lv-body')?.classList.toggle('two', !box.hidden);
   if (box.hidden) return;
-  const s = LV.summary;
+  if (!$('#lvsumhead', box)) box.innerHTML = '<div id="lvsumhead"></div><div class="lv-sumbody" id="lvsumbody"></div>';
+  box.classList.toggle('lv-big', !!LV.sumBig);
+  const s = LV.summary && LV.summary.md ? LV.summary : null;  // 旧格式（按话题的 JSON）不再显示
   const busy = LV.aiState && (LV.aiState.busy || '').includes('摘要');
   const view = (k, label) => `<button type="button" data-lvsv="${k}" class="${LV.sumView === k ? 'on' : ''}" aria-pressed="${LV.sumView === k}">${label}</button>`;
-  const head = `<div class="lv-sumhead"><b>摘要</b>
-    <div class="seg small" role="group" aria-label="摘要的显示方式">${view('list', '要点')}${view('map', '导图')}</div>
+  const head = $('#lvsumhead', box);
+  if (setHtml(head, `<div class="lv-sumhead"><b>纪要</b>
+    <div class="seg small" role="group" aria-label="纪要的显示方式">${view('list', '要点')}${view('map', '导图')}</div>
+    <button class="btn sm" type="button" id="lvsumbig" aria-pressed="${!!LV.sumBig}">${LV.sumBig ? '收起' : '放大'}</button>
     <button class="btn sm" type="button" id="lvsumcopy" ${s ? '' : 'disabled'}>复制</button></div>
-    <div class="faint small lv-sumnote">${busy ? '正在更新…' : s ? `更新到 ${hms(s.upto)}，大约每分钟更新一次。` : '说满二十秒左右出第一版，之后大约每分钟更新。'}</div>`;
-  let body = '';
-  if (s && LV.sumView === 'map') body = `<div class="lv-map">${mindSvg(s, box.clientWidth - 50)}</div>`;
-  else if (s) {
-    body = (s.topics || []).map((t) => `<section class="lv-topic"><button type="button" class="lv-tt" data-t="${t.t}"><span class="mono">${hms(t.t)}</span>${esc(t.title)}</button><ul>${t.points.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></section>`).join('')
-      + [['决定', 'decisions'], ['待办', 'todos']].filter(([, k]) => (s[k] || []).length)
-        .map(([n, k]) => `<section class="lv-topic lv-${k}"><b>${n}</b><ul>${s[k].map((p) => `<li>${esc(p)}</li>`).join('')}</ul></section>`).join('');
+    <div class="faint small lv-sumnote">${busy ? '正在更新…' : s ? `写到 ${hms(s.upto)}，大约每两分钟按整段重写一次。` : '说满半分钟左右出第一版，之后大约每两分钟按整段重写一次。'}</div>`)) {
+    $$('[data-lvsv]', head).forEach((b) => { b.onclick = () => { LV.sumView = b.dataset.lvsv; drawSum(); }; });
+    $('#lvsumbig').onclick = () => { LV.sumBig = !LV.sumBig; drawSum(); };
+    $('#lvsumcopy').onclick = async () => { if (await copyText(LV.summary.md)) toast('纪要已复制（Markdown）'); };
   }
-  if (!setHtml(box, head + `<div class="lv-sumbody">${body}</div>`)) return;
-  $$('[data-lvsv]', box).forEach((b) => { b.onclick = () => { LV.sumView = b.dataset.lvsv; drawSum(); }; });
-  $('#lvsumcopy').onclick = async () => { if (await copyText(sumMd(LV.summary))) toast('摘要已复制（Markdown）'); };
-  $$('[data-t]', box).forEach((b) => {
-    b.onclick = () => jumpTo(Number(b.dataset.t));
-    b.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); jumpTo(Number(b.dataset.t)); } };
-  });
+  const body = $('#lvsumbody', box);
+  body.onclick = (e) => {
+    const b = e.target.closest('[data-t]');
+    if (b) { e.stopPropagation(); jumpTo(Number(b.dataset.t)); }
+  };
+  const tree = s ? mdTree(s.md) : null;
+  const map = !!s && LV.sumView === 'map';
+  body.classList.toggle('lv-mapbody', map);
+  if (map) {
+    // 导图的 svg 建好就一直留着，只换数据：整块重写会打断 markmap 的动画，d3 报错后整张图停在透明
+    if (!$('#lvmm', body)) { dropMindmap(); setHtml(body, '<div class="lv-map"><svg id="lvmm" aria-label="纪要的思维导图"></svg></div>'); }
+    drawMindmap(tree);
+  } else {
+    dropMindmap();
+    setHtml(body, s ? sumListHtml(tree) : '');
+  }
 }
 
-/* 点摘要里的话题：文字稿滚到那个时间，闪一下 */
+function dropMindmap() {
+  if (LV.mmObs) LV.mmObs.disconnect();
+  clearTimeout(LV.mmFit);
+  if (LV.mm) {  // 先停掉还在跑的动画：svg 拿掉后 d3 再读它的尺寸会报错
+    LV.mm.svg.interrupt();
+    LV.mm.svg.selectAll('*').interrupt();
+    LV.mm.destroy();
+  }
+  LV.mm = LV.mmObs = LV.mmMd = null;
+}
+
+function drawMindmap(tree) {
+  const svg = $('#lvmm');
+  if (!svg || !window.markmap) return;
+  if (!LV.mm) {
+    // 先展开到要点那一层，细节点圆点再展开；窄栏里缩得太小时可以滚轮缩放、拖动，或点「放大」
+    LV.mm = window.markmap.Markmap.create(svg, { duration: 300, maxWidth: 240, spacingVertical: 8, paddingX: 10, autoFit: true, initialExpandLevel: 3 });
+    // 栏宽变化（放大、收起、拖窗口）后重新铺满；刚建好时尺寸还没定，也靠它补一次
+    LV.mmObs = new ResizeObserver(() => { clearTimeout(LV.mmFit); LV.mmFit = setTimeout(() => LV.mm && LV.mm.fit(), 120); });
+    LV.mmObs.observe(svg);
+  }
+  const md = LV.summary.md;
+  if (LV.mmMd === md) return;
+  LV.mmMd = md;
+  LV.mm.setData(mmData(tree)).then(() => requestAnimationFrame(() => LV.mm && LV.mm.fit()));
+}
+
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && LV.sumBig) { LV.sumBig = false; drawSum(); } });
+
+/* 点纪要里的话题或时间：文字稿滚到那个时间，闪一下 */
 function jumpTo(t) {
   const box = $('#lvtext');
   const line = [...box.querySelectorAll('.lv-line[data-a]')].find((p) => Number(p.dataset.a) >= t - 1);
@@ -357,59 +460,4 @@ function jumpTo(t) {
   LV.follow = false;
   line.scrollIntoView({ block: 'center', behavior: 'smooth' });
   line.classList.remove('lv-flash'); void line.offsetWidth; line.classList.add('lv-flash');
-}
-
-/* 思维导图：横向树，根 → 话题 → 要点，另有决定、待办两枝。自己排版画 SVG，不依赖第三方库 */
-function wrapText(text, max) {
-  const out = [];
-  let cur = '', w = 0;
-  for (const ch of String(text)) {
-    const cw = /[\x00-\xff]/.test(ch) ? 0.55 : 1;
-    if (w + cw > max && cur) { out.push(cur); cur = ''; w = 0; }
-    cur += ch; w += cw;
-  }
-  if (cur) out.push(cur);
-  return out;
-}
-
-function mindSvg(s, width = 400) {
-  const LH = 17, GAP = 8, F = 12, X1 = 44, X2 = 142, TW = 6;  // 话题列、要点列的起点；话题每行最多几个字宽
-  const LW = Math.max(8, Math.floor((width - X2 - 16) / F));  // 要点按栏宽折行，窄栏不出横向滚动条
-  const branches = (s.topics || []).map((t) => ({ title: t.title, t: t.t, leaves: t.points }))
-    .concat([['决定', 'decisions'], ['待办', 'todos']].filter(([, k]) => (s[k] || []).length).map(([n, k]) => ({ title: n, leaves: s[k], kind: k })));
-  let y = 10;
-  const tops = [], leaves = [];
-  branches.forEach((b) => {
-    const start = y;
-    const mine = (b.leaves.length ? b.leaves : ['']).map((p) => {
-      const ls = wrapText(p, LW);
-      const n = { x: X2, y, h: ls.length * LH, lines: ls };
-      y += n.h + GAP;
-      return n;
-    });
-    const tl = wrapText(b.title, TW);
-    const th = tl.length * LH;
-    const span = y - GAP - start;
-    if (th > span) { const pad = (th - span) / 2; mine.forEach((n) => { n.y += pad; }); y += th - span; }
-    const top = { x: X1, y: start + (Math.max(th, span) - th) / 2, h: th, lines: tl, branch: b };
-    tops.push(top);
-    mine.forEach((n) => { if (n.lines.length) leaves.push([top, n]); });
-    y += 6;
-  });
-  const H = Math.max(y, 40), W = X2 + LW * F + 16;
-  const root = { x: 4, y: H / 2 - LH / 2, h: LH, lines: ['摘要'] };
-  const mid = (n) => n.y + n.h / 2;
-  const curve = (x1, y1, x2, y2) => `M${x1},${y1} C${(x1 + x2) / 2},${y1} ${(x1 + x2) / 2},${y2} ${x2},${y2}`;
-  const text = (n, cls) => `<text class="${cls}" x="${n.x}" y="${n.y + 13}">${n.lines.map((l, i) => `<tspan x="${n.x}" dy="${i ? LH : 0}">${esc(l)}</tspan>`).join('')}</text>`;
-  let svg = `<svg class="lv-mind" width="${W}" height="${H}" style="width:${W}px;height:${H}px" viewBox="0 0 ${W} ${H}" role="img" aria-label="摘要的思维导图">`;
-  tops.forEach((n) => { svg += `<path class="ln" d="${curve(34, mid(root), n.x - 4, mid(n))}"/>`; });
-  leaves.forEach(([a, b]) => { svg += `<path class="ln" d="${curve(X1 + TW * 13 + 6, mid(a), b.x - 4, mid(b))}"/>`; });
-  svg += text(root, 'root');
-  tops.forEach((n) => {
-    const b = n.branch;
-    const jump = b.t != null ? ` data-t="${b.t}" tabindex="0" role="button" aria-label="${esc(b.title)}，${hms(b.t)} 开始"` : '';
-    svg += `<g class="br ${b.kind || ''}"${jump}>${text(n, 'tt')}${b.t != null ? `<title>${hms(b.t)} 开始，点一下跳到文字稿</title>` : ''}</g>`;
-  });
-  leaves.forEach(([, n]) => { svg += text(n, 'pt'); });
-  return svg + '</svg>';
 }

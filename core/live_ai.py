@@ -8,9 +8,9 @@
   默认用谷歌翻译（不用密钥，一次零点几秒）；也可以用百度翻译或 AI（慢，但术语更准）。
 - 修正：定稿攒够 FIX_SEC 秒（或最早一句等了 FIX_WAIT 秒、或结束时）交给 AI，只改有依据的识别错误
   （同音字、专有名词、第一遍和第二遍写法不同的地方），改动太大的不采用（accept_fix）。
-- 摘要：先攒 SUM_FIRST 秒出第一版，之后每 SUM_SEC 秒增量更新（按话题分点，另列决定和待办）；
-  用暂定段也行，不等定稿和修正。AI 只回有变化的话题（带 id）和新的决定、待办，由 merge_summary 并进去，
-  没提到的一律保留：让小模型每次重写整份摘要，它会把前面的话题顶掉（2026-11-30 用户实测）。
+- 纪要（摘要）：先攒 SUM_FIRST 秒出第一版，之后每 SUM_SEC 秒按整份文字稿重写一份多层级 Markdown 大纲
+  （标题、带时间的话题、要点和细节、决定、待办），界面画成 markmap 导图。可以单独选模型（sum_engine）：
+  纪要不急，适合用准但慢的模型；免费小模型写的纪要太潦草，按小段增量合并还会把前面的顶掉（2026-11-30 用户实测）。
 
 AI 接口和校对 AI 共用 deepseek.Chat：可以用设置里的校对 AI（只能是接口方式），也可以用免费大模型
 （硅基流动、智谱，密钥按服务商存，和翻译用的是同一个文件）。复制给 Agent 的方式等不及实时，不支持。
@@ -32,8 +32,9 @@ from . import deepseek, store
 # 免费大模型：和翻译（core/translate.py 的 FREE_LLM，在翻译分支）用同一组，2026-11-29 实测这两个格式最稳
 FREE_LLM = {"siliconflow": "THUDM/GLM-4-9B-0414", "zhipu": "glm-4-flash-250414"}
 # tr_engine：google 谷歌翻译、baidu 百度翻译、ai 用 engine 选的 AI 接口
+# sum_engine：纪要用哪个接口，空表示和修正一样（engine），也可以单独选 llm / proof
 CONF = {"fix": False, "summary": False, "tr": "", "tr_engine": "google",
-        "engine": "llm", "provider": "siliconflow", "model": ""}
+        "engine": "llm", "provider": "siliconflow", "model": "", "sum_engine": ""}
 TR_LANGS = {"zh": "简体中文", "ja": "日语", "en": "英语"}
 TR_ENGINES = {"google": "谷歌翻译", "baidu": "百度翻译", "ai": "AI"}
 BAIDU_KEY = "baidutr"  # 和翻译分支同一个文件：两行，APP ID、密钥
@@ -47,10 +48,10 @@ TR_MAX_END = 30  # 结束时重翻，一次最多几句
 CAP_SHOW = 4  # 悬浮窗字幕流最近几条优先翻
 MT_GAP = 1.0  # 翻译接口两次请求至少隔这么久
 BACKOFF = (30.0, 300.0)  # 被限流（429）后先歇 30 秒，再犯就翻倍，最多 5 分钟
-SUM_FIRST = 20.0  # 第一版摘要攒这么多秒就出
-SUM_SEC = 60.0  # 之后每多这么多秒的新内容更新一次
-SUM_MAX_TOPICS = 30  # 只防失控，正常不会到
-SUM_POINTS = 8  # 每个话题最多几条要点
+SUM_FIRST = 30.0  # 第一版纪要攒这么多秒就出
+SUM_SEC = 120.0  # 之后每多这么多秒的新内容重写一次
+SUM_CHARS = 12000  # 文字稿超过这么多字时只给最近一段，连同上一版纪要
+SUM_MD_MAX = 8000  # 纪要最长多少字
 RETRY_AFTER = {"tr": 5.0, "fix": 20.0, "sum": 20.0}  # 请求失败后隔这么久再试
 LANE_NAME = {"tr": "翻译", "fix": "修正", "sum": "摘要"}
 BEFORE = 2  # 修正、翻译时带上前面几句作上下文（多了只会让请求变慢）
@@ -84,7 +85,7 @@ def make_chat(cfg, c):
         if not key:
             raise RuntimeError("校对 AI 还没有保存密钥")
     chat = deepseek.Chat(cc, key, 60)
-    chat.max_tokens = 2048
+    chat.max_tokens = 4096  # 纪要较长；免费模型单次最多 4096
     return chat
 
 
@@ -232,81 +233,39 @@ FIX_SYS = """给实时语音识别（Qwen3-ASR，中文/日语/混说）的字�
 TR_SYS = """把 lines 每句译成{lang}，口语、简洁，当字幕用；专有名词按 terms 译；before 是前文（不输出）。已经是{lang}的原样写回。
 只回复 JSON：{{"items": [{{"k": 编号, "tr": "译文"}}]}}"""
 
-SUM_SYS = """给正在进行的会议（或直播、课程）做实时摘要，用{lang}写。
-输入：summary 已有的摘要（话题带 id，可能为空）；new 之后新说的话（t 是秒数）；terms 词库。
-只根据 new 更新：new 接着某个已有话题说的，输出那个话题（带原 id），points 写这个话题完整的要点（保留原有要点，补上新的）；
-new 开了新话题的，输出新话题（id 写 0）。没有变化的旧话题不要输出，程序会原样保留。
-每个话题：标题（≤16 字）、开始秒数 t、要点（每条一句话、写具体内容：谁说了什么、数字、结论，不写“讨论了某事”这种空话）。
-new 里新出现的明确决定放 decisions，新出现的待办（谁、做什么、什么时候）放 todos，只写新的，没有就空列表。
-只回复 JSON：{{"topics": [{{"id": 0, "title": "", "t": 秒数, "points": [""]}}], "decisions": [], "todos": []}}"""
+SUM_SYS = """你在给一场正在进行的会议（或直播、课程、访谈）写实时纪要，用{lang}写，给正在听的人随时回顾用。
+输入：transcript 是语音识别的文字稿（每行开头 [分:秒]，可能有同音错字，按上下文和 terms 词库理解）；
+previous 是上一版纪要（文字稿太长时只给最近一段，这时在上一版的基础上补充，不要删掉上一版的内容；previous 为空就从头写）。
+写成多层级的 Markdown 大纲：
+# 一句话标题（概括这场在讲什么）
+## 话题标题 [分:秒]（按时间顺序，话题的开始时间照抄文字稿里的时间）
+- 要点：一句完整的话，写具体内容：谁、说了什么、数字、理由、结论
+  - 细节或例子（需要时再分一层，最多三层）
+最后两节固定为“## 决定”和“## 待办”（待办写清谁、做什么、什么时候），没有就写“- 暂无”。
+要求：按意思归纳，不要逐句复述；同一件事只写一次；话题 3–10 个，每个 2–6 条要点；不确定的识别内容不要编造。
+只回复 JSON：{{"md": "Markdown 大纲"}}"""
+
+_FENCE = re.compile(r"^```[a-zA-Z]*\s*|\s*```$")
 
 
-def _strs(v, n=10):
-    return [str(x).strip()[:120] for x in (v or []) if isinstance(x, (str, int, float)) and str(x).strip()][:n]
-
-
-def check_summary(reply):
-    """摘要回复的结构对不对，对就整理好返回（话题带 id，没有就是 0），不对返回 None。"""
-    if not isinstance(reply, dict) or not isinstance(reply.get("topics"), list):
+def check_md(reply):
+    """纪要回复的 Markdown 对不对：要有话题或要点。对就整理好返回，不对返回 None。"""
+    md = reply.get("md") if isinstance(reply, dict) else None
+    if not isinstance(md, str):
         return None
-    topics = []
-    for t in reply["topics"]:
-        if not isinstance(t, dict) or not str(t.get("title") or "").strip():
-            continue
-        try:
-            at = max(0.0, float(t.get("t") or 0))
-        except (TypeError, ValueError):
-            at = 0.0
-        try:
-            tid = int(t.get("id") or 0)
-        except (TypeError, ValueError):
-            tid = 0
-        topics.append({"id": tid, "title": str(t["title"]).strip()[:30], "t": at, "points": _strs(t.get("points"), SUM_POINTS)})
-    if not topics and reply["topics"]:
+    md = _FENCE.sub("", md.strip()).strip()
+    lines = [ln.rstrip() for ln in md.splitlines()]
+    if not any(re.match(r"\s*(#{2,6}\s|[-*+]\s|\d+[.)]\s)", ln) for ln in lines):
         return None
-    return {"topics": sorted(topics, key=lambda x: x["t"]), "decisions": _strs(reply.get("decisions")), "todos": _strs(reply.get("todos"))}
-
-
-def _similar(a, b):
-    return difflib.SequenceMatcher(None, plain(a), plain(b)).ratio() >= 0.6
-
-
-def merge_summary(old, upd):
-    """把这次的更新并进已有摘要：AI 没提到的话题、要点、决定和待办一律保留（小模型重写整份摘要时会把前面的顶掉）。"""
-    old = old or {"topics": [], "decisions": [], "todos": []}
-    topics = [dict(t, points=list(t["points"])) for t in old.get("topics", [])]
-    by_id = {t["id"]: t for t in topics}
-    next_id = max([t["id"] for t in topics] + [0]) + 1
-    for t in upd["topics"]:
-        cur = by_id.get(t["id"])
-        if cur is None:  # 新话题（id 是 0 或对不上的）；标题和已有的一样时并进去
-            cur = next((x for x in topics if x["title"] == t["title"]), None)
-        if cur is None:
-            t = dict(t, id=next_id)
-            next_id += 1
-            topics.append(t)
-            by_id[t["id"]] = t
-            continue
-        pts = list(t["points"]) + [p for p in cur["points"] if not any(_similar(p, q) for q in t["points"])]
-        cur.update(title=t["title"] or cur["title"], points=pts[:SUM_POINTS])
-
-    def add(a, b):
-        return (a + [x for x in b if not any(_similar(x, y) for y in a)])[:20]
-    return {"topics": sorted(topics, key=lambda x: x["t"])[:SUM_MAX_TOPICS],
-            "decisions": add(old.get("decisions", []), upd["decisions"]), "todos": add(old.get("todos", []), upd["todos"])}
+    return "\n".join(lines)[:SUM_MD_MAX]
 
 
 def summary_md(s, title=""):
-    """摘要写成 Markdown（存进任务目录、复制用）。"""
-    out = [f"# {title or '会议摘要'}", ""]
-    for t in s.get("topics", []):
-        out.append(f"## {t['title']}（{_mmss(t['t'])}）")
-        out += [f"- {p}" for p in t["points"]] + [""]
-    for name, key in (("决定", "decisions"), ("待办", "todos")):
-        if s.get(key):
-            out.append(f"## {name}")
-            out += [f"- {p}" for p in s[key]] + [""]
-    return "\n".join(out).rstrip() + "\n"
+    """纪要存进任务目录、复制用的 Markdown；没有一级标题时用 title 补上。"""
+    md = (s or {}).get("md", "").strip()
+    if not md.startswith("# "):
+        md = f"# {title or '会议纪要'}\n\n{md}"
+    return md + "\n"
 
 
 class LiveAI:
@@ -434,10 +393,18 @@ class LiveAI:
             self._show()
         return out
 
+    def lane_conf(self, lane):
+        """这条线用的接口设置：纪要可以单独选接口，其余跟 engine。"""
+        c = self.conf
+        if lane == "sum" and c.get("sum_engine") in ("llm", "proof"):
+            return dict(c, engine=c["sum_engine"])
+        return c
+
     def _ask(self, lane, system, payload):
-        key = (self.conf["engine"], self.conf["provider"], self.conf.get("model"))
+        c = self.lane_conf(lane)
+        key = (c["engine"], c["provider"], c.get("model"))
         if lane not in self.chats or self.chats[lane][0] != key:
-            self.chats[lane] = (key, self.make(self.conf))
+            self.chats[lane] = (key, self.make(c))
         chat = self.chats[lane][1]
         return self._timed(lane, lambda: chat.ask(system, payload)[0])
 
@@ -570,26 +537,36 @@ class LiveAI:
     def step_sum(self, ending=False):
         if not self.conf["summary"] or self._cool("sum", ending):
             return False
-        ready = [x for x in self.s.state["items"] if x["a"] >= self.sum_upto - 0.01]
-        span = sum(x["b"] - x["a"] for x in ready)
+        items = self.s.state["items"]
+        new = [x for x in items if x["a"] >= self.sum_upto - 0.01]
+        span = sum(x["b"] - x["a"] for x in new)
         first = self.s.state["summary"] is None
-        if ready and (span >= (SUM_FIRST if first else SUM_SEC) or (ending and span > 0)):
-            self.summarize(ready)
+        if new and (span >= (SUM_FIRST if first else SUM_SEC) or (ending and span > 0)):
+            self.summarize(items)
             return True
         return False
 
-    def summarize(self, ready):
+    def summarize(self, items):
+        """每次按整份文字稿重写纪要（一点点往上补，小模型会越补越乱、把前面的顶掉）；
+        文字稿太长时只给最近一段，连同上一版纪要，让它在上一版上补充。"""
         lang = TR_LANGS.get(self.conf["tr"], "简体中文")
-        text = "".join(x["text"] for x in ready)
-        prev = {k: v for k, v in (self.s.state["summary"] or {}).items() if k != "upto"}
-        payload = {"summary": prev, "terms": [t for t in self.s.terms if t in text][:30],
-                   "new": [{"t": round(x["a"]), "text": x["text"]} for x in ready]}
-        reply = self._ask("sum", SUM_SYS.format(lang=lang), payload)
-        upd = check_summary(reply)
-        if upd is None:
+        rows = [f"[{_mmss(x['a'])}] {x['text']}" for x in items]
+        prev = ""
+        if sum(len(r) + 1 for r in rows) > SUM_CHARS:
+            keep, n = [], 0
+            for r in reversed(rows):
+                n += len(r) + 1
+                if n > SUM_CHARS:
+                    break
+                keep.append(r)
+            rows = keep[::-1]
+            prev = (self.s.state["summary"] or {}).get("md", "")
+        text = "\n".join(rows)
+        payload = {"terms": [t for t in self.s.terms if t in text][:40], "previous": prev, "transcript": text}
+        md = check_md(self._ask("sum", SUM_SYS.format(lang=lang), payload))
+        if md is None:
             raise ValueError("回复格式不对，过一会儿再试")
-        s = merge_summary(self.s.state["summary"], upd)
-        s["upto"] = ready[-1]["b"]
-        self.sum_upto = ready[-1]["b"]
-        self.s.state["summary"] = s
+        upto = items[-1]["b"]
+        self.sum_upto = upto
+        self.s.state["summary"] = {"md": md, "upto": upto}
         self.s.state["srev"] += 1

@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.stdout.reconfigure(encoding="utf-8")
 
 from core import live_ai  # noqa: E402
-from core.live_ai import LiveAI, accept_fix, check_summary, summary_md  # noqa: E402
+from core.live_ai import LiveAI, accept_fix, check_md, summary_md  # noqa: E402
 live_ai.MT_GAP = 0  # 测试里不用隔开请求
 live_ai.FIX_SEC, live_ai.FIX_WAIT = 8.0, 15.0  # 下面的修正用例按这两个数写的
 
@@ -24,28 +24,13 @@ assert not accept_fix("这个实验结果不错", "总之今天的会议讨论�
 assert not accept_fix("日焼は大事", "认知症")  # 长度差太多
 assert accept_fix("日焼は大事です", "認知症は大事です")
 
-# ---------- 摘要结构 ----------
-s = check_summary({"topics": [{"title": "实验", "t": "65", "points": ["结果不错", 3, ""]}, {"title": "", "points": []},
-                              {"title": "开场", "t": 0, "points": ["打招呼"]}], "decisions": ["下周交"], "todos": None})
-assert [t["title"] for t in s["topics"]] == ["开场", "实验"] and s["topics"][1]["t"] == 65.0, s
-assert s["topics"][1]["points"] == ["结果不错", "3"] and s["decisions"] == ["下周交"] and s["todos"] == [], s
-assert check_summary({"items": []}) is None and check_summary({"topics": [{"x": 1}]}) is None
-md = summary_md(s, "组会")
-
-# 合并：没提到的话题、要点、决定、待办都保留；带 id 的更新原话题，id 0 开新话题；同名话题并进去
-old = {"topics": [{"id": 1, "title": "开场", "t": 0, "points": ["打招呼", "介绍议程"]}, {"id": 2, "title": "实验", "t": 60, "points": ["结果不错"]}],
-       "decisions": ["下周交"], "todos": ["写报告"]}
-upd = check_summary({"topics": [{"id": 2, "title": "实验结果", "t": 60, "points": ["准确率 92%"]}, {"id": 0, "title": "下一步", "t": 120, "points": ["加数据"]},
-                                {"id": 0, "title": "开场", "t": 0, "points": ["主持人是小王"]}],
-                     "decisions": ["下周交。"], "todos": ["整理数据"]})
-m = live_ai.merge_summary(old, upd)
-assert [(t["id"], t["title"]) for t in m["topics"]] == [(1, "开场"), (2, "实验结果"), (3, "下一步")], m
-assert m["topics"][1]["points"] == ["准确率 92%", "结果不错"] and m["topics"][0]["points"] == ["主持人是小王", "打招呼", "介绍议程"], m
-assert m["decisions"] == ["下周交"] and m["todos"] == ["写报告", "整理数据"], m
-assert old["topics"][1]["points"] == ["结果不错"]  # 不改旧的那份
-assert live_ai.merge_summary(None, upd)["topics"][0]["id"] == 1
-assert md.startswith("# 组会") and "## 实验（01:05）" in md and "## 决定\n- 下周交" in md, md
-
+# ---------- 纪要（Markdown 大纲） ----------
+MD = "# 组会\n\n## 实验结果 [01:05]\n- 准确率 92%\n  - 比上周高 3 个点\n\n## 决定\n- 下周交\n\n## 待办\n- 暂无"
+assert check_md({"md": MD}) == MD
+assert check_md({"md": "```markdown\n" + MD + "\n```"}) == MD  # 去掉代码块围栏
+assert check_md({"md": "今天天气不错"}) is None and check_md({"items": []}) is None and check_md("x") is None
+assert summary_md({"md": MD}, "别的标题") == MD + "\n"  # 有一级标题就不改
+assert summary_md({"md": "## 话题\n- 要点"}, "组会").startswith("# 组会\n\n## 话题")
 
 # ---------- 假会话和假接口 ----------
 class FakeSession:
@@ -82,8 +67,8 @@ class FakeChat:
         if kind == "tr":
             # 中文句子原样写回（已经是目标语言），其余加「译：」
             return {"items": [{"k": x["k"], "tr": x["text"] if x["text"] == "你好" else "译：" + x["text"]} for x in payload["lines"]]}, ""
-        # 只回新话题（id 0），旧的不回：程序要原样保留
-        return {"topics": [{"id": 0, "title": f"话题{len(self.calls)}", "t": payload["new"][0]["t"], "points": ["要点"]}], "decisions": [], "todos": ["写报告"]}, ""
+        lines = payload["transcript"].splitlines()
+        return {"md": f"# 第{len(self.calls)}版\n## 话题 {lines[0][:7]}\n" + "\n".join(f"- {x[8:]}" for x in lines)}, ""
 
 
 class FakeMT:
@@ -239,22 +224,34 @@ assert ai.step_tr() and sess.state["items"][0]["tr"] == "MT:ジャンルの話"
 assert ai.step_fix() and not ai.step_tr()
 assert ai.step_tr(ending=True) and sess.state["items"][0]["tr"] == "MT:ジャーナルの話"
 
-# 摘要：第一次攒到 SUM_FIRST 秒就出（暂定段也算，不等定稿和修正），之后每 SUM_SEC 秒增量更新，结束时更新到最后
+# 纪要：第一次攒到 SUM_FIRST 秒就出（暂定段也算，不等定稿和修正），之后每 SUM_SEC 秒按整份文字稿重写，结束时写到最后
 sess, ai, chat, mt = make({"summary": True, "fix": True})
-sess.add(0, 10, "开场", st="tent")
+sess.add(0, 15, "开场", st="tent")
 assert not ai.step_sum()
-sess.add(10, 25, "实验结果", st="tent")
-assert ai.step_sum() and sess.state["summary"]["topics"][0]["title"] == "话题1" and sess.state["srev"] == 1
-assert sess.state["summary"]["upto"] == 25 and sess.state["summary"]["todos"] == ["写报告"]
-sess.add(25, 45, "讨论")
+sess.add(15, 31, "实验结果", st="tent")
+assert ai.step_sum() and sess.state["summary"]["md"].startswith("# 第1版") and sess.state["srev"] == 1
+assert sess.state["summary"]["upto"] == 31 and "- 实验结果" in sess.state["summary"]["md"]
+assert chat.calls[-1][1]["transcript"] == "[00:00] 开场\n[00:15] 实验结果" and chat.calls[-1][1]["previous"] == ""
+sess.add(31, 60, "讨论")
 assert not ai.step_sum()
-assert ai.step_sum(ending=True) and len(sess.state["summary"]["topics"]) == 2
-assert chat.calls[-1][1]["summary"]["topics"][0]["title"] == "话题1" and "upto" not in chat.calls[-1][1]["summary"]  # 带着上一版
-assert [x["text"] for x in chat.calls[-1][1]["new"]] == ["讨论"]  # 只给新内容
+assert ai.step_sum(ending=True) and "- 开场" in sess.state["summary"]["md"] and "- 讨论" in sess.state["summary"]["md"]  # 整份重写
+
+# 文字稿太长：只给最近一段，带上一版纪要
+live_ai.SUM_CHARS, keep = 30, live_ai.SUM_CHARS
+sess.add(60, 200, "很长的一段话" * 3)
+assert ai.step_sum() and chat.calls[-1][1]["previous"].startswith("# 第2版")
+assert chat.calls[-1][1]["transcript"].startswith("[01:00]") and "开场" not in chat.calls[-1][1]["transcript"]
+live_ai.SUM_CHARS = keep
+
+# 纪要可以单独选接口
+sess, ai, chat, mt = make({"summary": True, "engine": "llm", "sum_engine": "proof"})
+assert ai.lane_conf("sum")["engine"] == "proof" and ai.lane_conf("fix")["engine"] == "llm"
+ai.set_conf({"summary": True, "engine": "llm", "sum_engine": ""})
+assert ai.lane_conf("sum")["engine"] == "llm"
 
 # 接口出错：记下错误（写明是哪条线），这条线冷却，别的线照跑；之后恢复
 sess, ai, chat, mt = make({"tr": "zh", "summary": True}, mt=FakeMT(fail=1))
-sess.add(0, 30, "こんにちは")
+sess.add(0, 40, "こんにちは")
 try:
     ai.step_tr()
 except ValueError as e:
