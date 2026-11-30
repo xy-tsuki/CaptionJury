@@ -191,6 +191,11 @@ P2_MIN = 12.0
 P2_MAX = 25.0
 P2_IDLE = 1.5
 P2_KEEP = 0.6  # 第二遍的字数不到第一遍的这个比例时，多半是整段漏听，保留第一遍
+# 暂定段整句重识别：连续说话时（和前一条暂定段只隔 UTT_GAP 秒以内），新切下的段不单独识别，
+# 而是从这句开头到现在整段再识别一遍，替换掉前一条（悬浮窗上同一行原地变长）。3–8 秒的短段常把一句话
+# 切成两半、各自缺上下文；2026-12-01 用直播录音重放，暂定段读音字错率从 10.2% 降到 8.3%（定稿 7.1%）。
+UTT_MAX = 12.0  # 一句最长重识别这么多秒，再长就另起一行（识别一次 12 秒在 RTX 3060 上约 1 秒）
+UTT_GAP = 0.5
 _SENT_END = re.compile(r"[^。！？!?]+[。！？!?]*")
 
 
@@ -243,6 +248,7 @@ class Session:
         self.revlock = threading.Lock()
         self.ai = None
         self.terms = []
+        self.utt = None
 
     def bump(self):
         """条目内容变了（第二遍替换、AI 修正或翻译），界面整份重取。识别线程和 AI 线程都会调。"""
@@ -275,6 +281,7 @@ class Session:
         self.draft_job = None
         self.pending = []  # 已切下、还没识别完的段的起点（样本），这些音频不能从缓冲里丢
         self.tent = None  # 还没定稿的暂定段覆盖的 [起点, 终点]（样本），第二遍要用这段音频
+        self.utt = None  # 悬浮窗正在变长的这一句：{"it": 暂定条目, "s0": 句首样本}
         self.last_seg = 0.0  # 最近一段识别完的时刻，判断停下来多久了
         self.k = 0  # 定稿的编号（不随列表重排变），AI 修正、翻译按它对回
         self.g = 0  # 第二遍的组号
@@ -398,23 +405,41 @@ class Session:
                     self._draft(srv, d)
                 continue
             s0, s1, t_cut = item
-            pcm = self._pcm(s0, s1)
             with self.lock:  # 先记进暂定范围再从 pending 去掉，音频才不会被裁掉
                 self.tent = [self.tent[0] if self.tent else s0, s1]
                 self.pending.remove(s0)
-            text, words = self._asr(srv, pcm, s0)
+            prev = self.utt and self.utt["it"]
+            # 接着上一条说的：从这句开头整段重识别（上一条已被第二遍换掉、隔得久或太长时另起一行）
+            grow = (prev is not None and prev in self.state["items"] and prev["st"] == "tent"
+                    and s0 / RATE - prev["b"] <= UTT_GAP and (s1 - self.utt["s0"]) / RATE <= UTT_MAX)
+            a0 = self.utt["s0"] if grow else s0
+            text, words = self._asr(srv, self._pcm(a0, s1), a0)
             d = self.state["draft"]
             if d and d["a"] < s1 / RATE:  # 这段的草稿作废
                 self.state["draft"] = None
             if text and not sentences.is_filler(text):
                 self.k += 1  # 暂定段也有编号：翻译跟着暂定段走，按编号对回
-                it = {"i": len(self.state["items"]), "k": self.k, "a": round(s0 / RATE, 2),
+                it = {"i": 0, "k": self.k, "a": round(a0 / RATE, 2),
                       "b": round(s1 / RATE, 2), "text": text, "words": words, "st": "tent"}
-                self.state["items"].append(it)
-                # 悬浮窗的字幕流：只追加不替换（第二遍要晚十几秒，那时这几句早已滚出悬浮窗，换掉只会让字和译文闪）
-                self.state["cap"] = self.state["cap"][-19:] + [it]
+                if grow:  # 先留着上一版的译文，新译文到了再换，不让译文消失
+                    if prev.get("tr"):
+                        it.update(tr=prev["tr"], tr_src=prev.get("tr_src"), tr_lang=prev.get("tr_lang"))
+                    items = [x for x in self.state["items"] if x is not prev]
+                    cap = [x for x in self.state["cap"] if x is not prev]
+                else:
+                    items, cap = self.state["items"], self.state["cap"]
+                it["i"] = len(items)
+                self.state["items"] = items + [it]
+                # 悬浮窗的字幕流：只追加（整句重识别时换掉最后一行），不随第二遍替换
+                # （第二遍要晚十几秒，那时这几句早已滚出悬浮窗，换掉只会让字和译文闪）
+                self.state["cap"] = cap[-19:] + [it]
+                self.utt = {"it": it, "s0": a0}
+                if grow:
+                    self.bump()
                 if self.ai:
                     self.ai.wakes["tr"].set()
+            elif not grow:
+                self.utt = None
             self.state["lag"] = round(time.time() - t_cut, 2)
             self.last_seg = time.time()
             self._maybe_p2(srv)

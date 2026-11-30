@@ -36,7 +36,7 @@ FREE_LLM = {"siliconflow": "THUDM/GLM-4-9B-0414", "zhipu": "glm-4-flash-250414"}
 # tr_engine：google 谷歌翻译、baidu 百度翻译、ai 用 engine 选的 AI 接口
 # sum_engine：纪要用哪个接口，空表示和修正一样（engine），也可以单独选 llm / proof
 CONF = {"fix": False, "summary": False, "tr": "", "tr_engine": "google",
-        "engine": "llm", "provider": "siliconflow", "model": "", "sum_engine": ""}
+        "engine": "llm", "provider": "siliconflow", "model": "", "sum_engine": "", "tr_ai": ""}
 TR_LANGS = {"zh": "简体中文", "ja": "日语", "en": "英语"}
 TR_ENGINES = {"google": "谷歌翻译", "baidu": "百度翻译", "ai": "AI"}
 BAIDU_KEY = "baidutr"  # 和翻译分支同一个文件：两行，APP ID、密钥
@@ -57,7 +57,8 @@ SUM_MD_MAX = 8000  # 纪要最长多少字
 MAP_MAX = 4000  # 导图最长多少字
 RETRY_AFTER = {"tr": 5.0, "fix": 20.0, "sum": 20.0}  # 请求失败后隔这么久再试
 LANE_NAME = {"tr": "翻译", "fix": "修正", "sum": "摘要"}
-BEFORE = 2  # 修正、翻译时带上前面几句作上下文（多了只会让请求变慢）
+BEFORE = 2  # 修正时带上前面几句作上下文（多了只会让请求变慢）
+TR_BEFORE = 8  # 翻译带前面几句的原文和译文：AI 靠前文认出识别错的专有名词，也知道哪些已经译过
 TERMS_FIX = 60  # 修正时最多带多少个词库词
 
 _PUNCT = re.compile(r"[\s\W_]+", re.UNICODE)
@@ -233,8 +234,19 @@ FIX_SYS = """给实时语音识别（Qwen3-ASR，中文/日语/混说）的字�
 只改有把握的识别错误：同音近音字、专有名词、明显漏字多字、日语汉字假名写错。不润色、不改语气词、不改标点、不合并拆分。没把握就不改。
 只回复 JSON：{"items": [{"k": 编号, "text": "改后整句", "reason": "很短的原因"}]}，只列改了的，没有就 {"items": []}。"""
 
-TR_SYS = """把 lines 每句译成{lang}，口语、简洁，当字幕用；专有名词按 terms 译；before 是前文（不输出）。已经是{lang}的原样写回。
-只回复 JSON：{{"items": [{{"k": 编号, "tr": "译文"}}]}}"""
+# 2026-12-01 和一个转播间的同传字幕对比后改写：语音识别常把游戏名、店名写成乱七八糟的片假名，
+# 要让 AI 结合前文推断原意、用中文圈通行的译名；半句只译半句，不然 AI 会把下一句的意思挪上来，译文和原文错一行。
+# 同一请求里顺带改正原文（src）：悬浮窗上的原文也跟着变准，请求数不变。
+# 同一段直播（10 分钟）重放实测：悬浮窗原文专有名词对 41/48、译文 33/36（对方 40/48、26/36；改之前 36/48、13/36）。
+# 免费的 GLM-4-9B 用同样的提示词译文只有 17/36，它不认识这些名字。
+TR_SYS = """你是直播同传字幕员，把语音识别结果实时整理成原文字幕，再译成{lang}。
+lines 是刚识别出的句子（可能只是半句），before 是前面几句（原文和已给出的译文），terms 是词库。
+- 语音识别常有同音错字、专有名词写错：结合 before 的话题推断原意。src 写改正后的原文：只改有把握的识别错误
+  （同音近音字、专有名词、明显的漏字多字），可以补标点；不润色、不改口语和语气词；没把握就照抄。
+- tr 是 src 的译文：游戏名、作品名、店名、人名用通行的译名（比如 スタバ→星巴克、ポケモン→宝可梦、ファミチキ→全家炸鸡），
+  词库里有的按词库；口语、简洁，像字幕；每句只译它自己的内容，是半句就译成半句，不要把下一句的意思提前写进来，
+  也不要重复 before 里已经译过的内容；只有语气词就写空字符串；原文已经是{lang}的 tr 写空字符串。
+只回复 JSON：{{"items": [{{"k": 编号, "src": "改正后的原文", "tr": "译文"}}]}}"""
 
 SUM_SYS = """你在给一场正在进行的会议（或直播、课程、访谈）写实时纪要，用{lang}写，给正在听的人随时回顾用。
 输入：transcript 是语音识别的文字稿（每行开头 [分:秒]，可能有同音错字，按上下文和 terms 词库理解）；
@@ -421,10 +433,11 @@ class LiveAI:
         return out
 
     def lane_conf(self, lane):
-        """这条线用的接口设置：纪要可以单独选接口，其余跟 engine。"""
+        """这条线用的接口设置：纪要（sum_engine）和 AI 翻译（tr_ai）可以单独选接口，空的跟 engine。"""
         c = self.conf
-        if lane == "sum" and c.get("sum_engine") in ("llm", "proof"):
-            return dict(c, engine=c["sum_engine"])
+        own = {"sum": c.get("sum_engine"), "tr": c.get("tr_ai")}.get(lane)
+        if own in ("llm", "proof"):
+            return dict(c, engine=own)
         return c
 
     def _ask(self, lane, system, payload):
@@ -486,11 +499,17 @@ class LiveAI:
         if ask and self.conf["tr_engine"] == "ai":
             text = "".join(x["text"] for x in ask)
             i = items.index(ask[0]) if ask[0] in items else len(items)
-            before = [{"text": x["text"], "tr": x.get("tr", "")} for x in items[max(0, i - BEFORE):i]]
+            before = [{"text": x["text"], "tr": x.get("tr", "")} for x in items[max(0, i - TR_BEFORE):i]]
             payload = {"terms": [t for t in self.s.terms if t in text][:20], "before": before,
                        "lines": [{"k": x["k"], "text": x["text"]} for x in ask]}
             reply = self._ask("tr", TR_SYS.format(lang=TR_LANGS[lang]), payload)
-            got.update({it.get("k"): str(it.get("tr") or "").strip() for it in reply.get("items") or [] if isinstance(it, dict)})
+            rows = [it for it in reply.get("items") or [] if isinstance(it, dict)]
+            got.update({it.get("k"): str(it.get("tr") or "").strip() for it in rows})
+            by_k = {x["k"]: x for x in ask}
+            for it in rows:  # 顺带改正的原文：改动太大的不采用（accept_fix），原来的识别结果留在 asr
+                x, src = by_k.get(it.get("k")), str(it.get("src") or "").strip()
+                if x is not None and x.get("st") == "tent" and accept_fix(x["text"], src):
+                    x.update(asr=x.get("asr") or x["text"], text=src, ai="fix", why="翻译时按上下文改")
         elif ask:
             if self.mt is None:
                 self.mt = self.make_mt(self.conf["tr_engine"])

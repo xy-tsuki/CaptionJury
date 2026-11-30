@@ -244,14 +244,21 @@ function drawAi() {
   if (!box || !LV.ai) return;
   const c = LV.ai.conf, free = LV.ai.free.find((f) => f.id === c.provider) || LV.ai.free[0], proof = LV.ai.proof;
   const opt = (pairs, cur) => pairs.map(([k, v]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${esc(v)}</option>`).join('');
-  const usesAi = c.fix || (c.summary && !c.sum_engine) || (c.summary && c.sum_engine === 'llm') || (c.tr && c.tr_engine === 'ai');
+  // 纪要、AI 翻译可以单独选接口；用到「下面选的 AI」（或免费大模型）时才显示它的密钥设置
+  const own = (e) => !e || e === 'llm';
+  const usesAi = c.fix || (c.summary && own(c.sum_engine)) || (c.tr && c.tr_engine === 'ai' && own(c.tr_ai));
+  const proofNote = () => (proof.agent ? '<span class="warn">校对 AI 现在是「复制给 Agent」方式，实时用不了。</span>'
+    : proof.key ? `现在用 ${esc(proof.label)}。` : `<span class="warn">校对 AI（${esc(proof.label)}）还没有保存密钥。</span>`);
   let trWho = '';
   if (c.tr && c.tr_engine === 'google') trWho = '<span class="faint small">不用密钥，最快（零点几秒）；中国大陆要能访问谷歌。不是官方接口，请求多了会被限流，被限流时自动歇一会儿再试。</span>';
   else if (c.tr && c.tr_engine === 'baidu') {
     trWho = LV.ai.baidu ? '<span class="faint small">已保存百度翻译的 APP ID 和密钥。中国大陆能直接用；一秒最多请求一次。</span>'
       : `<div class="lv-key lv-key2"><input class="field" id="lvbdid" placeholder="APP ID" autocomplete="off"><input class="field" type="password" id="lvbdkey" placeholder="密钥" autocomplete="off"><button class="btn sm" type="button" id="lvbdsave">保存</button></div>
          <span class="faint small">在百度翻译开放平台（fanyi-api.baidu.com）注册、开通通用文本翻译后拿到，个人认证后每月有免费额度。</span>`;
-  } else if (c.tr) trWho = '<span class="faint small">用下面选的 AI 翻译：术语更准，但一句要几秒到十几秒。</span>';
+  } else if (c.tr) {
+    trWho = `<label class="lv-range lv-tr"><span>AI 用</span><select class="field" id="lvaitrai" aria-label="翻译用哪个 AI">${opt([['', '和修正一样'], ['llm', '免费大模型'], ['proof', '校对 AI']], c.tr_ai || '')}</select></label>
+      <span class="faint small">AI 会结合前文认出识别错的游戏名、店名、人名，译文最准；建议用校对 AI（比如不带思考的 DeepSeek，一句一两秒）。免费小模型不认识这些名字。${c.tr_ai === 'proof' ? proofNote() : ''}</span>`;
+  }
   const eng = [['llm', '免费大模型'], ['proof', '校对 AI']].map(([k, v]) => `<button type="button" class="${c.engine === k ? 'on' : ''}" aria-pressed="${c.engine === k}" data-lvaieng="${k}">${v}</button>`).join('');
   let who;
   if (c.engine === 'llm') {
@@ -272,7 +279,7 @@ function drawAi() {
     <label class="check"><input type="checkbox" id="lvaifix" ${c.fix ? 'checked' : ''}>修正字幕（同音字、专有名词）</label>
     <label class="check"><input type="checkbox" id="lvaisum" ${c.summary ? 'checked' : ''}>会议纪要（要点、导图）</label>
     ${c.summary ? `<label class="lv-range lv-tr lv-sume"><span>纪要用</span><select class="field" id="lvaisume" aria-label="纪要用哪个 AI">${opt([['', '和修正一样'], ['llm', '免费大模型'], ['proof', '校对 AI']], c.sum_engine || '')}</select></label>
-      <span class="faint small">纪要每两分钟按整段重写一次，不急，建议用写得更好的校对 AI（比如 DeepSeek）；免费小模型写得比较潦草。${c.sum_engine === 'proof' ? (proof.agent ? '<span class="warn">校对 AI 现在是「复制给 Agent」方式，实时用不了。</span>' : proof.key ? `现在用 ${esc(proof.label)}。` : `<span class="warn">校对 AI（${esc(proof.label)}）还没有保存密钥。</span>`) : ''}</span>` : ''}
+      <span class="faint small">纪要每两分钟按整段重写一次，不急，建议用写得更好的校对 AI（比如 DeepSeek）；免费小模型写得比较潦草。${c.sum_engine === 'proof' ? proofNote() : ''}</span>` : ''}
     <div class="seg small" role="group" aria-label="用哪个 AI">${eng}</div>
     ${usesAi ? who : ''}
     <span class="faint small">${AI_ON(c) ? '开着的这几项会把识别出的文字发给所选服务商。转写中也能开关。' : '都不开就只在本机识别，不联网。'}</span>
@@ -287,6 +294,7 @@ function drawAi() {
   if ($('#lvaisume')) $('#lvaisume').onchange = () => set({ sum_engine: $('#lvaisume').value });
   $('#lvaitr').onchange = () => set({ tr: $('#lvaitr').value });
   if ($('#lvaitre')) $('#lvaitre').onchange = () => set({ tr_engine: $('#lvaitre').value });
+  if ($('#lvaitrai')) $('#lvaitrai').onchange = () => set({ tr_ai: $('#lvaitrai').value });
   $$('[data-lvaieng]').forEach((b) => { b.onclick = () => set({ engine: b.dataset.lvaieng }); });
   if ($('#lvaiprov')) $('#lvaiprov').onchange = () => set({ provider: $('#lvaiprov').value, model: '' });
   const saveKey = async (provider, key) => {

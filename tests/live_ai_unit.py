@@ -71,7 +71,10 @@ class FakeChat:
                     + [{"k": 999, "text": "不存在的句子"}]}, ""
         if kind == "tr":
             # 中文句子原样写回（已经是目标语言），其余加「译：」
-            return {"items": [{"k": x["k"], "tr": x["text"] if x["text"] == "你好" else "译：" + x["text"]} for x in payload["lines"]]}, ""
+            # 顺带改正的原文：リュガゴ 改成 龍が如く；「乱改」整句改成别的（应该不采用）
+            src = {"乱改这一句": "完全不同的另一段话内容"}
+            return {"items": [{"k": x["k"], "src": src.get(x["text"], x["text"].replace("リュガゴ", "龍が如く")),
+                               "tr": x["text"] if x["text"] == "你好" else "译：" + x["text"]} for x in payload["lines"]]}, ""
         lines = payload["transcript"].splitlines()
         md = f"# 第{len(self.calls)}版\n## 话题 {lines[0][:7]}\n" + "\n".join(f"- {x[8:]}" for x in lines)
         # 第三次请求的导图不合格：应该沿用上一版
@@ -205,9 +208,21 @@ sess, ai, chat, mt = make({"tr": "zh", "tr_engine": "ai"})
 for n in range(live_ai.TR_MAX_AI + 2):
     sess.add(n, n + 1, f"第{n}句ジャーナル" if n == 7 else f"第{n}句", st="tent")
 assert ai.step_tr() and [x["k"] for x in chat.calls[0][1]["lines"]] == list(range(3, 9)) and not mt.calls
-assert chat.calls[0][1]["terms"] == ["ジャーナル"] and len(chat.calls[0][1]["before"]) == live_ai.BEFORE
+assert chat.calls[0][1]["terms"] == ["ジャーナル"] and len(chat.calls[0][1]["before"]) == 2  # 前面只有两句
 assert ai.step_tr() and [x["k"] for x in chat.calls[1][1]["lines"]] == [1, 2]
 assert all(x["tr"].startswith("译：") for x in sess.state["items"])
+
+# AI 翻译顺带改正暂定段的原文：采用时原来的识别结果留在 asr；改动太大的不采用；定稿不在这里改（修正那条线管）
+sess, ai, chat, mt = make({"tr": "zh", "tr_engine": "ai"})
+sess.add(0, 3, "リュガゴって何シリーズまであるんだ", st="tent")
+sess.add(3, 6, "乱改这一句", st="tent")
+sess.add(6, 9, "リュガゴの話", st="final")
+assert ai.step_tr()
+a, b, c = sess.state["items"]
+assert a["text"] == "龍が如くって何シリーズまであるんだ" and a["asr"] == "リュガゴって何シリーズまであるんだ" and a["ai"] == "fix", a
+assert a["tr_src"] == a["text"] and not ai._need_tr(a)  # 改了原文不会再翻一遍
+assert b["text"] == "乱改这一句" and "asr" not in b and c["text"] == "リュガゴの話" and "asr" not in c
+assert len(chat.calls[0][1]["before"]) == 0 and live_ai.TR_BEFORE == 8
 
 
 # 漏翻的句子下一轮重翻一次，还漏就放弃（不会每秒请求一次）

@@ -188,7 +188,15 @@ def live_run(asr, pcm):
 
 
 speech = noise(1) + b"".join(voice(2.6) + noise(0.4) for _ in range(12)) + noise(1)  # 约 38 秒，每 3 秒一停
+# 假服务按时长分「短」「长」：整句重识别最长 9 秒，才不会被当成第二遍
+live.UTT_MAX = 9.0
 s = live_run(FakeAsr(), speech)
+# 整句重识别：连续说话时新段从句首整段再识别（调用里有 3–8 秒以上、不超过 9 秒的），悬浮窗同一行原地变长、不重叠
+calls = s.servers["qwen"].calls
+assert any(4.5 < c <= 9.05 for c in calls), calls
+cap = s.state["cap"]
+assert cap and all(x["b"] <= y["a"] + 0.01 for x, y in zip(cap, cap[1:])), [(x["a"], x["b"]) for x in cap]
+assert len({x["k"] for x in cap}) == len(cap)
 items = s.state["items"]
 assert items and all(x["st"] == "final" for x in items), items
 # 中间的段都被第二遍（长段）替换；「短」只能出现在结尾：最后剩下的暂定段不到 9 秒时，假服务第二遍也写「短」
