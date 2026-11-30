@@ -21,7 +21,7 @@ import app  # noqa: E402
 from core import winpos  # noqa: E402
 
 api = app.Api()
-api._live.state.update(phase="live", items=[{"text": "大家好，今天我们开组会。"}, {"text": "先看一下上周的实验结果。"}],
+api._live.state.update(phase="live", items=[{"text": "大家好，今天我们开组会。"}, {"text": "先看一下上周的实验结果。", "tr": "先週の実験結果を見ましょう。"}],
                        draft={"a": 1, "b": 2, "text": "最近的中国の若者って"})
 api.live_style({"size": 36, "opacity": 0.4})
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
@@ -61,6 +61,10 @@ def check():
     result["first"] = rect
     result["first_ok"] = inside(rect) and rect == winpos.place(None, mons)
     result["lines"] = w.evaluate_js("[...document.querySelectorAll('.l')].map(e => e.className + '|' + e.textContent)")
+    result["tr"] = w.evaluate_js("[...document.querySelectorAll('.tr')].map(e => e.textContent)")
+    api.live_style({"tr": False})  # 关掉显示译文
+    time.sleep(0.8)
+    result["tr_off"] = w.evaluate_js("document.querySelectorAll('.tr').length")
     result["size"] = w.evaluate_js("getComputedStyle(document.querySelector('.l.draft')).fontSize")
     result["bg"] = w.evaluate_js("getComputedStyle(document.getElementById('cap')).backgroundColor")
     result["on_top"] = w.on_top
@@ -100,6 +104,7 @@ assert result["first_ok"], result  # 第一次打开就在屏幕里（主屏下�
 assert result["lines"] == ["l old|先看一下上周的实验结果。", "l draft|最近的中国の若者って"], result
 assert result["size"] == "36px" and "0.4" in result["bg"] and result["on_top"] and result["closed"], result
 assert result["lines3"] == 3, result
+assert result["tr"] == ["先週の実験結果を見ましょう。"] and result["tr_off"] == 0, result  # 有译文时跟在原文下面，可以关掉
 assert result["grip"] == [60, 30], result  # 手柄拖动改了大小
 assert result["moved"][0] < 0 and result["moved"][1] < 0, result  # 拖字幕区把窗口往左上移了
 assert result["saved"] and result["reopen"] == result["saved"] == result["saved2"], result  # 重开位置大小不变、不会越开越小

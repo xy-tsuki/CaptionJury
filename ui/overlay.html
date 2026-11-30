@@ -15,6 +15,8 @@ html,body{margin:0;height:100%;background:transparent;overflow:hidden;user-selec
   background:linear-gradient(135deg,transparent 50%,rgba(255,255,255,.55) 50%,rgba(255,255,255,.55) 60%,transparent 60%,transparent 72%,rgba(255,255,255,.55) 72%,rgba(255,255,255,.55) 82%,transparent 82%)}
 body:hover .grip{opacity:1}
 .l.draft{color:rgba(255,255,255,.8)}
+.tr{font-size:calc(var(--size) * .62);line-height:1.3;color:#cfe3ff;max-width:100%;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.tr.old{font-size:calc(var(--size) * .5);color:rgba(207,227,255,.7);-webkit-line-clamp:1}
 .hint{font-size:14px;color:rgba(255,255,255,.7)}
 .x{position:absolute;top:6px;right:8px;width:24px;height:24px;border:0;border-radius:4px;background:rgba(0,0,0,.4);color:#fff;font-size:16px;line-height:24px;cursor:pointer;opacity:0;transition:opacity .2s}
 body:hover .x{opacity:1}
@@ -34,10 +36,15 @@ async function tick() {
     const s = await window.pywebview.api.live_caption();
     document.documentElement.style.setProperty('--size', s.style.size + 'px');
     document.documentElement.style.setProperty('--bg', `rgba(20,22,26,${s.style.opacity})`);
-    // 显示 lines 行：正在说的草稿放最后一行，前面是最近几条；只有最新的一行用大字
+    // 显示 lines 行：正在说的草稿放最后一行，前面是最近几条；只有最新的一行用大字。有 AI 译文时译文跟在原文下面
     const n = Math.max(1, Math.min(3, s.style.lines || 2));
-    const shown = s.draft ? (n > 1 ? s.items.slice(-(n - 1)) : []).concat([s.draft]) : s.items.slice(-n);
-    const html = shown.map((t, i) => `<div class="l ${i < shown.length - 1 ? 'old' : s.draft ? 'draft' : ''}">${esc(t)}</div>`).join('')
+    const items = s.items.map((x) => (typeof x === 'string' ? { text: x } : x));
+    const shown = s.draft ? (n > 1 ? items.slice(-(n - 1)) : []).concat([{ text: s.draft, draft: true }]) : items.slice(-n);
+    const showTr = s.style.tr !== false;
+    const html = shown.map((x, i) => {
+      const old = i < shown.length - 1 ? 'old' : '';
+      return `<div class="l ${old || (x.draft ? 'draft' : '')}">${esc(x.text)}</div>` + (showTr && x.tr ? `<div class="tr ${old}">${esc(x.tr)}</div>` : '');
+    }).join('')
       || `<span class="hint">${s.phase === 'loading' ? '正在加载模型…' : s.phase === 'live' ? '正在听…' : '实时字幕会显示在这里，可以拖到任意位置'}</span>`;
     if (html !== last) { cap.innerHTML = html; last = html; }
   } catch (e) { /* 窗口刚打开时接口还没就绪 */ }
