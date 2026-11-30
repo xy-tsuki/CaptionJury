@@ -82,6 +82,35 @@ class FakeChat:
         return {"md": md, "map": "乱写" if bad else f"# 中心{len(self.calls)}\n" + "\n".join(f"- {x[8:]}" for x in lines)}, ""
 
 
+def parse_user(u):
+    """把 live_ai.tr_user 拼的纯文本拆回来，便于断言。"""
+    out, sec = {"terms": [], "before": [], "lines": []}, None
+    for ln in u.splitlines():
+        if ln.startswith("terms："):
+            out["terms"] = ln[6:].split("、")
+        elif ln in ("before：", "lines："):
+            sec = ln[:-1]
+        elif sec == "before":
+            out["before"].append(ln)
+        elif sec == "lines":
+            k, _, text = ln.partition("|")
+            out["lines"].append({"k": int(k), "text": text})
+    return out
+
+
+def fake_text(self, system, user):
+    """FakeChat 的纯文本翻译：中文句子原样写回，其余加「译：」。"""
+    p = parse_user(user)
+    self.calls.append(("trf", p))
+    if self.fail:
+        self.fail -= 1
+        raise ValueError("接口返回 500：服务忙")
+    return "\n".join(f"{x['k']}|{x['text'] if x['text'] == '你好' else '译：' + x['text']}" for x in p["lines"])
+
+
+FakeChat.text = fake_text
+
+
 class FakeMT:
     """假的翻译接口。"""
     def __init__(self, fail=0):
@@ -209,8 +238,11 @@ for n in range(live_ai.TR_MAX_AI + 2):
     sess.add(n, n + 1, f"第{n}句ジャーナル" if n == 7 else f"第{n}句", st="tent")
 assert ai.step_tr() and [x["k"] for x in chat.calls[0][1]["lines"]] == list(range(3, 9)) and not mt.calls
 assert chat.calls[0][1]["terms"] == ["ジャーナル"] and len(chat.calls[0][1]["before"]) == 2  # 前面只有两句
-assert ai.step_tr() and [x["k"] for x in chat.calls[1][1]["lines"]] == [1, 2]
+assert chat.calls[1][0] == "tr" and [x["k"] for x in chat.calls[1][1]["lines"]] == list(range(3, 9))  # 改正原文另发一次
+assert ai.step_tr() and [x["k"] for x in chat.calls[2][1]["lines"]] == [1, 2] and chat.calls[2][0] == "trf"
 assert all(x["tr"].startswith("译：") for x in sess.state["items"])
+assert live_ai.tr_parse("1|甲\n2｜ 乙\n9|丙\n闲话", [1, 2]) == {1: "甲", 2: "乙"}
+assert live_ai.tr_parse("只有一句没写编号", [5]) == {5: "只有一句没写编号"} and live_ai.tr_parse("", [5]) == {}
 
 # AI 翻译顺带改正暂定段的原文：采用时原来的识别结果留在 asr；改动太大的不采用；定稿不在这里改（修正那条线管）
 sess, ai, chat, mt = make({"tr": "zh", "tr_engine": "ai"})
@@ -227,9 +259,9 @@ assert len(chat.calls[0][1]["before"]) == 0 and live_ai.TR_BEFORE == 8
 
 # 漏翻的句子下一轮重翻一次，还漏就放弃（不会每秒请求一次）
 class Skip(FakeChat):
-    def ask(self, system, payload):
-        self.calls.append(("tr", payload))
-        return {"items": []}, ""
+    def text(self, system, user):
+        self.calls.append(("trf", user))
+        return ""
 
 
 sess = FakeSession()
@@ -331,11 +363,11 @@ class Stuck(FakeChat):
         super().__init__()
         self.gate = threading.Event()
 
-    def ask(self, system, payload):
-        if any(x["text"] == "卡住的一句" for x in payload.get("lines", [])):
-            self.calls.append(("stuck", payload))
+    def text(self, system, user):
+        if "卡住的一句" in user.split("lines：")[-1]:  # 只看要翻的句子（before 里也会出现它）
+            self.calls.append(("stuck", user))
             self.gate.wait(5)
-        return super().ask(system, payload)
+        return super().text(system, user)
 
 
 sess = FakeSession()
@@ -356,6 +388,21 @@ assert sum(1 for k, p in stuck.calls if k == "stuck") == 1  # 卡住的那句没
 stuck.gate.set()
 ai.finish(10)
 assert sess.state["items"][0]["tr"] == "译：卡住的一句" and not ai.tr_flying
+
+# 正在说的草稿也翻（说完的都翻完了才翻）：一句话说到一半译文就出来；同一版草稿只翻一次
+sess, ai, chat, mt = make({"tr": "zh", "tr_engine": "ai"})
+sess.add(0, 3, "前の一句", st="tent")
+sess.state["draft"] = {"a": 3, "b": 5, "text": "途中の話"}
+ai.start()
+for _ in range(60):
+    if sess.state["draft"].get("tr"):
+        break
+    time.sleep(0.05)
+assert sess.state["draft"]["tr"] == "译：途中の話" and sess.state["items"][0]["tr"] == "译：前の一句", sess.state
+time.sleep(0.5)
+drafts = [p for k, p in chat.calls if k == "trf" and p["lines"][0]["text"] == "途中の話"]
+assert len(drafts) == 1 and drafts[0]["before"][0].startswith("前の一句 =>"), chat.calls  # 前一句可能还在翻，译文可能是空的
+ai.finish(10)
 
 # 线程里出错不会让线程退出（没结束时），结束时出错直接收尾
 sess, ai, chat, mt = make({"tr": "zh", "tr_engine": "ai"}, fail=5)

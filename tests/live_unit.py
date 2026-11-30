@@ -210,6 +210,18 @@ assert s.tent is None and max(s.servers["qwen"].calls) <= live.P2_MAX + 9, s.ser
 st = s.status(0, None)
 assert st["reset"] and st["total"] == len(items) and not s.status(len(items), st["rev"])["reset"]
 
+# 太长要另起一行时切在停顿最长的切点：上一行退回当时识别到那里的文字（UTT_MAX 此时是 9 秒）
+s = live.Session()
+R = RATE
+s.utt = {"s0": 0, "hist": [{"s1": 3 * R, "text": "一", "words": [], "gap": 0.0},
+                           {"s1": 6 * R, "text": "一二。", "words": [], "gap": 0.45},
+                           {"s1": 9 * R, "text": "一二。三", "words": [], "gap": 0.0}]}
+cut = s._cut_at(9 * R, 14 * R)  # 新段紧接着（停顿 0），到 14 秒：只有 6 秒那个切点合格且停顿更长
+assert cut and cut["text"] == "一二。" and cut["s1"] == 6 * R, cut
+assert s._cut_at(int(9.5 * R), 14 * R) is None  # 最新的切点停顿最长：照旧从新段开始
+s.utt["hist"][1]["gap"] = 0.0
+assert s._cut_at(9 * R, 14 * R) is None  # 没有比最新切点停得更久的
+
 # 第二遍字数太少（整段漏听）时保留第一遍的文字，只是标成定稿
 s = live_run(FakeAsr(short_p2=True), speech)
 items = s.state["items"]

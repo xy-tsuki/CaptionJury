@@ -410,20 +410,28 @@ class Session:
                 self.pending.remove(s0)
             prev = self.utt and self.utt["it"]
             # 接着上一条说的：从这句开头整段重识别（上一条已被第二遍换掉、隔得久或太长时另起一行）
-            grow = (prev is not None and prev in self.state["items"] and prev["st"] == "tent"
-                    and s0 / RATE - prev["b"] <= UTT_GAP and (s1 - self.utt["s0"]) / RATE <= UTT_MAX)
-            a0 = self.utt["s0"] if grow else s0
+            near = (prev is not None and prev in self.state["items"] and prev["st"] == "tent"
+                    and s0 / RATE - prev["b"] <= UTT_GAP)
+            grow = near and (s1 - self.utt["s0"]) / RATE <= UTT_MAX
+            cut = self._cut_at(s0, s1) if near and not grow else None  # 太长要另起一行：切在停顿最长处
+            a0 = self.utt["s0"] if grow else cut["s1"] if cut else s0
             text, words = self._asr(srv, self._pcm(a0, s1), a0)
             d = self.state["draft"]
             if d and d["a"] < s1 / RATE:  # 这段的草稿作废
                 self.state["draft"] = None
+            d_tr = d.get("tr", "") if d and d["a"] >= s0 / RATE - 0.01 else ""  # 这段说的时候草稿已经译出来的
             if text and not sentences.is_filler(text):
                 self.k += 1  # 暂定段也有编号：翻译跟着暂定段走，按编号对回
                 it = {"i": 0, "k": self.k, "a": round(a0 / RATE, 2),
                       "b": round(s1 / RATE, 2), "text": text, "words": words, "st": "tent"}
-                if grow:  # 先留着上一版的译文，新译文到了再换，不让译文消失
-                    if prev.get("tr"):
-                        it.update(tr=prev["tr"], tr_src=prev.get("tr_src"), tr_lang=prev.get("tr_lang"))
+                if cut:  # 上一行退回当时识别到切点的文字（译文跟着重翻）
+                    prev.update(text=cut["text"], words=cut["words"], b=round(cut["s1"] / RATE, 2))
+                    self.bump()
+                # 先拿上一版和草稿的译文顶着，正式译文到了再换，不让译文消失（tr_src 对不上，照样会翻）
+                tmp = "".join(t for t in ((prev or {}).get("tr", "") if grow else "", d_tr) if t)
+                if tmp:
+                    it.update(tr=tmp, tr_src=None, tr_lang=(prev.get("tr_lang") if grow else None) or (self.ai.conf["tr"] if self.ai else None))
+                if grow:
                     items = [x for x in self.state["items"] if x is not prev]
                     cap = [x for x in self.state["cap"] if x is not prev]
                 else:
@@ -433,7 +441,10 @@ class Session:
                 # 悬浮窗的字幕流：只追加（整句重识别时换掉最后一行），不随第二遍替换
                 # （第二遍要晚十几秒，那时这几句早已滚出悬浮窗，换掉只会让字和译文闪）
                 self.state["cap"] = cap[-19:] + [it]
-                self.utt = {"it": it, "s0": a0}
+                hist = self.utt["hist"] if grow else []
+                if hist:
+                    hist[-1]["gap"] = (s0 - hist[-1]["s1"]) / RATE
+                self.utt = {"it": it, "s0": a0, "hist": hist + [{"s1": s1, "text": text, "words": words, "gap": 0.0}]}
                 if grow:
                     self.bump()
                 if self.ai:
@@ -443,6 +454,18 @@ class Session:
             self.state["lag"] = round(time.time() - t_cut, 2)
             self.last_seg = time.time()
             self._maybe_p2(srv)
+
+    def _cut_at(self, s0, s1):
+        """连续说话太长、要另起一行时挑切点。这句里每个切点都记着当时识别到那里的文字（utt["hist"]），
+        在新一行不超过 UTT_MAX 的切点里挑停顿最长的（停顿长多半是一句说完；一直不停时分段器硬切的切点停顿是 0）。
+        最新的切点停顿最长时返回 None（照旧从新段开始）；否则返回挑中的切点：上一行退回当时识别到那里的文字，新一行从那里识别。"""
+        hist = self.utt["hist"]
+        if not hist:
+            return None
+        hist[-1]["gap"] = (s0 - hist[-1]["s1"]) / RATE
+        ok = [h for h in hist[:-1] if (s1 - h["s1"]) / RATE <= UTT_MAX and (h["s1"] - self.utt["s0"]) / RATE >= 2.0]
+        best = max(ok, key=lambda h: h["gap"], default=None)
+        return best if best and best["gap"] > hist[-1]["gap"] else None
 
     def _asr(self, srv, pcm, s0):
         try:

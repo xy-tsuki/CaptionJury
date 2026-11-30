@@ -252,6 +252,40 @@ lines 是刚识别出的句子（可能只是半句），before 是前面几句�
   也不要重复 before 里已经译过的内容；只有语气词就写空字符串；原文已经是{lang}的 tr 写空字符串。
 只回复 JSON：{{"items": [{{"k": 编号, "src": "改正后的原文", "tr": "译文"}}]}}"""
 
+# 实时翻译走这个：只要译文、纯文本一行一句。同一句 DeepSeek 中位 1.26 秒，上面那种 JSON 带原文的 1.95 秒
+# （2026-12-01 各 36 次实测）。改正原文另发 TR_SYS 并行去做，不拖慢译文。
+TR_FAST = """你是直播同传字幕员，把语音识别结果实时译成{lang}字幕。
+before 是前面几句（原文 => 已给出的译文），lines 是刚识别出的句子（可能只是半句），每行开头是编号。
+- 识别常有同音错字、专有名词写错：结合前文推断原意；游戏名、作品名、店名、人名用通行的译名，terms 里有的按 terms。
+- 译文口语、自然、简洁，像人工校对过的字幕，标点完整；半句就译半句，不要提前写下一句的意思，也不要重复前文已译的内容。
+每句输出一行「编号|译文」，不要别的文字；只有语气词、或原文已经是{lang}时，竖线后面留空。"""
+_TR_LINE = re.compile(r"^\s*(\d+)\s*[|｜]\s?(.*)$")
+
+
+def tr_user(terms, before, lines):
+    """TR_FAST 的输入：纯文本，比 JSON 短。"""
+    out = []
+    if terms:
+        out.append("terms：" + "、".join(terms))
+    out.append("before：")
+    out += [f"{b['text']} => {b['tr']}" for b in before]
+    out.append("lines：")
+    out += [f"{x['k']}|{x['text']}" for x in lines]
+    return "\n".join(out)
+
+
+def tr_parse(reply, ks):
+    """从「编号|译文」的回复里取出译文；只问一句、AI 没写编号时整段当译文。"""
+    got = {}
+    for ln in (reply or "").splitlines():
+        m = _TR_LINE.match(ln)
+        if m and int(m[1]) in ks:
+            got[int(m[1])] = m[2].strip()
+    if not got and len(ks) == 1 and (reply or "").strip() and "|" not in reply:
+        got[ks[0]] = reply.strip()
+    return got
+
+
 SUM_SYS = """你在给一场正在进行的会议（或直播、课程、访谈）写实时纪要，用{lang}写，给正在听的人随时回顾用。
 输入：transcript 是语音识别的文字稿（每行开头 [分:秒]，可能有同音错字，按上下文和 terms 词库理解）；
 previous 是上一版纪要（文字稿太长时只给最近一段，这时在上一版的基础上补充，不要删掉上一版的内容；previous 为空就从头写）。
@@ -337,6 +371,8 @@ class LiveAI:
         self.mt_last = 0.0
         self.backoff = 0.0  # 被限流后这条线要歇多久，0 表示按 RETRY_AFTER
         self.tr_flying = set()  # 正在翻译中的条目编号（AI 翻译并行时不重复请求）
+        self.src_busy = False  # 改正原文的请求在路上（同时只发一个）
+        self.draft_busy = False  # 草稿的翻译请求在路上（同时只发一个）
         self.tr_lock = threading.Lock()
         session.state.update(ai={"busy": "", "error": "", "fixed": 0, "calls": 0, "secs": {}}, summary=None, srev=0)
 
@@ -393,7 +429,7 @@ class LiveAI:
                     return
             if ending and not did:
                 fixer = self.by_lane.get("fix")
-                waiting = lane == "tr" and (self.tr_flying or (fixer and fixer.is_alive()))
+                waiting = lane == "tr" and (self.tr_flying or self.src_busy or (fixer and fixer.is_alive()))
                 if not waiting:
                     return
                 time.sleep(0.1)  # 结束时修正可能还会改字，等它做完再收尾，改过的句子要重翻
@@ -448,7 +484,7 @@ class LiveAI:
             return dict(c, engine=own)
         return c
 
-    def _ask(self, lane, system, payload):
+    def _chat(self, lane):
         c = self.lane_conf(lane)
         key = (c["engine"], c["provider"], c.get("model"))
         if lane not in self.chats or self.chats[lane][0] != key:
@@ -456,6 +492,10 @@ class LiveAI:
         chat = self.chats[lane][1]
         if lane == "tr" and getattr(chat, "client", None) is not None:
             chat.client.timeout = TR_TIMEOUT
+        return chat
+
+    def _ask(self, lane, system, payload):
+        chat = self._chat(lane)
         return self._timed(lane, lambda: chat.ask(system, payload)[0])
 
     def step(self, ending=False):
@@ -491,7 +531,9 @@ class LiveAI:
         if ai and self.threaded and not ending:  # 线程里跑时 AI 翻译并行：新说完的一句不用等上一句的请求回来（结束时照旧一批批来）
             with self.tr_lock:
                 todo = [x for x in todo if x["k"] not in self.tr_flying]
-                if not todo or len(self.tr_flying) >= TR_PAR * TR_MAX_AI or self._flights >= TR_PAR:
+                if not todo:  # 说完的都在翻或翻完了：翻正在说的草稿
+                    return self._draft_tr()
+                if len(self.tr_flying) >= TR_PAR * TR_MAX_AI or self._flights >= TR_PAR:
                     return False
                 self.tr_flying.update(x["k"] for x in todo)
                 self._flights += 1
@@ -501,6 +543,37 @@ class LiveAI:
             return False
         self.translate(items, todo)
         return True
+
+    def _draft_tr(self):
+        """没有说完的句子要翻时，翻正在说的草稿：一句话说到一半译文就出来，不用等切段、识别完再翻。
+        草稿每 1.5 秒更新一次，同时只发一个请求；切成正式段时先拿草稿的译文顶着（live._work）。"""
+        d = self.s.state.get("draft")
+        if not d or d.get("tr_src") == d["text"] or self.draft_busy or self._flights >= TR_PAR:
+            return False
+        self.draft_busy = True
+        threading.Thread(target=self._tr_draft, args=(d, self.conf["tr"]), daemon=True).start()
+        return True
+
+    def _tr_draft(self, d, lang):
+        text = d["text"]
+        try:
+            items = self.s.state["items"]
+            before = [{"text": x["text"], "tr": x.get("tr", "")} for x in items[-TR_BEFORE:]]
+            user = tr_user([t for t in self.s.terms if t in text][:20], before, [{"k": 0, "text": text}])
+            reply = self._chat("tr").text(TR_FAST.format(lang=TR_LANGS[lang]), user)
+            tr = tr_parse(reply, [0]).get(0, "")
+            if tr and not bad_tr(text, tr) and plain(tr) != plain(text):
+                d.update(tr=tr, tr_src=text)
+                now = self.s.state.get("draft")
+                if now is not None and now is not d and not now.get("tr") and plain(now["text"]).startswith(plain(text)[:4]):
+                    now["tr"] = tr  # 草稿已经说长了（开头一样）：先顶着，下一轮再翻新的；换了一段话的不顶，免得对不上
+            else:
+                d["tr_src"] = text
+        except Exception:  # noqa: BLE001  草稿翻不出来不要紧，切段后照常翻
+            d["tr_src"] = text
+        finally:
+            self.draft_busy = False
+            self.wakes["tr"].set()
 
     _flights = 0  # 正在路上的 AI 翻译请求数
     threaded = False  # start() 之后为 True（测试里直接调 step 时是同步的）
@@ -533,20 +606,24 @@ class LiveAI:
                 ask.append(x)
             else:
                 got[x["k"]] = hit
+        snap = {x["k"]: x["text"] for x in todo}  # 请求期间原文可能被改正原文的请求换掉，换掉的不用这次的译文
         if ask and self.conf["tr_engine"] == "ai":
             text = "".join(x["text"] for x in ask)
             i = items.index(ask[0]) if ask[0] in items else len(items)
             before = [{"text": x["text"], "tr": x.get("tr", "")} for x in items[max(0, i - TR_BEFORE):i]]
-            payload = {"terms": [t for t in self.s.terms if t in text][:20], "before": before,
-                       "lines": [{"k": x["k"], "text": x["text"]} for x in ask]}
-            reply = self._ask("tr", TR_SYS.format(lang=TR_LANGS[lang]), payload)
-            rows = [it for it in reply.get("items") or [] if isinstance(it, dict)]
-            got.update({it.get("k"): str(it.get("tr") or "").strip() for it in rows})
-            by_k = {x["k"]: x for x in ask}
-            for it in rows:  # 顺带改正的原文：改动太大的不采用（accept_fix），原来的识别结果留在 asr
-                x, src = by_k.get(it.get("k")), str(it.get("src") or "").strip()
-                if x is not None and x.get("st") == "tent" and accept_fix(x["text"], src):
-                    x.update(asr=x.get("asr") or x["text"], text=src, ai="fix", why="翻译时按上下文改")
+            terms = [t for t in self.s.terms if t in text][:20]
+            chat = self._chat("tr")
+            user = tr_user(terms, before, ask)
+            reply = self._timed("tr", lambda: chat.text(TR_FAST.format(lang=TR_LANGS[lang]), user))
+            got.update(tr_parse(reply, [x["k"] for x in ask]))
+            tent = [x for x in ask if x.get("st") == "tent"]
+            if tent and not self.ending.is_set() and not self.src_busy:
+                self.src_busy = True
+                args = (lang, terms, before, tent)
+                if self.threaded:
+                    threading.Thread(target=self._src_fix, args=args, daemon=True).start()
+                else:
+                    self._src_fix(*args)
         elif ask:
             if self.mt is None:
                 self.mt = self.make_mt(self.conf["tr_engine"])
@@ -560,6 +637,8 @@ class LiveAI:
                 self.mt_last = time.time()
             got.update({x["k"]: str(t).strip() for x, t in zip(ask, out)})
         for x in todo:
+            if x["text"] != snap[x["k"]]:
+                continue
             tr = got.get(x["k"])
             if tr is None or bad_tr(x["text"], tr):
                 x["tr_try"] = x.get("tr_try", 0) + 1
@@ -574,6 +653,32 @@ class LiveAI:
             x.update(tr=tr, tr_src=x["text"], tr_lang=lang, tr_try=0)
             x.pop("tr_tmp", None)
         self.s.bump()
+
+    def _src_fix(self, lang, terms, before, lines):
+        """改正暂定段的原文（悬浮窗上的原文也跟着变准）：和译文请求并行，改了的连同新译文一起换上。
+        改动太大的不采用（accept_fix），原来的识别结果留在 asr。出错只记一下，不让翻译线歇着。"""
+        snap = {x["k"]: x["text"] for x in lines}
+        try:
+            payload = {"terms": terms, "before": before, "lines": [{"k": x["k"], "text": x["text"]} for x in lines]}
+            reply = self._chat("tr").ask(TR_SYS.format(lang=TR_LANGS[lang]), payload)[0]
+            by_k = {x["k"]: x for x in lines}
+            for it in [it for it in reply.get("items") or [] if isinstance(it, dict)]:
+                x, src = by_k.get(it.get("k")), str(it.get("src") or "").strip()
+                if x is None or x["text"] != snap[x["k"]] or x.get("st") != "tent" or not accept_fix(x["text"], src):
+                    continue
+                x.update(asr=x.get("asr") or x["text"], text=src, ai="fix", why="翻译时按上下文改")
+                tr = str(it.get("tr") or "").strip()
+                if tr and not bad_tr(src, tr) and plain(tr) != plain(src):
+                    self.cache[(lang, src)] = tr
+                    x.update(tr=tr, tr_src=src, tr_lang=lang, tr_try=0)
+                    x.pop("tr_tmp", None)
+            self.s.bump()
+        except Exception as e:  # noqa: BLE001
+            self.errors["tr"] = "改正原文：" + (str(e).splitlines()[0][:80] if str(e) else type(e).__name__)
+            self._show()
+        finally:
+            self.src_busy = False
+            self.wakes["tr"].set()
 
     # ---------- 修正 ----------
     def step_fix(self, ending=False):

@@ -581,7 +581,7 @@ class Api:
         """悬浮窗要显示的：字幕流（只追加的暂定段，不随第二遍替换）最近几条文字和译文（最多 3 条，显示几行看样式里的 lines）、正在说的草稿，以及样式。"""
         s = self._live.state
         return {"items": [{"text": x["text"], "tr": x.get("tr", "")} for x in s.get("cap", [])[-3:]],
-                "draft": (s["draft"] or {}).get("text", ""), "phase": s["phase"], "style": live.style(store.load_config())}
+                "draft": (s["draft"] or {}).get("text", ""), "draft_tr": (s["draft"] or {}).get("tr", ""), "phase": s["phase"], "style": live.style(store.load_config())}
 
     def live_ai_get(self):
         """实时 AI 的设置，以及能用哪些接口、密钥存了没有。"""
