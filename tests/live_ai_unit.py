@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.stdout.reconfigure(encoding="utf-8")
 
 from core import live_ai  # noqa: E402
-from core.live_ai import LiveAI, accept_fix, check_md, summary_md  # noqa: E402
+from core.live_ai import LiveAI, accept_fix, check_map, check_md, summary_md  # noqa: E402
 live_ai.MT_GAP = 0  # 测试里不用隔开请求
 live_ai.FIX_SEC, live_ai.FIX_WAIT = 8.0, 15.0  # 下面的修正用例按这两个数写的
 
@@ -29,6 +29,11 @@ MD = "# 组会\n\n## 实验结果 [01:05]\n- 准确率 92%\n  - 比上周高 3 �
 assert check_md({"md": MD}) == MD
 assert check_md({"md": "```markdown\n" + MD + "\n```"}) == MD  # 去掉代码块围栏
 assert check_md({"md": "今天天气不错"}) is None and check_md({"items": []}) is None and check_md("x") is None
+# 导图：至少两个分支，没有中心主题时补一个
+MAP = "# 新模型\n- 效果\n  - 准确率 92%\n- 问题\n  - 显存不够"
+assert check_map({"map": MAP}) == MAP
+assert check_map({"map": "- 效果\n- 问题"}) == "# 导图\n- 效果\n- 问题"
+assert check_map({"map": "# 只有中心\n- 一个分支"}) is None and check_map({"md": MD}) is None
 assert summary_md({"md": MD}, "别的标题") == MD + "\n"  # 有一级标题就不改
 assert summary_md({"md": "## 话题\n- 要点"}, "组会").startswith("# 组会\n\n## 话题")
 
@@ -68,7 +73,10 @@ class FakeChat:
             # 中文句子原样写回（已经是目标语言），其余加「译：」
             return {"items": [{"k": x["k"], "tr": x["text"] if x["text"] == "你好" else "译：" + x["text"]} for x in payload["lines"]]}, ""
         lines = payload["transcript"].splitlines()
-        return {"md": f"# 第{len(self.calls)}版\n## 话题 {lines[0][:7]}\n" + "\n".join(f"- {x[8:]}" for x in lines)}, ""
+        md = f"# 第{len(self.calls)}版\n## 话题 {lines[0][:7]}\n" + "\n".join(f"- {x[8:]}" for x in lines)
+        # 第三次请求的导图不合格：应该沿用上一版
+        bad = len(self.calls) == 3
+        return {"md": md, "map": "乱写" if bad else f"# 中心{len(self.calls)}\n" + "\n".join(f"- {x[8:]}" for x in lines)}, ""
 
 
 class FakeMT:
@@ -231,6 +239,7 @@ assert not ai.step_sum()
 sess.add(15, 31, "实验结果", st="tent")
 assert ai.step_sum() and sess.state["summary"]["md"].startswith("# 第1版") and sess.state["srev"] == 1
 assert sess.state["summary"]["upto"] == 31 and "- 实验结果" in sess.state["summary"]["md"]
+assert sess.state["summary"]["map"].startswith("# 中心1") and "previous_map" not in chat.calls[-1][1]
 assert chat.calls[-1][1]["transcript"] == "[00:00] 开场\n[00:15] 实验结果" and chat.calls[-1][1]["previous"] == ""
 sess.add(31, 60, "讨论")
 assert not ai.step_sum()
@@ -241,6 +250,8 @@ live_ai.SUM_CHARS, keep = 30, live_ai.SUM_CHARS
 sess.add(60, 200, "很长的一段话" * 3)
 assert ai.step_sum() and chat.calls[-1][1]["previous"].startswith("# 第2版")
 assert chat.calls[-1][1]["transcript"].startswith("[01:00]") and "开场" not in chat.calls[-1][1]["transcript"]
+assert chat.calls[-1][1]["previous_map"].startswith("# 中心2")  # 带上一版导图
+assert sess.state["summary"]["md"].startswith("# 第3版") and sess.state["summary"]["map"].startswith("# 中心2")  # 导图不合格，沿用上一版
 live_ai.SUM_CHARS = keep
 
 # 纪要可以单独选接口

@@ -533,6 +533,8 @@ class Session:
         if self.state.get("summary"):
             job["live_summary"] = self.state["summary"]
             (d / "summary.md").write_text(live_ai.summary_md(self.state["summary"], self.rec_path.stem), encoding="utf-8")
+            if self.state["summary"].get("map"):
+                (d / "mindmap.md").write_text(self.state["summary"]["map"] + "\n", encoding="utf-8")
         if self.state.get("ai", {}).get("fixed"):
             job["warnings"].append(f"实时 AI 修正了 {self.state['ai']['fixed']} 句，原来的识别结果存在任务目录的 live.json 里")
         store.save_job(job)

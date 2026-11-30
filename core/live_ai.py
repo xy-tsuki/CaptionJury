@@ -9,7 +9,9 @@
 - 修正：定稿攒够 FIX_SEC 秒（或最早一句等了 FIX_WAIT 秒、或结束时）交给 AI，只改有依据的识别错误
   （同音字、专有名词、第一遍和第二遍写法不同的地方），改动太大的不采用（accept_fix）。
 - 纪要（摘要）：先攒 SUM_FIRST 秒出第一版，之后每 SUM_SEC 秒按整份文字稿重写一份多层级 Markdown 大纲
-  （标题、带时间的话题、要点和细节、决定、待办），界面画成 markmap 导图。可以单独选模型（sum_engine）：
+  （标题、带时间的话题、要点和细节、决定、待办）；同一次请求里另写一份思维导图（map）：按概念而不是按时间组织，
+  中心主题 → 核心对象和问题 → 原因、方案、分歧、例子等关键词，不照搬大纲（只把大纲换个样子画没有意义，2026-12-01 用户反馈）。
+  界面用 markmap 画导图。可以单独选模型（sum_engine）：
   纪要不急，适合用准但慢的模型；免费小模型写的纪要太潦草，按小段增量合并还会把前面的顶掉（2026-11-30 用户实测）。
 
 AI 接口和校对 AI 共用 deepseek.Chat：可以用设置里的校对 AI（只能是接口方式），也可以用免费大模型
@@ -52,6 +54,7 @@ SUM_FIRST = 30.0  # 第一版纪要攒这么多秒就出
 SUM_SEC = 120.0  # 之后每多这么多秒的新内容重写一次
 SUM_CHARS = 12000  # 文字稿超过这么多字时只给最近一段，连同上一版纪要
 SUM_MD_MAX = 8000  # 纪要最长多少字
+MAP_MAX = 4000  # 导图最长多少字
 RETRY_AFTER = {"tr": 5.0, "fix": 20.0, "sum": 20.0}  # 请求失败后隔这么久再试
 LANE_NAME = {"tr": "翻译", "fix": "修正", "sum": "摘要"}
 BEFORE = 2  # 修正、翻译时带上前面几句作上下文（多了只会让请求变慢）
@@ -243,7 +246,17 @@ previous 是上一版纪要（文字稿太长时只给最近一段，这时在�
   - 细节或例子（需要时再分一层，最多三层）
 最后两节固定为“## 决定”和“## 待办”（待办写清谁、做什么、什么时候），没有就写“- 暂无”。
 要求：按意思归纳，不要逐句复述；同一件事只写一次；话题 3–10 个，每个 2–6 条要点；不确定的识别内容不要编造。
-只回复 JSON：{{"md": "Markdown 大纲"}}"""
+
+另写一份思维导图 map。它不是大纲换个样子：大纲按时间记“说了什么”，导图按概念理清“这些东西之间是什么关系”，帮人一眼看懂整体结构。
+- 第一行 “# 中心主题”：整场围绕的核心对象或问题，2–10 个字的关键词，不是一句话。
+- 一级分支（“- ”）3–7 个：按概念分，比如核心对象（人、项目、产品、作品）、要解决的问题、各方观点、方案、影响；
+  不按时间先后、不照抄大纲的话题标题；不同时间说到的同一件事归到同一分支下。
+- 下面每层缩进两个空格，用层级表示关系：组成部分、原因 → 结果、问题 → 方案、对比的两边、谁持什么观点、关键数字和例子。
+  可以用“原因”“方案”“分歧”“例子”“待定”这样的短词做中间节点，把下面的内容归类。
+- 每个节点是关键词或短语，一般不超过 12 个字，不写完整句子，不带时间；2–4 层，每个节点下 2–6 个。
+- previous_map 是上一版导图（文字稿太长时才给），在它的基础上调整和补充。
+
+只回复 JSON：{{"md": "Markdown 大纲", "map": "导图 Markdown"}}"""
 
 _FENCE = re.compile(r"^```[a-zA-Z]*\s*|\s*```$")
 
@@ -258,6 +271,20 @@ def check_md(reply):
     if not any(re.match(r"\s*(#{2,6}\s|[-*+]\s|\d+[.)]\s)", ln) for ln in lines):
         return None
     return "\n".join(lines)[:SUM_MD_MAX]
+
+
+def check_map(reply):
+    """导图对不对：至少要有两个分支。对就整理好返回（没有中心主题时补一个），不对返回 None。"""
+    m = reply.get("map") if isinstance(reply, dict) else None
+    if not isinstance(m, str):
+        return None
+    m = _FENCE.sub("", m.strip()).strip()
+    lines = [ln.rstrip() for ln in m.splitlines() if ln.strip()]
+    if sum(1 for ln in lines if re.match(r"\s*([-*+]|\d+[.)])\s", ln)) < 2:
+        return None
+    if not lines[0].startswith("# "):
+        lines.insert(0, "# 导图")
+    return "\n".join(lines)[:MAP_MAX]
 
 
 def summary_md(s, title=""):
@@ -561,12 +588,17 @@ class LiveAI:
                 keep.append(r)
             rows = keep[::-1]
             prev = (self.s.state["summary"] or {}).get("md", "")
+        old = self.s.state["summary"] or {}
         text = "\n".join(rows)
         payload = {"terms": [t for t in self.s.terms if t in text][:40], "previous": prev, "transcript": text}
-        md = check_md(self._ask("sum", SUM_SYS.format(lang=lang), payload))
+        if prev:
+            payload["previous_map"] = old.get("map") or ""
+        reply = self._ask("sum", SUM_SYS.format(lang=lang), payload)
+        md = check_md(reply)
         if md is None:
             raise ValueError("回复格式不对，过一会儿再试")
         upto = items[-1]["b"]
         self.sum_upto = upto
-        self.s.state["summary"] = {"md": md, "upto": upto}
+        # 导图这一版不合格时沿用上一版，不让导图忽有忽无
+        self.s.state["summary"] = {"md": md, "map": check_map(reply) or old.get("map"), "upto": upto}
         self.s.state["srev"] += 1

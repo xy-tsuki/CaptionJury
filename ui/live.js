@@ -403,23 +403,26 @@ function drawSum() {
     <div class="faint small lv-sumnote">${busy ? '正在更新…' : s ? `写到 ${hms(s.upto)}，大约每两分钟按整段重写一次。` : '说满半分钟左右出第一版，之后大约每两分钟按整段重写一次。'}</div>`)) {
     $$('[data-lvsv]', head).forEach((b) => { b.onclick = () => { LV.sumView = b.dataset.lvsv; drawSum(); }; });
     $('#lvsumbig').onclick = () => { LV.sumBig = !LV.sumBig; drawSum(); };
-    $('#lvsumcopy').onclick = async () => { if (await copyText(LV.summary.md)) toast('纪要已复制（Markdown）'); };
+    $('#lvsumcopy').onclick = async () => {
+      const m = LV.sumView === 'map' && LV.summary.map;  // 看导图时复制导图
+      if (await copyText(m || LV.summary.md)) toast(m ? '导图已复制（Markdown，可导入 XMind 等）' : '纪要已复制（Markdown）');
+    };
   }
   const body = $('#lvsumbody', box);
   body.onclick = (e) => {
     const b = e.target.closest('[data-t]');
     if (b) { e.stopPropagation(); jumpTo(Number(b.dataset.t)); }
   };
-  const tree = s ? mdTree(s.md) : null;
-  const map = !!s && LV.sumView === 'map';
+  // 导图是 AI 另写的一份（按概念组织），不是把要点换个样子画；旧任务或这一版还没有导图时给句提示
+  const map = !!s && LV.sumView === 'map' && !!s.map;
   body.classList.toggle('lv-mapbody', map);
   if (map) {
     // 导图的 svg 建好就一直留着，只换数据：整块重写会打断 markmap 的动画，d3 报错后整张图停在透明
-    if (!$('#lvmm', body)) { dropMindmap(); setHtml(body, '<div class="lv-map"><svg id="lvmm" aria-label="纪要的思维导图"></svg></div>'); }
-    drawMindmap(tree);
+    if (!$('#lvmm', body)) { dropMindmap(); setHtml(body, '<div class="lv-map"><svg id="lvmm" aria-label="思维导图"></svg></div>'); }
+    drawMindmap(s.map);
   } else {
     dropMindmap();
-    setHtml(body, s ? sumListHtml(tree) : '');
+    setHtml(body, !s ? '' : LV.sumView === 'map' ? '<p class="faint small">这一版纪要还没有导图，下次更新时再画。</p>' : sumListHtml(mdTree(s.md)));
   }
 }
 
@@ -434,20 +437,19 @@ function dropMindmap() {
   LV.mm = LV.mmObs = LV.mmMd = null;
 }
 
-function drawMindmap(tree) {
+function drawMindmap(md) {
   const svg = $('#lvmm');
   if (!svg || !window.markmap) return;
   if (!LV.mm) {
-    // 先展开到要点那一层，细节点圆点再展开；窄栏里缩得太小时可以滚轮缩放、拖动，或点「放大」
-    LV.mm = window.markmap.Markmap.create(svg, { duration: 300, maxWidth: 240, spacingVertical: 8, paddingX: 10, autoFit: true, initialExpandLevel: 3 });
+    // 节点都是关键词，默认展开四层，更深的点圆点展开；窄栏里缩得太小时可以滚轮缩放、拖动，或点「放大」
+    LV.mm = window.markmap.Markmap.create(svg, { duration: 300, maxWidth: 200, spacingVertical: 8, paddingX: 10, autoFit: true, initialExpandLevel: 4 });
     // 栏宽变化（放大、收起、拖窗口）后重新铺满；刚建好时尺寸还没定，也靠它补一次
     LV.mmObs = new ResizeObserver(() => { clearTimeout(LV.mmFit); LV.mmFit = setTimeout(() => LV.mm && LV.mm.fit(), 120); });
     LV.mmObs.observe(svg);
   }
-  const md = LV.summary.md;
   if (LV.mmMd === md) return;
   LV.mmMd = md;
-  LV.mm.setData(mmData(tree)).then(() => requestAnimationFrame(() => LV.mm && LV.mm.fit()));
+  LV.mm.setData(mmData(mdTree(md))).then(() => requestAnimationFrame(() => LV.mm && LV.mm.fit()));
 }
 
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && LV.sumBig) { LV.sumBig = false; drawSum(); } });
