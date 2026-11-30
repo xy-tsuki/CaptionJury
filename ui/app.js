@@ -24,7 +24,7 @@ const I = {
 const S = { cfg: null, terms: '', tf: { topic: '', field: '', people: '', files: true }, files: [], lang: 'mix', mode: 'accurate', opt: true, compare: true, dia: false, formats: ['SRT', 'ASS'], status: null, job: null, sel: 1, flt: 'all', pollT: null, hq: '' };
 const api = () => window.pywebview.api;
 const FORMATS = ['SRT', 'ASS', 'VTT', 'TXT'];
-const LINE_KINDS = { wide: '横屏 · 每条≤18字', tall: '竖屏 · 每条≤12字', full: '不限字数' };
+const LINE_KINDS = { wide: '横屏 · 每条≤18字（日语27字）', tall: '竖屏 · 每条≤12字（日语18字）', full: '不限字数' };
 const LANGS = { zh: '中文', ja: '日语', mix: '中文 + 日语' };
 
 function hms(t, ms) {

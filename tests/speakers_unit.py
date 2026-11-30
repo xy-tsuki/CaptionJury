@@ -119,25 +119,25 @@ assert c[0][2] == "今天我们去了东京塔。" and abs(c[1][0] - (10 + 10 * 
 assert all(not x[2][0] in "。，、" for x in subtitles.cues([{"a": 0, "b": 5, "text": "あ、" * 10}], max_chars=6))
 # 没有标点时按字形猜词的分界：不拆常用词、汉字词和“お”接头词
 cut = lambda t, m=12: [x[2] for x in subtitles.cues([{"a": 0, "b": 5, "text": t, "qwen": t}], max_chars=m)]
-assert cut("なんかお葬式いいなって思う。") == ["なんかお葬式", "いいなって思う。"]
+assert cut("なんかお葬式いいなって思う。", 8) == ["なんかお葬式", "いいなって思う。"]
 assert cut("如果明天下雨的话我们就改到下周再去吧") == ["如果明天下雨的话", "我们就改到下周再去吧"]
 assert cut("我觉得这个方案其实还不错但是价格有点贵", 14) == ["我觉得这个方案其实还不错", "但是价格有点贵"]
-assert cut("シノギありがとうございます。") == ["シノギ", "ありがとうございます。"]
+assert cut("シノギありがとうございます。", 8) == ["シノギ", "ありがとうございます。"]
 # 有分词器时不切在词中间（以前会切出「麦当|劳」「ファームウェアエ|ンジニア」「Gene On|tology」）
 from core import words  # noqa: E402
 assert words.bounds("为什么他们去麦当劳") and 8 not in words.bounds("为什么他们去麦当劳")
 assert cut("为什么他们去麦当劳连手套都没有？") == ["为什么他们去麦当劳", "连手套都没有？"]
-assert "ファームウェアエンジニアリング" in "|".join(cut("ということでね、ファームウェアエンジニアリングというねタイトルで", 18))
-assert not any(x.endswith("Gene On") for x in cut("まあ Gene Ontology という解析なんですけど、"))
-assert cut("はい。じゃあ行きましょうか。はい。") == ["はい。", "じゃあ行きましょうか。", "はい。"]
+assert "ファームウェアエンジニアリング" in "|".join(cut("ということでね、ファームウェアエンジニアリングというねタイトルで", 12))
+assert not any(x.endswith("Gene On") for x in cut("まあ Gene Ontology という解析なんですけど、", 8))
+assert cut("はい。じゃあ行きましょうか。はい。", 8) == ["はい。", "じゃあ行きましょうか。", "はい。"]
 # 条数尽量少：28 个字、每条 12 字时切 3 条，不因为一刀一刀地切而多出一条
-assert len(cut("いつもなんかキモいとかさつまんないとか私に言ってきてさ")) == 3
+assert len(cut("いつもなんかキモいとかさつまんないとか私に言ってきてさ", 8)) == 3
 # 分词器不能用时退回按字形猜的规则，照样能切
 words._broken, saved = True, words._tiny
 words._tiny = None
 words.bounds.cache_clear()
 assert cut("如果明天下雨的话我们就改到下周再去吧") == ["如果明天下雨的话", "我们就改到下周再去吧"]
-assert cut("シノギありがとうございます。") == ["シノギ", "ありがとうございます。"]
+assert cut("シノギありがとうございます。", 8) == ["シノギ", "ありがとうございます。"]
 words._broken, words._tiny = False, saved
 words.bounds.cache_clear()
 # 改过的字对不上 Qwen 时，拆开处用按字数估的时间
@@ -215,16 +215,22 @@ short = {"id": 2, "text": "はい。", "qwen": "はい。", "ct": [3.2, 3.3, Non
 job = {"segments": [dict(long), dict(short)], "line_max": "tall"}
 assert lines.ensure(job) and not lines.ensure(job)
 segs = job["segments"]
-assert len(segs) == 4 and [s["id"] for s in segs] == [1, 2, 3, 4] and all(len(s["text"]) <= 12 for s in segs), [s["text"] for s in segs]
-assert "".join(s["text"] for s in segs[:3]) == long["text"] and "".join(s["whisper"] for s in segs[:3]) == q
+# 竖屏每条 12 字，日语放宽到 18 字：28 个字拆成 2 条
+assert len(segs) == 3 and [s["id"] for s in segs] == [1, 2, 3] and all(len(s["text"]) <= 18 for s in segs), [s["text"] for s in segs]
+assert "".join(s["text"] for s in segs[:2]) == long["text"] and "".join(s["whisper"] for s in segs[:2]) == q
 assert all(len(s["ct"]) == len(s["qwen"]) for s in segs) and segs[0]["alts"] and "alts" not in segs[1]
-assert segs[0]["a"] == 0.0 and segs[2]["b"] == 3.0 and segs[0]["b"] == segs[1]["a"] == segs[1]["ct"][0]
+assert segs[0]["a"] == 0.0 and segs[1]["b"] == 3.0 and segs[0]["b"] == segs[1]["a"] == segs[1]["ct"][0]
 segs[1]["status"] = "ask"
 job["line_max"] = "full"
 lines.ensure(job)
 back = job["segments"]
 assert len(back) == 2 and back[0]["text"] == long["text"] and back[0]["qwen"] == q and back[0]["whisper"] == q, back
 assert back[0]["status"] == "ask" and back[0]["ct"] == long["ct"] and len(back[0]["alts"]) == 1 and "src" not in back[0]
+
+# 日语每条字数按中文的 1.5 倍；ASS 里日语那行小一号
+assert subtitles.char_limit("今日はいい天気", 12) == 18 and subtitles.char_limit("今天天气好", 12) == 12
+a_ = subtitles.render({"segments": [{"id": 1, "a": 0, "b": 1, "text": "こんにちは。"}, {"id": 2, "a": 1, "b": 2, "text": "你好。"}]}, "ASS")
+assert "{\\fs51}こんにちは。" in a_ and ",,你好。" in a_, a_
 
 # 语气词“さ”不放在条首
 t = "つーかさ別にさ見たくないなら見なきゃ良くない？"

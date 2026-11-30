@@ -8,6 +8,9 @@ from . import words
 MAX_CHARS = 28
 # 导出时每条字幕的字数上限：横屏、竖屏短视频、不限（只在句子太长时才拆）
 LINE_MAX = {"wide": 18, "tall": 12, "full": MAX_CHARS}
+# 日语一句的字比中文多（假名一个音一个字），每条字数上限按中文的 1.5 倍算，不然切得太碎；ASS 里日语字号小一号
+JA_RATIO = 1.5
+JA_SCALE = 0.85
 ENDS = "。！？!?．…"
 COMMAS = "，、,；;：:"
 NO_START = set(ENDS + COMMAS + "」』）)】\"'”’ー～~ゃゅょっぁぃぅぇぉゎャュョッァィゥェォヮ")  # 不能放在一条字幕开头的字
@@ -202,6 +205,7 @@ def pieces(s, max_chars=MAX_CHARS):
     text = raw.strip()
     if not text:
         return []
+    max_chars = char_limit(text, max_chars)
     times = char_times(raw, s.get("qwen", ""), s.get("ct"))[lead:lead + len(text)]
     spans = split_line(text, times, max_chars)
     a, b = s["a"], s["b"]
@@ -215,9 +219,19 @@ def pieces(s, max_chars=MAX_CHARS):
 
 def breaks(s, max_chars=MAX_CHARS):
     """导出时这句在哪些字前面拆开（下标对应 s["text"]），给校对页标出来。和 cues 用同一套切法。"""
-    if len(s["text"].strip()) <= max_chars:
+    if len(s["text"].strip()) <= char_limit(s["text"], max_chars):
         return []
     return [x for x, _, _, _ in pieces(s, max_chars)[1:]]
+
+
+def char_limit(text, max_chars):
+    """这句每条最多几个字：max_chars 是按中文定的，带假名的（日语）放宽到 JA_RATIO 倍。"""
+    return int(max_chars * JA_RATIO) if KANA_RE.search(text or "") else max_chars
+
+
+def _fs(text, size):
+    """日语那行在 ASS 里用小一号的字：返回加在行首的字号标签，中文返回空。"""
+    return "{\\fs%d}" % round(size * JA_SCALE) if KANA_RE.search(text or "") else ""
 
 
 def line_max(job):
@@ -301,7 +315,7 @@ def ass_color(hexrgb, fallback="&H00FFFFFF"):
 
 
 def ass(c):
-    lines = [f"Dialogue: 0,{_ass_tc(a)},{_ass_tc(b)},Default,{w},0,0,0,,{_tagged(w, t)}" for a, b, t, w in c]
+    lines = [f"Dialogue: 0,{_ass_tc(a)},{_ass_tc(b)},Default,{w},0,0,0,,{_fs(t, ORIG_SIZE)}{_tagged(w, t)}" for a, b, t, w in c]
     styles = ASS_STYLE.format(name="Default", size=ORIG_SIZE, color="&H00FFFFFF", mv=BOTTOM)
     return ASS_HEAD.format(styles=styles) + "\n".join(lines) + "\n"
 
@@ -381,9 +395,9 @@ def bi_ass(us, top="orig", tr_size=TR_SIZE, tr_color=TR_COLOR):
         for x, y, t, w in orig:
             # 只出一行的句子放在下面那行的位置
             mv = low if (single or not tr) and top == "orig" else 0
-            lines.append(f"Dialogue: 0,{_ass_tc(x)},{_ass_tc(y)},Default,{w},0,0,{mv},,{_tagged(w, t)}")
+            lines.append(f"Dialogue: 0,{_ass_tc(x)},{_ass_tc(y)},Default,{w},0,0,{mv},,{_fs(t, ORIG_SIZE)}{_tagged(w, t)}")
         if tr and not single:
-            lines.append(f"Dialogue: 0,{_ass_tc(a)},{_ass_tc(b)},Trans,{orig[0][3]},0,0,0,,{tr}")
+            lines.append(f"Dialogue: 0,{_ass_tc(a)},{_ass_tc(b)},Trans,{orig[0][3]},0,0,0,,{_fs(tr, tr_size)}{tr}")
     return ASS_HEAD.format(styles=styles) + "\n".join(lines) + "\n"
 
 
