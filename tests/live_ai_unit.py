@@ -325,6 +325,38 @@ slow.gate.set()
 ai.finish(10)
 assert sess.state["summary"]
 
+# AI 翻译并行：第一句的请求卡住时，后说完的第二句照样翻出来；同一句不会重复请求；结束时等卡住的请求回来
+class Stuck(FakeChat):
+    def __init__(self):
+        super().__init__()
+        self.gate = threading.Event()
+
+    def ask(self, system, payload):
+        if any(x["text"] == "卡住的一句" for x in payload.get("lines", [])):
+            self.calls.append(("stuck", payload))
+            self.gate.wait(5)
+        return super().ask(system, payload)
+
+
+sess = FakeSession()
+stuck = Stuck()
+ai = LiveAI(sess, chat_factory=lambda c: stuck)
+ai.set_conf({"tr": "zh", "tr_engine": "ai"})
+sess.add(0, 3, "卡住的一句", st="tent")
+ai.start()
+time.sleep(0.3)
+sess.add(3, 6, "第二句", st="tent")
+ai.wakes["tr"].set()
+for _ in range(60):
+    if sess.state["items"][1].get("tr"):
+        break
+    time.sleep(0.05)
+assert sess.state["items"][1]["tr"] == "译：第二句" and not sess.state["items"][0].get("tr")
+assert sum(1 for k, p in stuck.calls if k == "stuck") == 1  # 卡住的那句没有重复请求
+stuck.gate.set()
+ai.finish(10)
+assert sess.state["items"][0]["tr"] == "译：卡住的一句" and not ai.tr_flying
+
 # 线程里出错不会让线程退出（没结束时），结束时出错直接收尾
 sess, ai, chat, mt = make({"tr": "zh", "tr_engine": "ai"}, fail=5)
 ai.start()

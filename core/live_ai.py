@@ -48,6 +48,10 @@ TR_MAX_AI = 6  # AI 翻译一次最多几句（越少越快，积压时先翻最
 TR_MAX_MT = 40  # 翻译接口一次最多几句
 TR_MAX_END = 30  # 结束时重翻，一次最多几句
 CAP_SHOW = 4  # 悬浮窗字幕流最近几条优先翻
+# AI 翻译最多同时几个请求：一个一个排队时，新说完的一句要等上一句的请求回来，偶尔一个请求慢到十几秒，
+# 后面的全被堵住（2026-12-01 重放实测译文在一句说完后中位 5.8 秒才出来）。
+TR_PAR = 2
+TR_TIMEOUT = 12.0  # AI 翻译一个请求最多等几秒，超时放弃、下一轮再翻（慢到这个份上，字幕早已滚走）
 MT_GAP = 1.0  # 翻译接口两次请求至少隔这么久
 BACKOFF = (30.0, 300.0)  # 被限流（429）后先歇 30 秒，再犯就翻倍，最多 5 分钟
 SUM_FIRST = 30.0  # 第一版纪要攒这么多秒就出
@@ -237,7 +241,7 @@ FIX_SYS = """给实时语音识别（Qwen3-ASR，中文/日语/混说）的字�
 # 2026-12-01 和一个转播间的同传字幕对比后改写：语音识别常把游戏名、店名写成乱七八糟的片假名，
 # 要让 AI 结合前文推断原意、用中文圈通行的译名；半句只译半句，不然 AI 会把下一句的意思挪上来，译文和原文错一行。
 # 同一请求里顺带改正原文（src）：悬浮窗上的原文也跟着变准，请求数不变。
-# 同一段直播（10 分钟）重放实测：悬浮窗原文专有名词对 41/48、译文 33/36（对方 40/48、26/36；改之前 36/48、13/36）。
+# 同一段直播（10 分钟）重放实测：悬浮窗原文专有名词对 41/48、译文 32/36（对方逐帧核对 38/48、32/36；改之前 36/48、13/36）。
 # 免费的 GLM-4-9B 用同样的提示词译文只有 17/36，它不认识这些名字。
 TR_SYS = """你是直播同传字幕员，把语音识别结果实时整理成原文字幕，再译成{lang}。
 lines 是刚识别出的句子（可能只是半句），before 是前面几句（原文和已给出的译文），terms 是词库。
@@ -332,6 +336,8 @@ class LiveAI:
         self.cache = {}  # (目标语言, 原文) -> 译文
         self.mt_last = 0.0
         self.backoff = 0.0  # 被限流后这条线要歇多久，0 表示按 RETRY_AFTER
+        self.tr_flying = set()  # 正在翻译中的条目编号（AI 翻译并行时不重复请求）
+        self.tr_lock = threading.Lock()
         session.state.update(ai={"busy": "", "error": "", "fixed": 0, "calls": 0, "secs": {}}, summary=None, srev=0)
 
     def wake(self):
@@ -353,6 +359,7 @@ class LiveAI:
         return bool(c["fix"] or c["summary"] or c["tr"] in TR_LANGS)
 
     def start(self):
+        self.threaded = True  # 先置上再起线程：线程一起来就可能走到 step_tr
         for lane in self.LANES:
             t = threading.Thread(target=self._loop, args=(lane,), daemon=True)
             t.start()
@@ -386,7 +393,8 @@ class LiveAI:
                     return
             if ending and not did:
                 fixer = self.by_lane.get("fix")
-                if lane != "tr" or not fixer or not fixer.is_alive():
+                waiting = lane == "tr" and (self.tr_flying or (fixer and fixer.is_alive()))
+                if not waiting:
                     return
                 time.sleep(0.1)  # 结束时修正可能还会改字，等它做完再收尾，改过的句子要重翻
                 continue
@@ -446,6 +454,8 @@ class LiveAI:
         if lane not in self.chats or self.chats[lane][0] != key:
             self.chats[lane] = (key, self.make(c))
         chat = self.chats[lane][1]
+        if lane == "tr" and getattr(chat, "client", None) is not None:
+            chat.client.timeout = TR_TIMEOUT
         return self._timed(lane, lambda: chat.ask(system, payload)[0])
 
     def step(self, ending=False):
@@ -473,15 +483,42 @@ class LiveAI:
         items = self.s.state["items"]
         ai = c["tr_engine"] == "ai"
         if ending:
-            todo = [x for x in items if self._need_tr(x)][:TR_MAX_END]
+            todo = [x for x in items if self._need_tr(x) and x["k"] not in self.tr_flying][:TR_MAX_END]
         else:
             # 悬浮窗的字幕流优先（暂定段被第二遍换掉后还留在那里），再翻文字稿里缺译文的，积压时先翻最新的
             cap = [x for x in self.s.state.get("cap", [])[-CAP_SHOW:] if self._need_tr(x)]
             todo = cap or [x for x in items if self._need_now(x)][-(TR_MAX_AI if ai else TR_MAX_MT):]
+        if ai and self.threaded and not ending:  # 线程里跑时 AI 翻译并行：新说完的一句不用等上一句的请求回来（结束时照旧一批批来）
+            with self.tr_lock:
+                todo = [x for x in todo if x["k"] not in self.tr_flying]
+                if not todo or len(self.tr_flying) >= TR_PAR * TR_MAX_AI or self._flights >= TR_PAR:
+                    return False
+                self.tr_flying.update(x["k"] for x in todo)
+                self._flights += 1
+            threading.Thread(target=self._tr_flight, args=(items, todo), daemon=True).start()
+            return True
         if not todo:
             return False
         self.translate(items, todo)
         return True
+
+    _flights = 0  # 正在路上的 AI 翻译请求数
+    threaded = False  # start() 之后为 True（测试里直接调 step 时是同步的）
+
+    def _tr_flight(self, items, todo):
+        try:
+            self.translate(items, todo)
+        except Exception as e:  # noqa: BLE001  和 _loop 一样：记下来，过一会儿再试
+            if "timeout" in type(e).__name__.lower() or "timed out" in str(e):
+                self.errors["tr"] = f"一句翻译超过 {TR_TIMEOUT:.0f} 秒，先跳过"  # 偶尔慢一次不用整条线歇着
+                self._show()
+            else:
+                self._fail("tr", e)
+        finally:
+            with self.tr_lock:
+                self.tr_flying.difference_update(x["k"] for x in todo)
+                self._flights -= 1
+            self.wakes["tr"].set()
 
     def _cached(self, lang, text):
         return self.cache.get((lang, text))
