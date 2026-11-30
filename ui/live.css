@@ -31,6 +31,8 @@
 @keyframes lv-flash{0%,40%{background:var(--accsoft)}100%{background:transparent}}
 .lv-key{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
 .lv-key .btn{height:38px}
+.lv-key2{grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) auto}
+.lv-lbl2{margin-top:10px}
 .lv-tr{grid-template-columns:40px minmax(0,1fr)}
 .lv-err{color:var(--bad)}
 /* 摘要栏：开了会议摘要才出现在文字稿右边，窄屏时放到下面 */

@@ -407,8 +407,11 @@ class Session:
             if d and d["a"] < s1 / RATE:  # 这段的草稿作废
                 self.state["draft"] = None
             if text and not sentences.is_filler(text):
-                self.state["items"].append({"i": len(self.state["items"]), "a": round(s0 / RATE, 2),
+                self.k += 1  # 暂定段也有编号：翻译跟着暂定段走，按编号对回
+                self.state["items"].append({"i": len(self.state["items"]), "k": self.k, "a": round(s0 / RATE, 2),
                                             "b": round(s1 / RATE, 2), "text": text, "words": words, "st": "tent"})
+                if self.ai:
+                    self.ai.wakes["tr"].set()
             self.state["lag"] = round(time.time() - t_cut, 2)
             self.last_seg = time.time()
             self._maybe_p2(srv)
@@ -464,7 +467,13 @@ class Session:
         except (httpx.HTTPError, ValueError):
             return
         if text and not (self.context and _echoes(text, self.context)):
-            self.state["draft"] = {"a": round(s0 / RATE, 2), "b": round(s1 / RATE, 2), "text": text}
+            old = self.state["draft"] or {}
+            new = {"a": round(s0 / RATE, 2), "b": round(s1 / RATE, 2), "text": text}
+            if old.get("a") == new["a"] and old.get("tr"):  # 同一段的新草稿：先沿用上一版译文，免得译文一闪一闪
+                new["tr"] = old["tr"]
+            self.state["draft"] = new
+            if self.ai:
+                self.ai.wakes["tr"].set()
 
     def busy(self):
         return self.state["phase"] in ("loading", "live", "saving")
@@ -532,7 +541,7 @@ class Session:
     def _teardown(self):
         if self.ai:
             self.ai.ending.set()
-            self.ai.wake.set()
+            self.ai.wake()
         if self.cap:
             self.cap.close()
             self.cap = None

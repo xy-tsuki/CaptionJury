@@ -579,7 +579,7 @@ class Api:
         """悬浮窗要显示的：最近几条文字和译文（最多 3 条，显示几行看样式里的 lines）、正在说的草稿，以及样式。"""
         s = self._live.state
         return {"items": [{"text": x["text"], "tr": x.get("tr", "")} for x in s["items"][-3:]],
-                "draft": (s["draft"] or {}).get("text", ""), "phase": s["phase"], "style": live.style(store.load_config())}
+                "draft": (s["draft"] or {}).get("text", ""), "draft_tr": (s["draft"] or {}).get("tr", ""), "phase": s["phase"], "style": live.style(store.load_config())}
 
     def live_ai_get(self):
         """实时 AI 的设置，以及能用哪些接口、密钥存了没有。"""
@@ -587,7 +587,8 @@ class Api:
         c = live_ai.conf(cfg)
         free = [{"id": p, "label": deepseek.PROVIDERS[p][0], "model": m, "key": store.has_key(p)} for p, m in live_ai.FREE_LLM.items()]
         proof = {"label": deepseek.label(cfg), "agent": cfg.get("proof_mode") == "agent", "key": store.has_key()}
-        return {"conf": c, "free": free, "proof": proof, "langs": live_ai.TR_LANGS}
+        return {"conf": c, "free": free, "proof": proof, "langs": live_ai.TR_LANGS, "tr_engines": live_ai.TR_ENGINES,
+                "baidu": store.has_key(live_ai.BAIDU_KEY)}
 
     def live_ai_set(self, changes):
         cfg = store.load_config()
@@ -597,7 +598,13 @@ class Api:
         return self.live_ai_get()
 
     def live_ai_key(self, provider, key):
-        """保存免费大模型的密钥（DPAPI 加密，和翻译用的是同一个文件）。"""
+        """保存免费大模型的密钥，或百度翻译的 APP ID 和密钥（provider 为 baidu，key 是两行）。DPAPI 加密，和翻译用的是同一个文件。"""
+        if provider == "baidu":
+            appid, _, secret = str(key).strip().partition("\n")
+            if not appid.strip() or not secret.strip():
+                return {"error": "APP ID 和密钥都要填"}
+            store.set_key(f"{appid.strip()}\n{secret.strip()}", live_ai.BAIDU_KEY)
+            return self.live_ai_get()
         if provider not in live_ai.FREE_LLM:
             return {"error": "不认识这个服务商"}
         if not str(key).strip():
