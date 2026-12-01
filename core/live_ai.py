@@ -16,23 +16,16 @@
 
 AI 接口和校对 AI 共用 deepseek.Chat：可以用设置里的校对 AI（只能是接口方式），也可以用免费大模型
 （硅基流动、智谱，密钥按服务商存，和翻译用的是同一个文件）。复制给 Agent 的方式等不及实时，不支持。
-谷歌、百度两个翻译接口和翻译分支（core/translate.py 的 Google / Baidu）是同一套做法，合并后可以并成一处。
+谷歌、百度两个翻译接口用 core/translate.py 的 Google / Baidu（MT 包一层：源语言自动识别）。
 """
 import difflib
-import hashlib
-import json
-import random
 import re
 import threading
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 
-from . import deepseek, store
+from . import deepseek, store, translate
 
-# 免费大模型：和翻译（core/translate.py 的 FREE_LLM，在翻译分支）用同一组，2026-11-29 实测这两个格式最稳
-FREE_LLM = {"siliconflow": "THUDM/GLM-4-9B-0414", "zhipu": "glm-4-flash-250414"}
+FREE_LLM = translate.FREE_LLM  # 免费大模型：和翻译用同一组，2026-11-29 实测这两个格式最稳
 # tr_engine：google 谷歌翻译、baidu 百度翻译、ai 用 engine 选的 AI 接口
 # sum_engine：纪要用哪个接口，空表示和修正一样（engine），也可以单独选 llm / proof
 CONF = {"fix": False, "summary": False, "tr": "", "tr_engine": "google",
@@ -99,80 +92,20 @@ def make_chat(cfg, c):
 
 # ---------- 翻译接口 ----------
 
-def _post(url, params=None, data=None, timeout=10):
-    """用标准库发请求：谷歌的网页接口会把 httpx 的请求当成机器人、一律回 429（翻译分支 2026-11 实测）。"""
-    if params:
-        url += "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, data=urllib.parse.urlencode(data or {}).encode("utf-8"),
-                                 headers={"Content-Type": "application/x-www-form-urlencoded;charset=utf-8"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, r.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        return e.code, (e.read() or b"").decode("utf-8", "replace")
-    except (urllib.error.URLError, OSError) as e:
-        raise ValueError(f"连不上：{getattr(e, 'reason', e)}") from None
+class MT:
+    """把 translate.Google / Baidu 包成实时用的样子：源语言自动识别（中日混说），行数对不上时
+    谷歌一行一行重翻、百度当作这批没翻（下一轮再试）。"""
 
-
-class Google:
-    """谷歌翻译的网页接口（client=gtx）：不用密钥、很快，但不是官方接口，可能限流，中国大陆要能访问谷歌才行。"""
-    CODES = {"zh": "zh-CN", "ja": "ja", "en": "en"}
-
-    def __init__(self, post=_post):
-        self.post = post
-
-    def one(self, text, tgt):
-        try:
-            code, body = self.post("https://translate.googleapis.com/translate_a/single",
-                                   {"client": "gtx", "sl": "auto", "tl": self.CODES[tgt], "dt": "t"}, {"q": text})
-        except ValueError as e:
-            raise ValueError(f"谷歌翻译{e}（中国大陆要能访问谷歌才能用，连不上可以换百度翻译）") from None
-        if code >= 400:
-            raise ValueError(f"谷歌翻译返回 {code}" + ("（请求太频繁，过一会儿再试）" if code == 429 else ""))
-        try:
-            return "".join(str(seg[0]) for seg in json.loads(body)[0] if seg and seg[0])
-        except (ValueError, TypeError, IndexError, KeyError):
-            raise ValueError("谷歌翻译返回的内容看不懂") from None
+    def __init__(self, client):
+        self.client = client
 
     def lines(self, texts, tgt):
-        """一次翻好几行：用换行连起来发，回来按行拆开；行数对不上就一行一行翻。"""
-        out = self.one("\n".join(texts), tgt).split("\n")
-        if len(out) != len(texts):
-            out = [self.one(t, tgt) for t in texts]
-        return out
-
-
-class Baidu:
-    """百度翻译开放平台：要 APP ID 和密钥，个人认证后每月有免费额度，中国大陆能直接用。
-    标准版每秒只能请求一次、额度有限。"""
-    URL = "https://fanyi-api.baidu.com/api/trans/vip/translate"
-    CODES = {"zh": "zh", "ja": "jp", "en": "en"}
-    GAP = 1.05
-    ERRORS = {"52003": "APP ID 或密钥不对", "54001": "签名错误，请检查密钥", "54003": "请求太频繁", "54004": "免费额度用完了",
-              "58002": "服务没有开通", "90107": "认证没有通过或者还没生效"}
-
-    def __init__(self, appid, secret, post=_post):
-        self.appid, self.secret, self.post, self.last = appid, secret, post, 0.0
-
-    def lines(self, texts, tgt):
-        wait = self.last + self.GAP - time.time()
-        if wait > 0:
-            time.sleep(wait)
-        q, salt = "\n".join(texts), str(random.randint(32768, 65536))
-        sign = hashlib.md5(f"{self.appid}{q}{salt}{self.secret}".encode("utf-8")).hexdigest()
-        code, body = self.post(self.URL, None, {"q": q, "from": "auto", "to": self.CODES[tgt], "appid": self.appid, "salt": salt, "sign": sign})
-        self.last = time.time()
-        if code >= 400:
-            raise ValueError(f"百度翻译返回 {code}")
-        try:
-            data = json.loads(body)
-        except ValueError:
-            raise ValueError("百度翻译返回的内容看不懂") from None
-        if "error_code" in data and str(data["error_code"]) != "52000":
-            c = str(data["error_code"])
-            raise ValueError(f"百度翻译出错（{c}）：{self.ERRORS.get(c, data.get('error_msg', ''))}")
-        out = [str(x.get("dst", "")) for x in data.get("trans_result") or []]
-        return out if len(out) == len(texts) else ["" for _ in texts]
+        out = self.client.lines(texts, "auto", tgt)
+        if len(out) == len(texts):
+            return out
+        if isinstance(self.client, translate.Google):
+            return [self.client.request(t, "auto", tgt) for t in texts]
+        return ["" for _ in texts]
 
 
 def make_mt(engine):
@@ -180,8 +113,8 @@ def make_mt(engine):
         appid, _, secret = (store.get_key(BAIDU_KEY) or "").partition("\n")
         if not appid.strip() or not secret.strip():
             raise RuntimeError("还没有保存百度翻译的 APP ID 和密钥")
-        return Baidu(appid.strip(), secret.strip())
-    return Google()
+        return MT(translate.Baidu(appid.strip(), secret.strip(), client=translate.StdClient(timeout=10)))
+    return MT(translate.Google(client=translate.StdClient(timeout=10)))
 
 
 _SENT_END = re.compile(r"(?<=[。！？!?…])|(?<=\.)\s+")
@@ -209,7 +142,7 @@ def carry_tr(old, new):
         j = next(j for j, b in enumerate(bounds) if mid <= b + 1e-9)
         out[j].append(p)
     for x, ps in zip(new, out):
-        x.update(tr=sep.join(ps), tr_src=None, tr_lang=lang, tr_tmp=True)
+        x.update(tr=sep.join(ps), tr_src=None, tr_lang=lang, tr_tmp=True, tr_by=done[0].get("tr_by"))
 
 
 def accept_fix(old, new):
@@ -484,6 +417,12 @@ class LiveAI:
             return dict(c, engine=own)
         return c
 
+    def tr_by(self):
+        """译文是哪种方式翻的，存任务时按翻译分支的 tr_by 记（ai / llm / google / baidu）。"""
+        if self.conf["tr_engine"] != "ai":
+            return self.conf["tr_engine"]
+        return "llm" if self.lane_conf("tr")["engine"] == "llm" else "ai"
+
     def _chat(self, lane):
         c = self.lane_conf(lane)
         key = (c["engine"], c["provider"], c.get("model"))
@@ -650,7 +589,7 @@ class LiveAI:
             if len(self.cache) > 2000:
                 self.cache.clear()
             self.cache[(lang, x["text"])] = tr
-            x.update(tr=tr, tr_src=x["text"], tr_lang=lang, tr_try=0)
+            x.update(tr=tr, tr_src=x["text"], tr_lang=lang, tr_try=0, tr_by=self.tr_by())
             x.pop("tr_tmp", None)
         self.s.bump()
 
@@ -670,7 +609,7 @@ class LiveAI:
                 tr = str(it.get("tr") or "").strip()
                 if tr and not bad_tr(src, tr) and plain(tr) != plain(src):
                     self.cache[(lang, src)] = tr
-                    x.update(tr=tr, tr_src=src, tr_lang=lang, tr_try=0)
+                    x.update(tr=tr, tr_src=src, tr_lang=lang, tr_try=0, tr_by=self.tr_by())
                     x.pop("tr_tmp", None)
             self.s.bump()
         except Exception as e:  # noqa: BLE001

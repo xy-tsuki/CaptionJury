@@ -426,31 +426,44 @@ try:
 except RuntimeError as e:
     assert "百度" in str(e)
 
-# ---------- 翻译接口（假的网络请求） ----------
-g = live_ai.Google(post=lambda url, params, data: (200, json.dumps([[["你好\n", "こんにちは\n"], ["谢谢", "ありがとう"]]])))
-assert g.lines(["こんにちは", "ありがとう"], "zh") == ["你好", "谢谢"]
-seen = []
+# ---------- 翻译接口（假的网络请求；客户端是 translate.Google / Baidu，MT 包一层） ----------
+from core import translate  # noqa: E402
 
 
-def post(url, params, data):
-    seen.append(data["q"])
-    return 200, json.dumps([[["合在一起", data["q"]]]] if "\n" in data["q"] else [[["T" + data["q"], data["q"]]]])
+class FakeClient:
+    def __init__(self, fn):
+        self.fn, self.seen = fn, []
+
+    def post(self, url, params=None, data=None):
+        self.seen.append((params, data))
+        code, body = self.fn(data)
+        return translate._Resp(code, body.encode("utf-8"))
 
 
-assert live_ai.Google(post=post).lines(["a", "b"], "en") == ["Ta", "Tb"] and seen == ["a\nb", "a", "b"]  # 行数对不上就一行行翻
+fc = FakeClient(lambda d: (200, json.dumps([[["你好\n", "こんにちは\n"], ["谢谢", "ありがとう"]]])))
+assert live_ai.MT(translate.Google(client=fc)).lines(["こんにちは", "ありがとう"], "zh") == ["你好", "谢谢"]
+assert fc.seen[0][0]["sl"] == "auto" and fc.seen[0][0]["tl"] == "zh-CN"  # 中日混说：源语言自动识别
+fc = FakeClient(lambda d: (200, json.dumps([[["合在一起", d["q"]]]] if "\n" in d["q"] else [[["T" + d["q"], d["q"]]]])))
+assert live_ai.MT(translate.Google(client=fc)).lines(["a", "b"], "en") == ["Ta", "Tb"]  # 行数对不上就一行行翻
+assert [d["q"] for _, d in fc.seen] == ["a\nb", "a", "b"]
 try:
-    live_ai.Google(post=lambda *a: (429, "")).lines(["a"], "zh")
+    live_ai.MT(translate.Google(client=FakeClient(lambda d: (429, "")))).lines(["a"], "zh")
     raise AssertionError("应该报错")
 except ValueError as e:
     assert "429" in str(e)
-bd = live_ai.Baidu("id", "sec", post=lambda url, params, data: (200, json.dumps({"trans_result": [{"src": q, "dst": "D" + q} for q in data["q"].split("\n")]})))
+fc = FakeClient(lambda d: (200, json.dumps({"trans_result": [{"src": q, "dst": "D" + q} for q in d["q"].split("\n")]})))
+bd = translate.Baidu("id", "sec", client=fc)
 bd.GAP = 0
-assert bd.lines(["x", "y"], "ja") == ["Dx", "Dy"]
-bd = live_ai.Baidu("id", "sec", post=lambda *a: (200, json.dumps({"error_code": "54004", "error_msg": "x"})))
+assert live_ai.MT(bd).lines(["x", "y"], "ja") == ["Dx", "Dy"] and fc.seen[0][1]["from"] == "auto"
+bd = translate.Baidu("id", "sec", client=FakeClient(lambda d: (200, json.dumps({"trans_result": [{"dst": "只有一行"}]}))))
+bd.GAP = 0
+assert live_ai.MT(bd).lines(["x", "y"], "ja") == ["", ""]  # 百度行数对不上：这批当作没翻
+bd = translate.Baidu("id", "sec", client=FakeClient(lambda d: (200, json.dumps({"error_code": "54004", "error_msg": "x"}))))
 try:
-    bd.lines(["x"], "zh")
+    live_ai.MT(bd).lines(["x"], "zh")
     raise AssertionError("应该报错")
 except ValueError as e:
     assert "额度" in str(e)
+assert live_ai.FREE_LLM is translate.FREE_LLM
 
 print("live_ai_unit: 全部通过")
