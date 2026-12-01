@@ -5,6 +5,7 @@ import math
 STARTUP = {"extract": 0.3, "vad": 1.0, "qwen": 6.0, "qwen2": 6.0, "mimo": 12.0, "whisper": 3.0, "deepseek": 1.0, "moss": 5.0}
 RATES = {"extract": 0.005, "vad": 0.004, "qwen": 0.22, "qwen2": 0.22, "mimo": 0.75, "whisper": 0.12, "deepseek": 0.15, "moss": 0.12}
 LEARN_MIN_AUDIO = 30.0  # short files are dominated by start-up, so they teach nothing about rates
+AI_SHARE = 0.1  # AI 大纲和校对在进度条里一共占一成（不按耗时算）
 SPEECH_GUESS = 0.8  # share of a file assumed to be speech until detection has run
 
 
@@ -62,13 +63,25 @@ class Tracker:
             self.rates[key] = self.rates[key] * 0.5 + observed * 0.5
         self._refresh()
 
+    def weight(self, key):
+        """进度条里每一步占的份量。AI 校对（大纲加逐句校对）固定占 AI_SHARE，其余按预计耗时分：
+        AI 的耗时看网络和服务商，常常比本机识别还久，按时间算会让进度条在 AI 之前只走到一半。"""
+        keys = [x["key"] for x in self.cur["lanes"]]
+        if "deepseek" not in keys or len(keys) == 1:
+            return self.predicted(key)
+        rest = sum(self.predicted(k) for k in keys if k != "deepseek")
+        return rest * AI_SHARE / (1 - AI_SHARE) if key == "deepseek" else self.predicted(key)
+
     def _refresh(self):
         lanes = self.cur["lanes"]
+        # 进度条按份量走（AI 只占一成），剩余时间按真实的预计耗时算
+        w_total = sum(self.weight(x["key"]) for x in lanes) or 1
+        w_done = sum(self.weight(x["key"]) * x["pct"] / 100 for x in lanes)
         total = sum(self.predicted(x["key"]) for x in lanes) or 1
         done = sum(self.predicted(x["key"]) * x["pct"] / 100 for x in lanes)
         elapsed = self.clock() - self.t0
-        # Weights shift as real audio amounts become known; the bar itself must never move backwards.
-        self.cur["pct"] = max(self.cur.get("pct", 0), min(100.0, done / total * 100))
+        # 份量会随真实的人声时长变化，进度条本身不往回走
+        self.cur["pct"] = max(self.cur.get("pct", 0), min(100.0, w_done / w_total * 100))
         self.cur["elapsed"] = elapsed
         pace = min(2.5, max(0.5, elapsed / done)) if done > 3 else 1.0
         self.cur["remaining"] = (total - done) * pace if elapsed > 2 else None

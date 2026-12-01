@@ -163,6 +163,7 @@ function bindExport(root = document) {
       e.target.classList.remove('busy');
       if (out.error) return toast(out.error);
       m.open = false;
+      if (f.join() !== S.formats.join()) { S.formats = f; api().save_config({ formats: f }); }  // 新建页没有格式选项，下次转写完沿用这次的格式
       const dir = out[0].replace(/[\\/][^\\/]*$/, '');
       toast(`已导出到 ${dir}：` + out.map(fileName).join('、'), { label: '打开文件夹', fn: () => api().reveal(out[0]) });
     };
@@ -232,7 +233,6 @@ function renderNew() {
   const running = S.status && S.status.running;
   const total = S.files.reduce((a, f) => a + (f.duration || 0), 0);
   const seg = Object.entries(LANGS).map(([id, l]) => `<button type="button" class="${S.lang === id ? 'on' : ''}" aria-pressed="${S.lang === id}" data-lang="${id}">${l}</button>`).join('');
-  const fmts = FORMATS.map((f) => `<button type="button" class="fmt mono${S.formats.includes(f) ? ' on' : ''}" aria-pressed="${S.formats.includes(f)}" data-fmt="${f}">${f}</button>`).join('');
   const queue = S.files.map((f, i) => `<div class="q-row"><span class="q-name" title="${esc(f.path)}">${esc(f.name)}</span><span class="q-meta mono">${hms(f.duration)}</span><span class="q-meta mono faint">${bytes(f.size)}</span><button class="x" type="button" aria-label="从队列移除 ${esc(f.name)}" data-rm="${i}">${I.x}</button></div>`).join('');
   // 处理流程：亮的是这次会跑的步骤
   const md = (name, on) => `<span class="md${on ? '' : ' off'}"><i></i>${esc(name)}</span>`;
@@ -265,9 +265,8 @@ function renderNew() {
               ${S.opt && S.cfg && !agentMode() && !S.cfg.has_key ? `<span class="warn">还没有保存 ${esc(proofName())} 的密钥，到设置里填写，或者改用复制给 Agent 的方式。</span>` : ''}</label>
           </div>` : ''}
           <label class="opt check"${S.mode === 'light' ? ' hidden' : ''}><input type="checkbox" id="dia" ${S.dia ? 'checked' : ''}><b>区分说话人</b>
-            <p>分出是谁在说话，标到每条字幕上。适合访谈、对谈和会议；一个人讲的视频不用开。</p></label>
+            <p>分出是谁在说话，标到每条字幕上，适合访谈、对谈和会议。MOSS 还会多给一份参考字幕，校对时可以对照，但转写会慢一些。</p></label>
         </div>
-        <div class="m-sec"><span class="lbl">字幕格式</span><div class="fmts" role="group" aria-label="字幕格式">${fmts}</div><span class="faint small">保存在源文件所在的文件夹。</span></div>
         <div class="m-sec"><label class="lbl" for="terms">词库导入</label>
           <textarea class="field terms" id="terms" rows="4" placeholder="每行一个词：人名、团体、作品名、梗……&#10;只对这次转写生效，设置里的术语表照常使用。">${esc(S.terms)}</textarea>
           <div class="t-bar"><button class="btn" type="button" id="tgen">AI 生成词库</button><button class="btn" type="button" id="timp">导入词库</button><button class="btn" type="button" id="tsave">保存词库</button><span class="faint small" id="tcount">${termCount()}</span></div>
@@ -276,7 +275,7 @@ function renderNew() {
       <div class="m-go">
         ${running
     ? '<a class="btn solid" href="#progress">有任务正在转写，查看进度</a><span class="faint">当前任务结束后才能开始新的转写。</span>'
-    : `<button class="btn solid" type="button" id="go" ${S.files.length && S.formats.length ? '' : 'disabled'}>开始转写</button><span class="faint">${!S.files.length ? '先添加要转写的文件。' : !S.formats.length ? '至少选一种字幕格式。' : `${S.files.length} 个文件，共 ${hms(total)}。`}</span>`}
+    : `<button class="btn solid" type="button" id="go" ${S.files.length ? '' : 'disabled'}>开始转写</button><span class="faint">${!S.files.length ? '先添加要转写的文件。' : `${S.files.length} 个文件，共 ${hms(total)}。`}</span>`}
       </div>
     </section>
   </main>
@@ -285,7 +284,7 @@ function renderNew() {
     <div class="fs wide"><span class="t">识别</span>${md('Qwen3-ASR 主识别，逐字对时、断句', true)}${md('MOSS 区分说话人', S.dia)}</div>
     <div class="fs${flow.compare ? '' : ' off'}"><span class="t">多模型对照</span>${Object.keys(uses).length ? Object.entries(uses).map(([m, ls]) => md(`${m}（${ls.join('、')}）`, flow.compare)).join('') : '<span class="d">没有可用的备用模型</span>'}</div>
     <div class="fs wide${flow.opt ? '' : ' off'}"><span class="t">AI 精度优化</span><span class="d">${flow.opt ? `${esc(proofName())}：大纲 → Qwen 复核 → 逐句校对` : '不运行'}</span></div>
-    <div class="fs"><span class="t">生成字幕</span><span class="d mono">${S.formats.join(' ') || '未选择格式'}</span></div>
+    <div class="fs"><span class="t">生成字幕</span><span class="d" title="写在源文件所在的文件夹；格式沿用上次导出时选的，校对完可以在导出菜单里换"><span class="mono">${S.formats.join(' ')}</span>（同上次导出）</span></div>
   </section>`;
   $$('[data-lang]').forEach((b) => { b.onclick = () => { S.lang = b.dataset.lang; renderNew(); }; });
   if ($('#tipnew')) $('#tipnew').onclick = () => { S.firstRun = false; renderNew(); };
@@ -293,7 +292,6 @@ function renderNew() {
   if ($('#opt')) $('#opt').onchange = (e) => { S.opt = e.target.checked; renderNew(); };
   if ($('#compare')) $('#compare').onchange = (e) => { S.compare = e.target.checked; renderNew(); };
   $('#dia').onchange = (e) => { S.dia = e.target.checked; renderNew(); };
-  $$('[data-fmt]').forEach((b) => { b.onclick = () => { const f = b.dataset.fmt; S.formats = S.formats.includes(f) ? S.formats.filter((x) => x !== f) : FORMATS.filter((x) => x === f || S.formats.includes(x)); renderNew(); }; });
   $$('[data-rm]').forEach((b) => { b.onclick = () => { S.files.splice(+b.dataset.rm, 1); renderNew(); }; });
   $('#pick').onclick = async () => { addFiles(await api().pick_files()); };
   if ($('#go')) $('#go').onclick = start;
@@ -309,7 +307,7 @@ function modeWarn() {
   const { opt, compare } = modeFlags(S.mode);
   const out = [];
   if (S.mode === 'light' && S.cfg && !S.cfg.light_ok) out.push('轻量模式要用 Qwen3-ASR 0.6B（631 MB），<a href="#settings">到设置的「本地模型」里</a>下载。');
-  if (S.mode === 'light') out.push('轻量模式不区分说话人。只导出 TXT 时不做逐字对齐，更快。');
+  if (S.mode === 'light') out.push('轻量模式不区分说话人。' + (S.formats.every((f) => f === 'TXT') ? '这次只生成 TXT，不做逐字对齐，更快。' : ''));
   if (opt && S.cfg && !agentMode() && !S.cfg.has_key) out.push(`AI 校对需要先设置：<a href="#settings">到设置里</a>填 ${esc(proofName())} 的 API 密钥，或者改用“复制给 Agent”（用你订阅的 AI，不需要密钥）。`);
   if (compare && !activeBackups().some(([, ms]) => ms.length)) out.push('没有可用的备用模型，只会用主模型识别。<a href="#settings">到设置里</a>下载并勾选。');
   if (opt && agentMode() && S.mode !== 'custom') out.push('跑到 AI 校对时会暂停，在进度页把提示词复制给你的 Agent，再把回复粘贴回来。');
@@ -324,7 +322,6 @@ function addFiles(list) {
 
 async function start() {
   if (!S.files.length) return toast('请先添加文件');
-  if (!S.formats.length) return toast('请至少选择一种字幕格式');
   const { opt, compare } = modeFlags(S.mode);
   const r = await api().start(S.files.map((f) => f.path), S.lang, opt, S.formats, S.mode === 'light' ? false : S.dia, compare, S.terms, S.mode);
   if (r.error) return toast(r.error);
@@ -1992,7 +1989,7 @@ async function poll() {
 
 async function boot() {
   S.cfg = await api().config();
-  S.lang = S.cfg.lang; S.mode = S.cfg.mode || 'accurate'; S.opt = S.cfg.opt; S.compare = S.cfg.compare; S.dia = S.cfg.diarize; S.formats = S.cfg.formats;
+  S.lang = S.cfg.lang; S.mode = S.cfg.mode || 'accurate'; S.opt = S.cfg.opt; S.compare = S.cfg.compare; S.dia = S.cfg.diarize; S.formats = (S.cfg.formats || []).length ? S.cfg.formats : ['SRT', 'ASS'];
   showSys(S.cfg.gpu_backend);
   window.addEventListener('hashchange', route);
   const si = await api().setup_info();  // 运行库或必装模型缺了，先进引导页
