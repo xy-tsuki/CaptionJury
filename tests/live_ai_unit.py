@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.stdout.reconfigure(encoding="utf-8")
 
 from core import deepseek, live_ai  # noqa: E402
-from core.live_ai import LiveAI, accept_fix, check_map, check_md, summary_md  # noqa: E402
+from core.live_ai import LiveAI, accept_fix, check_map, check_md, check_names, summary_md  # noqa: E402
 live_ai.MT_GAP = 0  # 测试里不用隔开请求
 live_ai.FIN_SEC, live_ai.FIX_WAIT = 8.0, 15.0  # 下面的定稿用例按这两个数写的
 API, FREE = "api:a1", "free:zhipu"
@@ -107,7 +107,8 @@ class FakeChat:
         lines = payload["transcript"].splitlines()
         md = f"# 第{len(self.calls)}版\n## 话题 {lines[0][:7]}\n" + "\n".join(f"- {x[8:]}" for x in lines)
         bad = len(self.calls) == 3  # 第三次请求的导图不合格：应该沿用上一版
-        return {"md": md, "map": "乱写" if bad else f"# 中心{len(self.calls)}\n" + "\n".join(f"- {x[8:]}" for x in lines)}, ""
+        return {"md": md, "map": "乱写" if bad else f"# 中心{len(self.calls)}\n" + "\n".join(f"- {x[8:]}" for x in lines),
+                "names": {"バーク": "伯克"}}, ""
 
     def ask_text(self, system, user):
         """定稿：改正原文（ジャンル→ジャーナル、リュガゴ→龍が如く；「乱改」整句改成别的，应该不采用），再翻译。"""
@@ -327,12 +328,15 @@ assert not ai.step_sum()
 sess.add(15, 31, "实验结果", st="tent")
 assert ai.step_sum() and sess.state["summary"]["md"].startswith("# 第1版") and sess.state["srev"] == 1
 assert sess.state["summary"]["upto"] == 31 and "- 实验结果" in sess.state["summary"]["md"]
-assert sess.state["summary"]["map"].startswith("# 中心1") and "previous_map" not in chat.calls[-1][1]
+assert sess.state["summary"]["map"].startswith("# 中心1") and chat.calls[-1][1]["previous_map"] == ""
+assert sess.state["summary"]["names"] == {"バーク": "伯克"} and chat.calls[-1][1]["names"] == {}
 assert chat.calls[-1][1]["transcript"] == "[00:00] 开场\n[00:15] 实验结果" and chat.calls[-1][1]["previous"] == ""
 assert list(chat.calls[-1][1])[:2] == ["terms", "transcript"]  # 文字稿在上一版纪要前面：前缀一样，能命中缓存
 sess.add(31, 60, "讨论")
 assert not ai.step_sum()
+assert check_names({"names": {" バーク ": "伯克", "x": 1, "": "空"}}) == {"バーク": "伯克"} and check_names({"names": []}) is None
 assert ai.step_sum(ending=True) and "- 开场" in sess.state["summary"]["md"] and "- 讨论" in sess.state["summary"]["md"]  # 整份重写
+assert chat.calls[-1][1]["previous_map"].startswith("# 中心1") and chat.calls[-1][1]["names"] == {"バーク": "伯克"}  # 导图和译名每次都给
 
 # 文字稿太长：只给最近一段，带上一版纪要
 live_ai.SUM_CHARS, keep = 30, live_ai.SUM_CHARS
