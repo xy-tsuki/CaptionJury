@@ -160,6 +160,7 @@ def main():
                     text, i, o = (openai if prov == "openai" else gemini)(client, api, key, model, audio, prompt)
                 print(f"  {model} 第 {n}/{len(pieces)} 块：{len(text)} 字", flush=True)
                 tin, tout = tin + i, tout + o
+                text = re.sub(r"\s*\n\s*", " ", text)  # 模型分段的空行会被当成字幕条的分界，读 SRT 时丢字：压成一行
                 cues.append(f"{n}\n{srt_time(a)} --> {srt_time(b)}\n{text}\n")
             (out / f"{model}.srt").write_text("\n".join(cues), encoding="utf-8")
             mins = edges[-1] / 60
