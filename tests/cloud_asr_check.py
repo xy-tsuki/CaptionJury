@@ -29,7 +29,9 @@ CHUNK, SLACK = 120.0, 10.0  # 每块约 2 分钟，在前后 10 秒里找最安�
 # 美元：OpenAI 按分钟；Gemini 按百万 token（音频输入, 文字输出）
 PER_MIN = {"gpt-4o-transcribe": 0.006, "gpt-4o-mini-transcribe": 0.003,
            # 硅基流动这两个语音识别模型免费（2026-12 价格页）
-           "FunAudioLLM/SenseVoiceSmall": 0.0, "TeleAI/TeleSpeechASR": 0.0}
+           "FunAudioLLM/SenseVoiceSmall": 0.0, "TeleAI/TeleSpeechASR": 0.0,
+           # 阿里云百炼按秒计费：北京 0.00022 元/秒，换成美元/分钟
+           "qwen3-asr-flash": 0.00022 * 60 / RATE}
 # Gemini 价格按 2026-12-01 的官方价格页（2.5 系列已下线、自动转到新模型）；3.8 / 3.6 Flash 2027-01-01 起翻倍
 PER_TOK = {"gemini-3.5-transcribe": (2.0, 12.0), "gemini-3.5-flash-lite": (0.3, 2.5), "gemini-3.1-flash-lite": (0.5, 1.5),
            "gemini-3-flash-preview": (1.0, 3.0), "gemini-3.8-flash": (0.75, 3.75), "gemini-3.1-pro-preview": (2.0, 12.0),
@@ -133,6 +135,22 @@ def transcribe(client, api, key, model, audio, prompt, terms=(), smart=False):
     return "".join(texts).strip(), tin, tout
 
 
+def qwen_asr(client, api, key, model, audio, terms, title):
+    """阿里云百炼 qwen3-asr-flash：上下文（题目和词库）放 system，音频用 data URL；不做数字规整（ITN），和本机 Qwen 一样。"""
+    url = (api.get("url") or "https://dashscope.aliyuncs.com/compatible-mode/v1").rstrip("/") + "/chat/completions"
+    ctx = f"{title}\n" + "、".join(list(terms)[:100])
+    body = {"model": model, "stream": False, "asr_options": {"enable_itn": False},
+            "messages": [{"role": "system", "content": [{"text": ctx}]},
+                         {"role": "user", "content": [{"type": "input_audio", "input_audio": {
+                             "data": "data:audio/wav;base64," + base64.b64encode(audio).decode()}}]}]}
+    r = post(client, url, headers={"Authorization": f"Bearer {key}"}, json=body)
+    if r.status_code != 200:
+        raise RuntimeError(f"{model} 返回 {r.status_code}：{r.text[:300]}")
+    d = r.json()
+    u = d.get("usage") or {}
+    return d["choices"][0]["message"]["content"].strip(), u.get("prompt_tokens", 0), u.get("completion_tokens", 0)
+
+
 def openai(client, api, key, model, audio, prompt):
     url = (api.get("url") or "https://api.openai.com/v1").rstrip("/") + "/audio/transcriptions"
     r = post(client, url, headers={"Authorization": f"Bearer {key}"}, files={"file": ("a.wav", audio, "audio/wav")},
@@ -165,14 +183,17 @@ def main():
         for model in models:
             # 「模型:smart」表示 Transcribe 用 smart 模式；结果文件名里的冒号换成横线
             spec, model, smart = model, model.split(":")[0], model.endswith(":smart")
-            prov = "siliconflow" if "/" in model else "openai" if model.startswith("gpt") else "gemini"
+            prov = ("siliconflow" if "/" in model else "openai" if model.startswith("gpt")
+                    else "qwen" if model.startswith("qwen") else "gemini")
             api, key = api_of(cfg, prov)
             if not api:
                 print(f"{model}：设置里没有 {prov} 的接口或密钥，跳过")
                 continue
             t0, tin, tout, cues = time.time(), 0, 0, []
             for n, (a, b, audio) in enumerate(pieces, 1):
-                if "transcribe" in model and prov == "gemini":
+                if prov == "qwen":
+                    text, i, o = qwen_asr(client, api, key, model, audio, job.get("terms") or (), Path(job["name"]).stem)
+                elif "transcribe" in model and prov == "gemini":
                     text, i, o = transcribe(client, api, key, model, audio, prompt, job.get("terms") or (), smart)
                 else:
                     text, i, o = (gemini if prov == "gemini" else openai)(client, api, key, model, audio, prompt)
