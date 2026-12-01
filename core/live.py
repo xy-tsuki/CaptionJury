@@ -565,7 +565,7 @@ class Session:
                 text = None  # 长段整段漏听时保留第一遍
         new = revise(text, s0 / RATE, s1 / RATE) if text else [x | {"st": "final"} for x in old]
         if text:
-            live_ai.carry_tr(old, new)  # 先沿用暂定段的译文，结束时再按定稿重翻
+            live_ai.carry_tr(old, new)  # 先沿用暂定段的译文，定稿线翻好后换上准的
         self.g += 1
         for x in new:
             self.k += 1
@@ -650,6 +650,8 @@ class Session:
             (d / "summary.md").write_text(live_ai.summary_md(self.state["summary"], self.rec_path.stem), encoding="utf-8")
             if self.state["summary"].get("map"):
                 (d / "mindmap.md").write_text(self.state["summary"]["map"] + "\n", encoding="utf-8")
+        if self.ai and self.ai.meter.rows:  # 这次实时转写的 AI 用量（各条线的 token 和估算的钱）
+            job["usage"] = self.ai.meter.summary()
         if self.state.get("ai", {}).get("fixed"):
             job["warnings"].append(f"实时 AI 修正了 {self.state['ai']['fixed']} 句，原来的识别结果存在任务目录的 live.json 里")
         store.save_job(job)

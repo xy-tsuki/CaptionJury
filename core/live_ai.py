@@ -1,45 +1,46 @@
-"""实时转写的 AI 层（issue #8）：实时翻译、滚动修正、会议摘要。
+"""实时转写的 AI 层（issue #8）：实时翻译、定稿修正和翻译、会议纪要。
 
-三件事各跑一个线程（互不等待：摘要一次要十几秒，不能挡住翻译），网络出错只记一条提示，过一会儿再试，
-不影响转写和保存。
-- 翻译：跟着第一遍的暂定段走，出一段翻一段（不等第二遍定稿，定稿要晚 12–25 秒）。第二遍定稿先沿用暂定段的译文
-  （carry_tr），修正改了字的也先留着旧译文，结束时再统一重翻：转写中每改一次就重翻，请求多了会被谷歌限流
-  （2026-11-30 实测三分钟左右就回 429），译文也会刚出来就消失。正在说的草稿不翻。
-  默认用谷歌翻译（不用密钥，一次零点几秒）；也可以用百度翻译或 AI（慢，但术语更准）。
-- 修正：定稿攒够 FIX_SEC 秒（或最早一句等了 FIX_WAIT 秒、或结束时）交给 AI，只改有依据的识别错误
-  （同音字、专有名词、第一遍和第二遍写法不同的地方），改动太大的不采用（accept_fix）。
-- 纪要（摘要）：先攒 SUM_FIRST 秒出第一版，之后每 SUM_SEC 秒按整份文字稿重写一份多层级 Markdown 大纲
+三条线各跑一个线程（互不等待：纪要一次要十几秒，不能挡住翻译），网络出错只记一条提示，过一会儿再试，
+不影响转写和保存。用哪个服务都是 core/engines.py 的编号（设置页「校对 AI」里加的接口 api:<id>、免费大模型
+free:<服务商>、免费翻译接口 google / microsoft / baidu）。
+
+成本（2026-12-02 改）：以前 AI 翻译每个暂定段、每版草稿（1.5 秒一版）、每次重新识别和定稿、每次修正都各发一次请求，
+另外每批暂定段还要单独发一次改原文的请求；每次都带提示词和前 8 句，10 分钟八九百次请求，DeepSeek 约 2 元。
+用户的目标是每 5000 字的转写加翻译加校对总共 1 元左右，所以分成快、准两层：
+- 快（tr 线，fast）：暂定段和草稿的译文，给悬浮窗看。默认用免费的谷歌 / 微软 / 百度或免费大模型；
+  选了付费接口时不翻草稿。不再单独发改原文的请求。
+- 准（fix 线，acc）：定稿攒够 FIN_SEC 秒（或最早一句等了 FIX_WAIT 秒、或结束时）交给 AI，一个请求同时改正原文
+  （开了修正时）和翻译，替换快的那层的译文。请求里不变的部分放前面（提示词、词库、已经定好的上文，上文只往后加），
+  DeepSeek 按前缀命中缓存，命中部分只收约五十分之一的钱。
+- 纪要（sum 线）：先攒 SUM_FIRST 秒出第一版，之后每 SUM_SEC 秒按整份文字稿重写一份多层级 Markdown 大纲
   （标题、带时间的话题、要点和细节、决定、待办）；同一次请求里另写一份思维导图（map）：按概念而不是按时间组织，
-  中心主题 → 核心对象和问题 → 原因、方案、分歧、例子等关键词，不照搬大纲（只把大纲换个样子画没有意义，2026-12-01 用户反馈）。
-  界面用 markmap 画导图。可以单独选模型（sum_engine）：
-  纪要不急，适合用准但慢的模型；免费小模型写的纪要太潦草，按小段增量合并还会把前面的顶掉（2026-11-30 用户实测）。
+  中心主题 → 核心对象和问题 → 原因、方案、分歧、例子等关键词，不照搬大纲（2026-12-01 用户反馈）。界面用 markmap 画导图。
+  文字稿放在上一版纪要前面（文字稿只往后加，能命中缓存）。免费小模型写的纪要太潦草（2026-11-30 用户实测）。
 
-AI 接口和校对 AI 共用 deepseek.Chat：可以用设置里的校对 AI（只能是接口方式），也可以用免费大模型
-（硅基流动、智谱，密钥按服务商存，和翻译用的是同一个文件）。复制给 Agent 的方式等不及实时，不支持。
-谷歌、百度两个翻译接口用 core/translate.py 的 Google / Baidu（MT 包一层：源语言自动识别）。
+每次请求的 token 记在 meter（core/usage.py），结束时存进任务的 usage。复制给 Agent 等不及实时，不支持。
 """
 import difflib
 import re
 import threading
 import time
 
-from . import deepseek, store, translate
+from . import deepseek, engines, store, translate, usage
 
 FREE_LLM = translate.FREE_LLM  # 免费大模型：和翻译用同一组，2026-11-29 实测这两个格式最稳
-# tr_engine：google 谷歌翻译、baidu 百度翻译、ai 用 engine 选的 AI 接口
-# sum_engine：纪要用哪个接口，空表示和修正一样（engine），也可以单独选 llm / proof
-CONF = {"fix": False, "summary": False, "tr": "", "tr_engine": "google",
-        "engine": "llm", "provider": "siliconflow", "model": "", "sum_engine": "", "tr_ai": ""}
+# tr 目标语言（空表示不翻译）；fast 快的那层用什么；acc 定稿的修正和翻译用哪个 AI（空表示不做）；
+# sum_eng 纪要用哪个 AI（空跟 acc）
+CONF = {"fix": False, "summary": False, "tr": "", "fast": "google", "acc": "", "sum_eng": ""}
 TR_LANGS = {"zh": "简体中文", "ja": "日语", "en": "英语"}
-TR_ENGINES = {"google": "谷歌翻译", "baidu": "百度翻译", "ai": "AI"}
-BAIDU_KEY = "baidutr"  # 和翻译分支同一个文件：两行，APP ID、密钥
+BAIDU_KEY = engines.BAIDU_KEY
 
-FIX_SEC = 30.0  # 定稿攒够这么多秒交给 AI 修正（修正不急：改过的字只进文字稿，译文结束时才重翻）
-FIX_WAIT = 60.0  # 最早一句没修正的等了这么久（按录音时间）也交
+FIN_SEC = 20.0  # 定稿攒够这么多秒交给 AI 修正和翻译（越短，准的译文换上来越早，请求也越多）
+FIX_WAIT = 45.0  # 最早一句没处理的等了这么久（按录音时间）也交
 FIX_MAX = 20  # 一次最多这么多句
+CTX_MAX = 6000  # 定稿请求带的上文超过这么多字时，只留最近 CTX_KEEP 字（换一次前缀，之后又能命中缓存）
+CTX_KEEP = 2500
 TR_MAX_AI = 6  # AI 翻译一次最多几句（越少越快，积压时先翻最新的）
 TR_MAX_MT = 40  # 翻译接口一次最多几句
-TR_MAX_END = 20  # 结束时重翻，一次最多几句
+TR_MAX_END = 20  # 结束时补翻，一次最多几句
 # 结束时一批 20 句，AI 要十几到几十秒：沿用实时的 12 秒超时，2026-12-01 一场 10 分钟直播结束时第一批就超时，
 # 整条翻译线退出，130 条里 80 条留着按字数临时分过来的译文（错位一两行）进了任务
 TR_END_TIMEOUT = 60.0
@@ -48,6 +49,7 @@ CAP_SHOW = 4  # 悬浮窗字幕流最近几条优先翻
 # 后面的全被堵住（2026-12-01 重放实测译文在一句说完后中位 5.8 秒才出来）。
 TR_PAR = 2
 TR_TIMEOUT = 12.0  # AI 翻译一个请求最多等几秒，超时放弃、下一轮再翻（慢到这个份上，字幕早已滚走）
+FIN_TIMEOUT = 60.0  # 定稿请求一批二十句，要十几秒
 MT_GAP = 1.0  # 翻译接口两次请求至少隔这么久
 BACKOFF = (30.0, 300.0)  # 被限流（429）后先歇 30 秒，再犯就翻倍，最多 5 分钟
 SUM_FIRST = 30.0  # 第一版纪要攒这么多秒就出
@@ -56,39 +58,50 @@ SUM_CHARS = 12000  # 文字稿超过这么多字时只给最近一段，连同�
 SUM_MD_MAX = 8000  # 纪要最长多少字
 MAP_MAX = 4000  # 导图最长多少字
 RETRY_AFTER = {"tr": 5.0, "fix": 20.0, "sum": 20.0}  # 请求失败后隔这么久再试
-LANE_NAME = {"tr": "翻译", "fix": "修正", "sum": "摘要"}
-BEFORE = 2  # 修正时带上前面几句作上下文（多了只会让请求变慢）
-TR_BEFORE = 8  # 翻译带前面几句的原文和译文：AI 靠前文认出识别错的专有名词，也知道哪些已经译过
-TERMS_FIX = 60  # 修正时最多带多少个词库词
+LANE_NAME = {"tr": "翻译", "fix": "定稿", "sum": "纪要"}
+BEFORE = 2  # 只修正不翻译时带上前面几句作上下文
+TR_BEFORE = 8  # 快的那层用 AI 翻译时带前面几句的原文和译文
+TERMS_FIX = 60  # 最多带多少个词库词
 
 _PUNCT = re.compile(r"[\s\W_]+", re.UNICODE)
 
 
+def _old_eid(cfg, v, provider):
+    """旧设置里的 llm / proof 换成 engines 编号。"""
+    if v == "llm":
+        return "free:" + (provider if provider in FREE_LLM else "siliconflow")
+    if v == "proof":
+        pe = cfg.get("proof_engine") or ""
+        if pe.startswith(("api:", "free:")):
+            return pe
+        return "api:" + cfg["apis"][0]["id"] if cfg.get("apis") else ""
+    return ""
+
+
 def conf(cfg):
-    return CONF | ((cfg.get("live") or {}).get("ai") or {})
+    """实时 AI 的设置；还是旧格式（engine / tr_engine / tr_ai / sum_engine）时换成新的：快的那层不再用付费接口。"""
+    saved = dict((cfg.get("live") or {}).get("ai") or {})
+    if saved and "fast" not in saved and ("engine" in saved or "tr_engine" in saved):
+        prov = saved.get("provider")
+        eng = _old_eid(cfg, saved.get("engine") or "llm", prov)
+        te = saved.get("tr_engine") or "google"
+        tr_ai = _old_eid(cfg, saved.get("tr_ai"), prov) or eng
+        saved = {"fix": saved.get("fix", False), "summary": saved.get("summary", False), "tr": saved.get("tr", ""),
+                 "fast": te if te in engines.MT else "free:" + (prov if prov in FREE_LLM else "siliconflow"),
+                 "acc": tr_ai if te == "ai" else (eng if saved.get("fix") else ""),
+                 "sum_eng": _old_eid(cfg, saved.get("sum_engine"), prov) or eng}
+    return CONF | {k: v for k, v in saved.items() if k in CONF}
 
 
 def plain(text):
     return _PUNCT.sub("", text or "")
 
 
-def make_chat(cfg, c):
-    """按设置建接口连接；缺东西时抛 RuntimeError，写明怎么补。"""
-    if c["engine"] == "llm":
-        p = c["provider"] if c["provider"] in FREE_LLM else "siliconflow"
-        cc = dict(cfg, proof_mode="api", proof_provider=p, proof_url=deepseek.PROVIDERS[p][1],
-                  proof_model=c.get("model") or FREE_LLM[p])
-        key = store.get_key(p)
-        if not key:
-            raise RuntimeError(f"还没有保存{deepseek.PROVIDERS[p][0]}的密钥")
-    else:
-        if cfg.get("proof_mode") == "agent":
-            raise RuntimeError("校对 AI 现在是「复制给 Agent」方式，实时 AI 只能走接口：请在设置里换成接口，或改用免费大模型")
-        cc = cfg
-        key = store.get_key()
-        if not key:
-            raise RuntimeError("校对 AI 还没有保存密钥")
-    chat = deepseek.Chat(cc, key, 60)
+def make_chat(cfg, eid):
+    """按 engines 编号建接口连接；缺东西时抛 RuntimeError，写明怎么补。"""
+    if not eid:
+        raise RuntimeError("还没有选用哪个 AI")
+    chat = engines.make_chat(cfg, eid, 60)
     chat.max_tokens = 4096  # 纪要较长；免费模型单次最多 4096
     return chat
 
@@ -96,8 +109,8 @@ def make_chat(cfg, c):
 # ---------- 翻译接口 ----------
 
 class MT:
-    """把 translate.Google / Baidu 包成实时用的样子：源语言自动识别（中日混说），行数对不上时
-    谷歌一行一行重翻、百度当作这批没翻（下一轮再试）。"""
+    """把 translate.Google / Microsoft / Baidu 包成实时用的样子：源语言自动识别（中日混说），行数对不上时
+    谷歌一行一行重翻、百度当作这批没翻（下一轮再试）。微软按句子数组回来，不会对不上。"""
 
     def __init__(self, client):
         self.client = client
@@ -111,13 +124,8 @@ class MT:
         return ["" for _ in texts]
 
 
-def make_mt(engine):
-    if engine == "baidu":
-        appid, _, secret = (store.get_key(BAIDU_KEY) or "").partition("\n")
-        if not appid.strip() or not secret.strip():
-            raise RuntimeError("还没有保存百度翻译的 APP ID 和密钥")
-        return MT(translate.Baidu(appid.strip(), secret.strip(), client=translate.StdClient(timeout=10)))
-    return MT(translate.Google(client=translate.StdClient(timeout=10)))
+def make_mt(eid):
+    return MT(engines.make_mt(eid))
 
 
 _SENT_END = re.compile(r"(?<=[。！？!?…])|(?<=\.)\s+")
@@ -174,22 +182,41 @@ FIX_SYS = """给实时语音识别（Qwen3-ASR，中文/日语/混说）的字�
 只改有把握的识别错误：同音近音字、专有名词、明显漏字多字、日语汉字假名写错。不润色、不改语气词、不改标点、不合并拆分。没把握就不改。
 只回复 JSON：{"items": [{"k": 编号, "text": "改后整句", "reason": "很短的原因"}]}，只列改了的，没有就 {"items": []}。"""
 
-# 2026-12-01 和一个转播间的同传字幕对比后改写：语音识别常把游戏名、店名写成乱七八糟的片假名，
-# 要让 AI 结合前文推断原意、用中文圈通行的译名；半句只译半句，不然 AI 会把下一句的意思挪上来，译文和原文错一行。
-# 同一请求里顺带改正原文（src）：悬浮窗上的原文也跟着变准，请求数不变。
-# 同一段直播（10 分钟）重放实测：悬浮窗原文专有名词对 41/48、译文 32/36（对方逐帧核对 38/48、32/36；改之前 36/48、13/36）。
-# 免费的 GLM-4-9B 用同样的提示词译文只有 17/36，它不认识这些名字。
-TR_SYS = """你是直播同传字幕员，把语音识别结果实时整理成原文字幕，再译成{lang}。
-lines 是刚识别出的句子（可能只是半句），before 是前面几句（原文和已给出的译文），terms 是词库。
-- 语音识别常有同音错字、专有名词写错：结合 before 的话题推断原意。src 写改正后的原文：只改有把握的识别错误
-  （同音近音字、专有名词、明显的漏字多字），可以补标点；不润色、不改口语和语气词；没把握就照抄。
-- tr 是 src 的译文：游戏名、作品名、店名、人名用通行的译名（比如 スタバ→星巴克、ポケモン→宝可梦、ファミチキ→全家炸鸡），
-  词库里有的按词库；口语、简洁，像字幕；每句只译它自己的内容，是半句就译成半句，不要把下一句的意思提前写进来，
-  也不要重复 before 里已经译过的内容；只有语气词就写空字符串；原文已经是{lang}的 tr 写空字符串。
-只回复 JSON：{{"items": [{{"k": 编号, "src": "改正后的原文", "tr": "译文"}}]}}"""
+# 定稿的修正和翻译一次做完（2026-12-02 起取代单独的修正请求、改原文请求和定稿重翻）。
+# 2026-12-01 和一个转播间的同传字幕对比后定下的要求：语音识别常把游戏名、店名写成乱七八糟的片假名，
+# 要让 AI 结合上文推断原意、用中文圈通行的译名；半句只译半句，不然 AI 会把下一句的意思挪上来，译文和原文错一行。
+# 输入是纯文本，不变的部分在前：词库、上文（只往后加）；每批变的 first_pass 和 lines 在最后，前面的部分能命中缓存。
+FIN_SYS = """你是直播、会议字幕的校对兼翻译。字幕来自语音识别（中文 / 日语 / 中日混说），常有同音错字、专有名词写错。
+输入是纯文本，分几段：
+- terms：词库，专有名词以它为准。
+- context：前面已经定好的字幕（「原文 => 译文」），只用来理解话题和专有名词，不要输出。
+- first_pass：同一段话第一遍识别的写法，和 lines 不同的地方多半是识别错处。
+- lines：要处理的句子，每行「编号|原文」。
+{fix}- tr：把{tr_of}译成{lang}。游戏名、作品名、店名、人名用通行的译名，词库里有的按词库；口语、简洁，像字幕；
+  每句只译它自己的内容，是半句就译成半句，不要把下一句的意思提前写进来；只有语气词或原文已经是{lang}时写空字符串。
+只回复 JSON：{{"items": [{{"k": 编号, {src}"tr": "译文"}}]}}，lines 里每句都要有。"""
+FIN_FIX = """- src：改正后的原文。只改有把握的识别错误：同音近音字、专有名词、明显的漏字多字、日语汉字假名写错；
+  结合 context 的话题推断原意。不润色、不改口语和语气词、不改标点、不合并拆分句子；没把握就照抄原文。
+"""
+
+
+def fin_user(terms, ctx, first_pass, lines):
+    """定稿请求的输入：不变的在前（词库、上文），变的在后。"""
+    out = []
+    if terms:
+        out.append("terms：" + "、".join(terms))
+    out.append("context：")
+    out += ctx
+    if first_pass:
+        out.append("first_pass：")
+        out += first_pass
+    out.append("lines：")
+    out += [f"{x['k']}|{x['text']}" for x in lines]
+    return "\n".join(out)
+
 
 # 实时翻译走这个：只要译文、纯文本一行一句。同一句 DeepSeek 中位 1.26 秒，上面那种 JSON 带原文的 1.95 秒
-# （2026-12-01 各 36 次实测）。改正原文另发 TR_SYS 并行去做，不拖慢译文。
+# （2026-12-01 各 36 次实测）。快的那层用 AI 时走这个；改原文交给定稿线（FIN_SYS）。
 TR_FAST = """你是直播同传字幕员，把语音识别结果实时译成{lang}字幕。
 before 是前面几句（原文 => 已给出的译文），lines 是刚识别出的句子（可能只是半句），每行开头是编号。
 - 识别常有同音错字、专有名词写错：结合前文推断原意；游戏名、作品名、店名、人名用通行的译名，terms 里有的按 terms。
@@ -283,23 +310,28 @@ def summary_md(s, title=""):
 
 class LiveAI:
     """跟着一次实时转写跑的 AI。session 要有 state（items、draft、rev）、terms、bump()。
-    翻译、修正、摘要三条线（tr / fix / sum）各一个线程、各一个连接，互不等待；
-    chat_factory、mt_factory 用来在测试里换掉接口。"""
+    翻译（快的那层）、定稿（修正和准的译文）、纪要三条线（tr / fix / sum）各一个线程，互不等待；
+    chat_factory(编号)、mt_factory(编号) 用来在测试里换掉接口。"""
     LANES = ("tr", "fix", "sum")
 
     def __init__(self, session, chat_factory=None, mt_factory=None):
         self.s = session
-        self.make = chat_factory or (lambda c: make_chat(store.load_config(), c))
+        cfg = store.load_config()
+        self.make = chat_factory or (lambda eid: make_chat(store.load_config(), eid))
         self.make_mt = mt_factory or make_mt
+        self.meter = usage.Meter(prices=cfg.get("prices"))
         self.conf = dict(CONF)
-        self.chats = {}  # 线 -> (接口设置, 连接)
+        self.chats = {}  # 用途 -> (编号, 连接)：草稿、暂定段、定稿、纪要各一个连接（几个线程同时用，用途也分得清）
         self.mt = None
+        self.mt_lock = threading.Lock()
         self.ending = threading.Event()
         self.wakes = {k: threading.Event() for k in self.LANES}
         self.threads = []
         self.by_lane = {}
         self.p1 = {}  # 第二遍替换掉的第一遍写法：{组号: 文字}
-        self.sum_upto = 0.0  # 摘要已经包含到哪一秒
+        self.ctx = []  # 定稿请求的上文：已经定好的「原文 => 译文」，只往后加
+        self.ctx_from = 0
+        self.sum_upto = 0.0  # 纪要已经包含到哪一秒
         self.fail_at = {k: 0.0 for k in self.LANES}
         self.errors = {}
         self.busy = set()
@@ -307,10 +339,9 @@ class LiveAI:
         self.mt_last = 0.0
         self.backoff = 0.0  # 被限流后这条线要歇多久，0 表示按 RETRY_AFTER
         self.tr_flying = set()  # 正在翻译中的条目编号（AI 翻译并行时不重复请求）
-        self.src_busy = False  # 改正原文的请求在路上（同时只发一个）
         self.draft_busy = False  # 草稿的翻译请求在路上（同时只发一个）
         self.tr_lock = threading.Lock()
-        session.state.update(ai={"busy": "", "error": "", "fixed": 0, "calls": 0, "secs": {}}, summary=None, srev=0)
+        session.state.update(ai={"busy": "", "error": "", "fixed": 0, "calls": 0, "secs": {}, "usage": None}, summary=None, srev=0)
 
     def wake(self):
         for e in self.wakes.values():
@@ -319,7 +350,7 @@ class LiveAI:
     def set_conf(self, c):
         old = self.conf
         self.conf = CONF | {k: v for k, v in (c or {}).items() if k in CONF}
-        if self.conf["tr_engine"] != old["tr_engine"]:
+        if self.conf["fast"] != old["fast"]:
             self.mt = None
         self.errors.clear()
         self._show()
@@ -329,6 +360,16 @@ class LiveAI:
     def on(self):
         c = self.conf
         return bool(c["fix"] or c["summary"] or c["tr"] in TR_LANGS)
+
+    # 快的那层是免费翻译接口、免费大模型还是付费接口
+    def fast_kind(self):
+        f = self.conf["fast"]
+        return "mt" if f in engines.MT else "free" if f.startswith("free:") else "api" if f.startswith("api:") else ""
+
+    def acc_on(self):
+        """定稿线要不要跑：选了 AI，并且开了修正或翻译。"""
+        c = self.conf
+        return bool(c["acc"]) and (c["fix"] or c["tr"] in TR_LANGS)
 
     def start(self):
         self.threaded = True  # 先置上再起线程：线程一起来就可能走到 step_tr
@@ -365,10 +406,10 @@ class LiveAI:
                     return
             if ending and not did:
                 fixer = self.by_lane.get("fix")
-                waiting = lane == "tr" and (self.tr_flying or self.src_busy or (fixer and fixer.is_alive()))
+                waiting = lane == "tr" and (self.tr_flying or (fixer and fixer.is_alive()))
                 if not waiting:
                     return
-                time.sleep(0.1)  # 结束时修正可能还会改字，等它做完再收尾，改过的句子要重翻
+                time.sleep(0.1)  # 结束时定稿线还在修正、翻译，等它做完，剩下没翻好的再补
                 continue
             if not did:
                 self.wakes[lane].wait(0.3 if lane == "tr" else 1.0)
@@ -403,6 +444,7 @@ class LiveAI:
         finally:
             self.busy.discard(lane)
             self._show()
+            self._usage()
         ai = self.s.state["ai"]
         ai["secs"] = dict(ai["secs"], **{lane: round(time.time() - t0, 1)})
         ai["calls"] += 1
@@ -412,32 +454,38 @@ class LiveAI:
             self._show()
         return out
 
-    def lane_conf(self, lane):
-        """这条线用的接口设置：纪要（sum_engine）和 AI 翻译（tr_ai）可以单独选接口，空的跟 engine。"""
+    def _usage(self):
+        if self.meter.rows:
+            self.s.state["ai"]["usage"] = self.meter.summary()["total"]
+
+    def eid(self, purpose):
+        """这个用途用哪个服务：草稿和暂定段走 fast，定稿走 acc，纪要走 sum_eng（空跟 acc，再空跟 fast）。"""
         c = self.conf
-        own = {"sum": c.get("sum_engine"), "tr": c.get("tr_ai")}.get(lane)
-        if own in ("llm", "proof"):
-            return dict(c, engine=own)
-        return c
+        if purpose in ("tr", "draft"):
+            return c["fast"]
+        if purpose in ("final", "fix"):
+            return c["acc"]
+        return c["sum_eng"] or c["acc"] or (c["fast"] if c["fast"] not in engines.MT else "")
 
-    def tr_by(self):
-        """译文是哪种方式翻的，存任务时按翻译分支的 tr_by 记（ai / llm / google / baidu）。"""
-        if self.conf["tr_engine"] != "ai":
-            return self.conf["tr_engine"]
-        return "llm" if self.lane_conf("tr")["engine"] == "llm" else "ai"
+    def tr_by(self, purpose="tr"):
+        """译文是哪种方式翻的，存任务时按翻译分支的 tr_by 记（ai / llm / google / microsoft / baidu）。"""
+        e = self.eid(purpose)
+        return e if e in engines.MT else "llm" if e.startswith("free:") else "ai"
 
-    def _chat(self, lane):
-        c = self.lane_conf(lane)
-        key = (c["engine"], c["provider"], c.get("model"))
-        if lane not in self.chats or self.chats[lane][0] != key:
-            self.chats[lane] = (key, self.make(c))
-        chat = self.chats[lane][1]
-        if lane == "tr" and getattr(chat, "client", None) is not None:
-            chat.client.timeout = TR_END_TIMEOUT if self.ending.is_set() else TR_TIMEOUT
+    def _chat(self, purpose):
+        eid = self.eid(purpose)
+        if purpose not in self.chats or self.chats[purpose][0] != eid:
+            self.chats[purpose] = (eid, usage.attach(self.make(eid), self.meter, purpose))
+        chat = self.chats[purpose][1]
+        if getattr(chat, "client", None) is not None:
+            if purpose in ("tr", "draft"):
+                chat.client.timeout = TR_END_TIMEOUT if self.ending.is_set() else TR_TIMEOUT
+            elif purpose in ("final", "fix"):
+                chat.client.timeout = FIN_TIMEOUT
         return chat
 
-    def _ask(self, lane, system, payload):
-        chat = self._chat(lane)
+    def _ask(self, purpose, lane, system, payload):
+        chat = self._chat(purpose)
         return self._timed(lane, lambda: chat.ask(system, payload)[0])
 
     def step(self, ending=False):
@@ -447,34 +495,34 @@ class LiveAI:
             did = getattr(self, "step_" + lane)(ending) or did
         return did
 
-    # ---------- 翻译 ----------
+    # ---------- 翻译（快的那层） ----------
     def _need_tr(self, x):
         return (x.get("tr_src") != x["text"] or x.get("tr_lang") != self.conf["tr"]) and x.get("tr_try", 0) < 2
 
     def _need_now(self, x):
-        """转写中要马上翻的：暂定段（悬浮窗显示的就是它们），以及第二遍定稿后一点译文都没有的。
-        定稿和修正改过字的句子先沿用暂定段的译文，结束时再统一重翻：每改一次就重翻，请求太多会被谷歌限流，译文也会一闪一闪。"""
+        """转写中快的那层要马上翻的：暂定段（悬浮窗显示的就是它们），以及一点译文都没有的。
+        定稿由定稿线翻（准的那层）；没开定稿线、快的那层又是免费的时候，定稿和改过字的句子转写中就重翻
+        （按字数分过来的译文常错位一两行，2026-12-01 用户实测）。付费接口留到结束时再补，省钱。"""
         if not self._need_tr(x):
             return False
-        if self.conf["tr_engine"] == "ai":
-            # AI 不会被限流，定稿和修正改过的句子转写中就重翻（排在暂定段后面）：按字数分过来的译文常错位一两行，
-            # 留到结束再翻，文字稿上一直对不上（2026-12-01 用户实测）
+        if x.get("st") == "tent" or not x.get("tr") or x.get("tr_lang") != self.conf["tr"]:
             return True
-        return x.get("st") == "tent" or not x.get("tr") or x.get("tr_lang") != self.conf["tr"]
+        return not self.acc_on() and self.fast_kind() in ("mt", "free")
 
     def step_tr(self, ending=False):
         c = self.conf
-        if c["tr"] not in TR_LANGS or self._cool("tr", ending):
+        if c["tr"] not in TR_LANGS or not c["fast"] or self._cool("tr", ending):
             return False
         items = self.s.state["items"]
-        ai = c["tr_engine"] == "ai"
+        ai = self.fast_kind() != "mt"
         if ending:
+            # 定稿线做完以后还没翻好的（定稿线出错、没开定稿线）用快的那层补
             todo = [x for x in items if self._need_tr(x) and x["k"] not in self.tr_flying][:TR_MAX_END]
         else:
             # 悬浮窗的字幕流优先（暂定段被第二遍换掉后还留在那里），再翻文字稿里缺译文的，积压时先翻最新的
             cap = [x for x in self.s.state.get("cap", [])[-CAP_SHOW:] if self._need_tr(x)]
             todo = cap or [x for x in items if self._need_now(x)][-(TR_MAX_AI if ai else TR_MAX_MT):]
-        if ai and self.threaded and not ending:  # 线程里跑时 AI 翻译并行：新说完的一句不用等上一句的请求回来（结束时照旧一批批来）
+        if self.threaded and not ending:  # 线程里跑时并行：新说完的一句不用等上一句的请求回来（结束时照旧一批批来）
             with self.tr_lock:
                 todo = [x for x in todo if x["k"] not in self.tr_flying]
                 if not todo:  # 说完的都在翻或翻完了：翻正在说的草稿
@@ -500,9 +548,11 @@ class LiveAI:
 
     def _draft_tr(self):
         """没有说完的句子要翻时，翻正在说的草稿：一句话说到一半译文就出来，不用等切段、识别完再翻。
-        草稿每 1.5 秒更新一次，同时只发一个请求；切成正式段时先拿草稿的译文顶着（live._work）。"""
+        草稿每 1.5 秒更新一次，同时只发一个请求；切成正式段时先拿草稿的译文顶着（live._work）。
+        快的那层是付费接口时不翻草稿：一版一请求，十分钟几百次。"""
         d = self.s.state.get("draft")
-        if not d or d.get("tr_src") == d["text"] or self.draft_busy or self._flights >= TR_PAR:
+        if (not d or d.get("tr_src") == d["text"] or self.draft_busy or self._flights >= TR_PAR
+                or self.fast_kind() not in ("mt", "free")):
             return False
         self.draft_busy = True
         threading.Thread(target=self._tr_draft, args=(d, self.conf["tr"]), daemon=True).start()
@@ -511,11 +561,15 @@ class LiveAI:
     def _tr_draft(self, d, lang):
         text = d["text"]
         try:
-            items = self.s.state["items"]
-            before = [{"text": x["text"], "tr": x.get("tr", "")} for x in items[-TR_BEFORE:]]
-            user = tr_user([t for t in self.s.terms if t in text][:20], before, [{"k": 0, "text": text}])
-            reply = self._chat("tr").text(TR_FAST.format(lang=TR_LANGS[lang]), user)
-            tr = tr_parse(reply, [0]).get(0, "")
+            if self.fast_kind() == "mt":
+                tr = self._mt([text], lang)[0]
+            else:
+                items = self.s.state["items"]
+                before = [{"text": x["text"], "tr": x.get("tr", "")} for x in items[-TR_BEFORE:]]
+                user = tr_user([t for t in self.s.terms if t in text][:20], before, [{"k": 0, "text": text}])
+                tr = tr_parse(self._chat("draft").text(TR_FAST.format(lang=TR_LANGS[lang]), user), [0]).get(0, "")
+                self._usage()
+            tr = str(tr or "").strip()
             if tr and not bad_tr(text, tr) and plain(tr) != plain(text):
                 d.update(tr=tr, tr_src=text)
                 now = self.s.state.get("draft")
@@ -529,7 +583,7 @@ class LiveAI:
             self.draft_busy = False
             self.wakes["tr"].set()
 
-    _flights = 0  # 正在路上的 AI 翻译请求数
+    _flights = 0  # 正在路上的翻译请求数
     threaded = False  # start() 之后为 True（测试里直接调 step 时是同步的）
 
     def _tr_flight(self, items, todo):
@@ -547,21 +601,31 @@ class LiveAI:
                 self._flights -= 1
             self.wakes["tr"].set()
 
-    def _cached(self, lang, text):
-        return self.cache.get((lang, text))
+    def _mt(self, srcs, lang):
+        """调免费翻译接口：两次请求至少隔开一点，免得被限流。"""
+        with self.mt_lock:
+            if self.mt is None:
+                self.mt = self.make_mt(self.conf["fast"])
+            wait = self.mt_last + MT_GAP - time.time()
+            if wait > 0:
+                time.sleep(wait)
+            try:
+                return self._timed("tr", lambda: self.mt.lines(srcs, lang))
+            finally:
+                self.mt_last = time.time()
 
     def translate(self, items, todo):
         lang = self.conf["tr"]
         got = {}
         ask = []
         for x in todo:  # 一样的原文不再请求（比如第二遍和第一遍写法一样）
-            hit = self._cached(lang, x["text"])
+            hit = self.cache.get((lang, x["text"]))
             if hit is None:
                 ask.append(x)
             else:
                 got[x["k"]] = hit
-        snap = {x["k"]: x["text"] for x in todo}  # 请求期间原文可能被改正原文的请求换掉，换掉的不用这次的译文
-        if ask and self.conf["tr_engine"] == "ai":
+        snap = {x["k"]: x["text"] for x in todo}  # 请求期间原文可能被定稿线改掉，改掉的不用这次的译文
+        if ask and self.fast_kind() != "mt":
             text = "".join(x["text"] for x in ask)
             i = items.index(ask[0]) if ask[0] in items else len(items)
             before = [{"text": x["text"], "tr": x.get("tr", "")} for x in items[max(0, i - TR_BEFORE):i]]
@@ -570,25 +634,8 @@ class LiveAI:
             user = tr_user(terms, before, ask)
             reply = self._timed("tr", lambda: chat.text(TR_FAST.format(lang=TR_LANGS[lang]), user))
             got.update(tr_parse(reply, [x["k"] for x in ask]))
-            tent = [x for x in ask if x.get("st") == "tent"]
-            if tent and not self.ending.is_set() and not self.src_busy:
-                self.src_busy = True
-                args = (lang, terms, before, tent)
-                if self.threaded:
-                    threading.Thread(target=self._src_fix, args=args, daemon=True).start()
-                else:
-                    self._src_fix(*args)
         elif ask:
-            if self.mt is None:
-                self.mt = self.make_mt(self.conf["tr_engine"])
-            wait = self.mt_last + MT_GAP - time.time()  # 两次请求至少隔开一点，免得被限流
-            if wait > 0:
-                time.sleep(wait)
-            srcs = [x["text"] for x in ask]
-            try:
-                out = self._timed("tr", lambda: self.mt.lines(srcs, lang))
-            finally:
-                self.mt_last = time.time()
+            out = self._mt([x["text"] for x in ask], lang)
             got.update({x["k"]: str(t).strip() for x, t in zip(ask, out)})
         for x in todo:
             if x["text"] != snap[x["k"]]:
@@ -599,44 +646,21 @@ class LiveAI:
                 if tr is None and x["tr_try"] < 2:
                     continue  # 漏了的下一轮再翻一次
                 tr = ""
-            if plain(tr) == plain(x["text"]):
-                tr = ""  # 本来就是目标语言，不重复显示
-            if len(self.cache) > 2000:
-                self.cache.clear()
-            self.cache[(lang, x["text"])] = tr
-            x.update(tr=tr, tr_src=x["text"], tr_lang=lang, tr_try=0, tr_by=self.tr_by())
-            x.pop("tr_tmp", None)
+            self._set_tr(x, tr, lang, self.tr_by("tr"))
         self.s.bump()
 
-    def _src_fix(self, lang, terms, before, lines):
-        """改正暂定段的原文（悬浮窗上的原文也跟着变准）：和译文请求并行，改了的连同新译文一起换上。
-        改动太大的不采用（accept_fix），原来的识别结果留在 asr。出错只记一下，不让翻译线歇着。"""
-        snap = {x["k"]: x["text"] for x in lines}
-        try:
-            payload = {"terms": terms, "before": before, "lines": [{"k": x["k"], "text": x["text"]} for x in lines]}
-            reply = self._chat("tr").ask(TR_SYS.format(lang=TR_LANGS[lang]), payload)[0]
-            by_k = {x["k"]: x for x in lines}
-            for it in [it for it in reply.get("items") or [] if isinstance(it, dict)]:
-                x, src = by_k.get(it.get("k")), str(it.get("src") or "").strip()
-                if x is None or x["text"] != snap[x["k"]] or x.get("st") != "tent" or not accept_fix(x["text"], src):
-                    continue
-                x.update(asr=x.get("asr") or x["text"], text=src, ai="fix", why="翻译时按上下文改")
-                tr = str(it.get("tr") or "").strip()
-                if tr and not bad_tr(src, tr) and plain(tr) != plain(src):
-                    self.cache[(lang, src)] = tr
-                    x.update(tr=tr, tr_src=src, tr_lang=lang, tr_try=0, tr_by=self.tr_by())
-                    x.pop("tr_tmp", None)
-            self.s.bump()
-        except Exception as e:  # noqa: BLE001
-            self.errors["tr"] = "改正原文：" + (str(e).splitlines()[0][:80] if str(e) else type(e).__name__)
-            self._show()
-        finally:
-            self.src_busy = False
-            self.wakes["tr"].set()
+    def _set_tr(self, x, tr, lang, by):
+        if plain(tr) == plain(x["text"]):
+            tr = ""  # 本来就是目标语言，不重复显示
+        if len(self.cache) > 2000:
+            self.cache.clear()
+        self.cache[(lang, x["text"])] = tr
+        x.update(tr=tr, tr_src=x["text"], tr_lang=lang, tr_try=0, tr_by=by)
+        x.pop("tr_tmp", None)
 
-    # ---------- 修正 ----------
+    # ---------- 定稿：修正和准的译文 ----------
     def step_fix(self, ending=False):
-        if not self.conf["fix"] or self._cool("fix", ending):
+        if not self.acc_on() or self._cool("fix", ending):
             return False
         finals = [x for x in self.s.state["items"] if x.get("st") == "final"]
         todo = [x for x in finals if not x.get("ai_ok")]
@@ -644,18 +668,65 @@ class LiveAI:
             return False
         span = sum(x["b"] - x["a"] for x in todo)
         now = self.s.state.get("elapsed") or finals[-1]["b"]
-        if ending or span >= FIX_SEC or now - todo[0]["a"] >= FIX_WAIT:
-            self.fix(finals, todo[:FIX_MAX])
+        if ending or span >= FIN_SEC or now - todo[0]["a"] >= FIX_WAIT:
+            todo = todo[:FIX_MAX]
+            if self.conf["tr"] in TR_LANGS:
+                self.final(finals, todo)
+            else:
+                self.fix(finals, todo)
             return True
         return False
 
+    def _context(self):
+        """定稿请求的上文：超过 CTX_MAX 字时一次去掉前面一大截（之后几次请求的前缀又一样了）。"""
+        if sum(len(t) + 1 for t in self.ctx[self.ctx_from:]) > CTX_MAX:
+            n, i = 0, len(self.ctx)
+            while i > self.ctx_from and n + len(self.ctx[i - 1]) + 1 <= CTX_KEEP:
+                i -= 1
+                n += len(self.ctx[i]) + 1
+            self.ctx_from = i
+        return self.ctx[self.ctx_from:]
+
+    def final(self, finals, todo):
+        """一个请求同时改正原文（开了修正时）和翻译；没回的句子下次再试一次，还没有就算了（留着快的那层的译文）。"""
+        lang, fix = self.conf["tr"], self.conf["fix"]
+        groups = sorted({x.get("g") for x in todo} - {None})
+        system = FIN_SYS.format(fix=FIN_FIX if fix else "", tr_of="改正后的原文" if fix else "原文", lang=TR_LANGS[lang],
+                                src='"src": "改正后的原文", ' if fix else "")
+        user = fin_user(self.s.terms[:TERMS_FIX], self._context(), [self.p1[g] for g in groups if g in self.p1], todo)
+        chat = self._chat("final")
+        reply = self._timed("fix", lambda: chat.ask_text(system, user))
+        by_k = {x["k"]: x for x in todo}
+        done, changed = set(), 0
+        for it in reply.get("items") or []:
+            if not isinstance(it, dict) or it.get("k") not in by_k:
+                continue
+            x = by_k[it["k"]]
+            src = str(it.get("src") or "").strip()
+            if fix and accept_fix(x["text"], src):
+                x.setdefault("asr", x["text"])
+                x.update(text=src, why="AI 修正", ai="fix")
+                changed += 1
+            tr = str(it.get("tr") or "").strip()
+            if "tr" in it and not (tr and bad_tr(x["text"], tr)):
+                self._set_tr(x, tr, lang, self.tr_by("final"))
+            done.add(x["k"])
+        for x in todo:
+            x["fin_try"] = x.get("fin_try", 0) + 1
+            if x["k"] in done or x["fin_try"] >= 2:
+                x["ai_ok"] = True
+                self.ctx.append(f"{x['text']} => {x.get('tr', '')}" if x.get("tr") else x["text"])
+        self.s.state["ai"]["fixed"] += changed
+        self.s.bump()
+
     def fix(self, finals, todo):
+        """只修正、不翻译时：只要改了的句子。"""
         groups = {x.get("g") for x in todo} - {None}
         i = finals.index(todo[0])
         payload = {"terms": self.s.terms[:TERMS_FIX], "before": [x["text"] for x in finals[max(0, i - BEFORE):i]],
                    "lines": [{"k": x["k"], "text": x["text"]} for x in todo],
                    "first_pass": [self.p1[g] for g in sorted(groups) if g in self.p1]}
-        reply = self._ask("fix", FIX_SYS, payload)
+        reply = self._ask("fix", "fix", FIX_SYS, payload)
         by_k = {x["k"]: x for x in todo}
         changed = 0
         for it in reply.get("items") or []:
@@ -675,7 +746,7 @@ class LiveAI:
         if changed:
             self.wakes["tr"].set()  # 改了字的重翻
 
-    # ---------- 摘要 ----------
+    # ---------- 纪要 ----------
     def step_sum(self, ending=False):
         if not self.conf["summary"] or self._cool("sum", ending):
             return False
@@ -705,10 +776,11 @@ class LiveAI:
             prev = (self.s.state["summary"] or {}).get("md", "")
         old = self.s.state["summary"] or {}
         text = "\n".join(rows)
-        payload = {"terms": [t for t in self.s.terms if t in text][:40], "previous": prev, "transcript": text}
+        # 顺序：词库、文字稿（只往后加）在前，上一版纪要在后，前面的部分能命中缓存
+        payload = {"terms": self.s.terms[:40], "transcript": text, "previous": prev}
         if prev:
             payload["previous_map"] = old.get("map") or ""
-        reply = self._ask("sum", SUM_SYS.format(lang=lang), payload)
+        reply = self._ask("sum", "sum", SUM_SYS.format(lang=lang), payload)
         md = check_md(reply)
         if md is None:
             raise ValueError("回复格式不对，过一会儿再试")

@@ -241,93 +241,66 @@ async function pollLive() {
   }
 }
 
-/* ---------- AI：修正、摘要、翻译（core/live_ai.py） ----------
-   每项功能各自选「用哪个服务」，一行一项；下面只列选中的服务要的密钥和提醒，一条一行。
-   配置里 tr_ai / sum_engine 为空表示跟 engine（修正用的），界面上一律按实际用的显示，改的时候写成明确的值。 */
+/* ---------- AI：即时译文、定稿（修正和准的译文）、纪要（core/live_ai.py） ----------
+   每项各选用哪个服务（设置里加的接口、免费大模型、免费翻译接口，core/engines.py 的编号），一行一项；
+   缺密钥时下面一行提示去设置里填。 */
 function drawAi() {
   const box = $('#lvai');
   if (!box || !LV.ai) return;
-  const c = LV.ai.conf, proof = LV.ai.proof;
-  const free = LV.ai.free.find((f) => f.id === c.provider) || LV.ai.free[0];
-  const opt = (pairs, cur) => pairs.map(([k, v, off]) => `<option value="${k}" ${cur === k ? 'selected' : ''} ${off ? 'disabled' : ''}>${esc(v)}</option>`).join('');
-  const own = (e) => (e === 'llm' || e === 'proof' ? e : c.engine);  // 空的跟修正
-  const fixE = c.engine, sumE = own(c.sum_engine), trAiE = own(c.tr_ai);
-  const trE = c.tr_engine === 'ai' ? `ai-${trAiE}` : c.tr_engine;  // 翻译下拉把「AI + 哪个 AI」并成一项
-  const proofName = proof.agent ? '校对 AI（Agent 方式，用不了）' : `校对 AI · ${proof.label}`;
-  const freeName = `免费模型 · ${free.label}`;
-  const aiOpts = (cur) => opt([['llm', freeName], ['proof', proofName, proof.agent && cur !== 'proof']], cur);
-  const trOpts = opt([['google', '谷歌翻译（不用密钥）'], ['baidu', '百度翻译'], ['ai-proof', proofName, proof.agent && trE !== 'ai-proof'], ['ai-llm', freeName]], trE);
+  const c = LV.ai.conf, ch = LV.ai.choices;
+  const find = (id) => ch.find((x) => x.id === id);
+  const opt = (list, cur, empty) => (empty ? `<option value="" ${cur ? '' : 'selected'}>${esc(empty)}</option>` : '')
+    + list.map((x) => `<option value="${x.id}" ${x.id === cur ? 'selected' : ''}>${esc(x.label)}${x.ok ? '' : '（还没填密钥）'}</option>`).join('');
+  const ai = ch.filter((x) => x.kind !== 'mt');
+  // 快的那层：免费的排前面（谷歌、微软、百度、免费大模型），付费接口放最后
+  const fastList = ch.filter((x) => x.kind === 'mt').concat(ch.filter((x) => x.kind === 'free'), ch.filter((x) => x.kind === 'api'));
+  const tr = !!c.tr, accOn = !!c.acc && (c.fix || tr);
   const row = (id, label, on, sel, aria) => `<div class="lv-airow ${on ? '' : 'off'}">${label}<select class="field" id="${id}" aria-label="${aria}" ${on ? '' : 'disabled'}>${sel}</select></div>`;
-  // 正在用的服务
-  const uses = new Set();
-  if (c.tr) uses.add(c.tr_engine === 'ai' ? trAiE : c.tr_engine);
-  if (c.fix) uses.add(fixE);
-  if (c.summary) uses.add(sumE);
   const notes = [];
-  if (uses.has('proof')) {
-    notes.push(proof.agent ? '<p class="warn">校对 AI 现在是「复制给 Agent」方式，等不及实时：在上面改用别的，或去设置里把校对 AI 换成接口方式。</p>'
-      : proof.key ? `<p class="faint small">校对 AI 用设置里的 ${esc(proof.label)}。带思考过程的模型很慢，实时建议选不带思考的（比如 DeepSeek 的 deepseek-chat）。</p>`
-        : `<p class="warn">校对 AI（${esc(proof.label)}）还没有保存密钥，去设置里填。</p>`);
-  }
-  if (uses.has('llm')) {
-    notes.push(`<div class="lv-aikey"><span class="small">免费大模型</span><select class="field" id="lvaiprov" aria-label="免费大模型服务商">${LV.ai.free.map((f) => `<option value="${f.id}" ${f.id === free.id ? 'selected' : ''}>${esc(f.label)} · ${esc(f.model)}</option>`).join('')}</select></div>`
-      + (free.key ? `<p class="faint small">已保存${esc(free.label)}的密钥。免费小模型不认识游戏名、店名这些专有名词，翻译和修正建议用校对 AI。</p>`
-        : `<div class="lv-key"><input class="field" type="password" id="lvaikey" placeholder="粘贴${esc(free.label)}的 API 密钥" autocomplete="off"><button class="btn sm" type="button" id="lvaikeysave">保存</button></div>
-           <p class="faint small">在${esc(free.label)}官网注册后免费创建，加密保存在本机。</p>`));
-  }
-  if (uses.has('baidu')) {
-    notes.push(LV.ai.baidu ? '<p class="faint small">已保存百度翻译的 APP ID 和密钥。一秒最多请求一次。</p>'
-      : `<div class="lv-key lv-key2"><input class="field" id="lvbdid" placeholder="APP ID" autocomplete="off"><input class="field" type="password" id="lvbdkey" placeholder="密钥" autocomplete="off"><button class="btn sm" type="button" id="lvbdsave">保存</button></div>
-         <p class="faint small">在百度翻译开放平台（fanyi-api.baidu.com）开通通用文本翻译后拿到，每月有免费额度。</p>`);
-  }
-  if (uses.has('google')) notes.push('<p class="faint small">谷歌翻译不是官方接口，请求多了会被限流（自动歇一会儿再试）；中国大陆要能访问谷歌。</p>');
+  const missing = [...new Set([tr && c.fast, accOn && c.acc, c.summary && (c.sum_eng || c.acc)].filter(Boolean))].map(find).filter((x) => x && !x.ok);
+  if (missing.length) notes.push(`<p class="warn">${missing.map((x) => esc(x.label.replace(/（.*）$/, ''))).join('、')} 还没填密钥：<a href="#settings">去设置里填</a>。</p>`);
+  if (tr && (find(c.fast) || {}).kind === 'api') notes.push('<p class="faint small">即时译文用的是付费接口：每说完一段就请求一次，比较花钱，正在说的那句也不翻。省钱可以改用谷歌、微软或免费大模型，准的译文交给下面的「定稿」。</p>');
+  if (c.fast === 'google' && tr) notes.push('<p class="faint small">谷歌翻译不是官方接口，请求多了会被限流（自动歇一会儿再试）；中国大陆要能访问谷歌。</p>');
   box.innerHTML = `<span class="lbl">AI 和翻译（需要联网）</span>
     <div class="lv-ai">
-      <div class="lv-airow"><label for="lvaitr">翻译成</label><select class="field" id="lvaitr">${opt([['', '不翻译']].concat(Object.entries(LV.ai.langs)), c.tr)}</select></div>
-      ${row('lvaitre', '<span class="lv-sub">翻译用</span>', !!c.tr, trOpts, '翻译用什么')}
-      ${row('lvaifixe', `<label class="check"><input type="checkbox" id="lvaifix" ${c.fix ? 'checked' : ''}>修正字幕</label>`, c.fix, aiOpts(fixE), '修正用哪个 AI')}
-      ${row('lvaisume', `<label class="check"><input type="checkbox" id="lvaisum" ${c.summary ? 'checked' : ''}>会议纪要</label>`, c.summary, aiOpts(sumE), '纪要用哪个 AI')}
+      <div class="lv-airow"><label for="lvaitr">翻译成</label><select class="field" id="lvaitr">${opt(Object.entries(LV.ai.langs).map(([k, v]) => ({ id: k, label: v, ok: true })), c.tr, '不翻译')}</select></div>
+      ${row('lvaifast', '<span class="lv-sub">即时译文</span>', tr, opt(fastList, c.fast), '即时译文用什么')}
+      <div class="lv-airow"><span><label class="check"><input type="checkbox" id="lvaifix" ${c.fix ? 'checked' : ''}>修正字幕</label></span><span class="faint small">${c.fix ? '定稿时改同音字和专有名词' : '不修正'}</span></div>
+      ${row('lvaiacc', '<span class="lv-sub">定稿用</span>', tr || c.fix, opt(ai, c.acc, tr ? '不做（只用即时译文）' : '不修正'), '定稿的修正和翻译用哪个 AI')}
+      ${row('lvaisume', `<label class="check"><input type="checkbox" id="lvaisum" ${c.summary ? 'checked' : ''}>会议纪要</label>`, c.summary, opt(ai, c.sum_eng, '和定稿一样'), '纪要用哪个 AI')}
     </div>
-    <p class="faint small">修正改同音字和专有名词；纪要写要点和导图，大约每两分钟按整段重写一次。</p>
+    <p class="faint small">即时译文跟着字幕出，给悬浮窗看；定稿大约每 20 秒把说完的一批交给 AI，一次请求同时修正原文和翻译，换上更准的译文。纪要大约每两分钟按整段重写一次。建议即时译文用免费的，定稿和纪要用设置里加的接口（比如 DeepSeek）。</p>
     ${notes.join('')}
-    <p class="faint small">${AI_ON(c) ? '开着的这几项会把识别出的文字发给所选服务。转写中也能开关。' : '都不开就只在本机识别，不联网。'}</p>
+    <p class="faint small">${AI_ON(c) ? '开着的这几项会把识别出的文字发给所选服务。转写中也能改。' : '都不开就只在本机识别，不联网。'}</p>
     <p class="small" id="lvaistate"></p>`;
   const set = async (changes) => {
-    // 先把跟着修正的两项写成明确的值，改修正用的 AI 时它们不跟着变
-    LV.ai = await api().live_ai_set(Object.assign({ tr_ai: trAiE, sum_engine: sumE }, changes));
+    LV.ai = await api().live_ai_set(changes);
     if (S.cfg) S.cfg.live = Object.assign({}, S.cfg.live, { ai: LV.ai.conf });
     drawAi(); drawGo(); drawSum();
   };
-  $('#lvaifix').onchange = () => set({ fix: $('#lvaifix').checked });
-  $('#lvaisum').onchange = () => set({ summary: $('#lvaisum').checked });
-  $('#lvaifixe').onchange = () => set({ engine: $('#lvaifixe').value });
-  $('#lvaisume').onchange = () => set({ sum_engine: $('#lvaisume').value });
   $('#lvaitr').onchange = () => set({ tr: $('#lvaitr').value });
-  $('#lvaitre').onchange = () => {
-    const v = $('#lvaitre').value;
-    set(v.startsWith('ai-') ? { tr_engine: 'ai', tr_ai: v.slice(3) } : { tr_engine: v });
-  };
-  if ($('#lvaiprov')) $('#lvaiprov').onchange = () => set({ provider: $('#lvaiprov').value, model: '' });
-  const saveKey = async (provider, key) => {
-    const r = await api().live_ai_key(provider, key);
-    if (r.error) return toast(r.error);
-    LV.ai = r; drawAi(); toast('已加密保存');
-  };
-  if ($('#lvaikeysave')) $('#lvaikeysave').onclick = () => saveKey(free.id, $('#lvaikey').value);
-  if ($('#lvbdsave')) $('#lvbdsave').onclick = () => saveKey('baidu', `${$('#lvbdid').value}\n${$('#lvbdkey').value}`);
+  $('#lvaifast').onchange = () => set({ fast: $('#lvaifast').value });
+  $('#lvaifix').onchange = () => set({ fix: $('#lvaifix').checked });
+  $('#lvaiacc').onchange = () => set({ acc: $('#lvaiacc').value });
+  $('#lvaisum').onchange = () => set({ summary: $('#lvaisum').checked });
+  $('#lvaisume').onchange = () => set({ sum_eng: $('#lvaisume').value });
   drawAiState(LV.aiState);
 }
+
+const fmtTok = (n) => (n >= 10000 ? (n / 10000).toFixed(1) + ' 万 token' : n + ' token');
 
 function drawAiState(a) {
   LV.aiState = a;
   const el = $('#lvaistate');
   if (!el) return;
   const busy = ['loading', 'live', 'saving'].includes(LV.phase);
-  if (!a || (!busy && !a.calls && !a.error)) { el.textContent = ''; el.className = 'small'; return; }
+  if (!a || (!busy && !a.calls && !a.error && !a.usage)) { el.textContent = ''; el.className = 'small'; return; }
   const bits = [];
   if (a.busy) bits.push(`正在${a.busy}…`);
-  const secs = Object.entries(a.secs || {}).map(([k, v]) => `${{ tr: '翻译', fix: '修正', sum: '摘要' }[k]} ${v} 秒`);
+  const secs = Object.entries(a.secs || {}).map(([k, v]) => `${{ tr: '即时译文', fix: '定稿', sum: '纪要' }[k]} ${v} 秒`);
   if (secs.length) bits.push(`上次用时：${secs.join('、')}`);
+  const u = a.usage;
+  if (u) bits.push(`已用 ${fmtTok(u.in)} 输入（${fmtTok(u.hit)} 命中缓存）、${fmtTok(u.out)} 输出${u.unknown ? '' : `，约 ¥${u.yuan.toFixed(2)}`}`);
   if (a.fixed) bits.push(`已修正 ${a.fixed} 句`);
   if (a.error) bits.push(`出错：${a.error}（过一会儿自动重试）`);
   el.textContent = bits.join(' · ');
@@ -412,7 +385,7 @@ function drawSum() {
   if (!$('#lvsumhead', box)) box.innerHTML = '<div id="lvsumhead"></div><div class="lv-sumbody" id="lvsumbody"></div>';
   box.classList.toggle('lv-big', !!LV.sumBig);
   const s = LV.summary && LV.summary.md ? LV.summary : null;  // 旧格式（按话题的 JSON）不再显示
-  const busy = LV.aiState && (LV.aiState.busy || '').includes('摘要');
+  const busy = LV.aiState && (LV.aiState.busy || '').includes('纪要');
   const view = (k, label) => `<button type="button" data-lvsv="${k}" class="${LV.sumView === k ? 'on' : ''}" aria-pressed="${LV.sumView === k}">${label}</button>`;
   const head = $('#lvsumhead', box);
   if (setHtml(head, `<div class="lv-sumhead"><b>纪要</b>

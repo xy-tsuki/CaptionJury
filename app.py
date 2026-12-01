@@ -935,34 +935,15 @@ class Api:
                 "draft": (s["draft"] or {}).get("text", ""), "draft_tr": (s["draft"] or {}).get("tr", ""), "phase": s["phase"], "style": live.style(store.load_config())}
 
     def live_ai_get(self):
-        """实时 AI 的设置，以及能用哪些接口、密钥存了没有。"""
+        """实时 AI 的设置，以及能选哪些服务（设置里加的接口、免费大模型、免费翻译接口）、密钥齐不齐。"""
         cfg = store.load_config()
-        c = live_ai.conf(cfg)
-        free = [{"id": p, "label": deepseek.PROVIDERS[p][0], "model": m, "key": store.has_key(p)} for p, m in live_ai.FREE_LLM.items()]
-        proof = {"label": deepseek.label(cfg), "agent": cfg.get("proof_mode") == "agent", "key": store.has_key()}
-        return {"conf": c, "free": free, "proof": proof, "langs": live_ai.TR_LANGS, "tr_engines": live_ai.TR_ENGINES,
-                "baidu": store.has_key(live_ai.BAIDU_KEY)}
+        return {"conf": live_ai.conf(cfg), "choices": engines.choices(cfg, mt=True), "langs": live_ai.TR_LANGS}
 
     def live_ai_set(self, changes):
         cfg = store.load_config()
         c = live_ai.conf(cfg) | {k: v for k, v in (changes or {}).items() if k in live_ai.CONF}
         store.save_config({"live": cfg.get("live", {}) | {"ai": c}})
         self._live.set_ai(c)
-        return self.live_ai_get()
-
-    def live_ai_key(self, provider, key):
-        """保存免费大模型的密钥，或百度翻译的 APP ID 和密钥（provider 为 baidu，key 是两行）。DPAPI 加密，和翻译用的是同一个文件。"""
-        if provider == "baidu":
-            appid, _, secret = str(key).strip().partition("\n")
-            if not appid.strip() or not secret.strip():
-                return {"error": "APP ID 和密钥都要填"}
-            store.set_key(f"{appid.strip()}\n{secret.strip()}", live_ai.BAIDU_KEY)
-            return self.live_ai_get()
-        if provider not in live_ai.FREE_LLM:
-            return {"error": "不认识这个服务商"}
-        if not str(key).strip():
-            return {"error": "密钥是空的"}
-        store.set_key(str(key), provider)
         return self.live_ai_get()
 
     def live_style(self, changes):

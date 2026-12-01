@@ -285,6 +285,17 @@ class Chat:
             return parse_reply(text), text
         return _retry(once)
 
+    def ask_text(self, system, user):
+        """输入是纯文本、要求回 JSON：实时定稿用，输入里不变的部分在前，按前缀命中缓存（JSON 序列化后顺序不好控制）。"""
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+        def once():
+            choice = self._post(messages)
+            if choice.get("finish_reason") == "length":
+                raise ValueError(f"{self.name} 的输出被截断")
+            return parse_reply(choice["message"]["content"] or "")
+        return _retry(once)
+
     def text(self, system, user):
         """发一次纯文本请求（不要求 JSON），返回回复原文；不重试。实时翻译用：JSON 格式的输出慢一倍。"""
         choice = self._post([{"role": "system", "content": system}, {"role": "user", "content": user}], as_json=False)
