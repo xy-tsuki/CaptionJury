@@ -11,6 +11,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - 语音识别通过 CrispASR 0.8.50（ggml；CUDA 13、CUDA 12.6、Vulkan、CPU、CPU Legacy 五个版本，按需下载）的命令行调用：
   - 主模型 Qwen3-ASR 1.7B q8_0，配 Qwen3-ForcedAligner 0.6B 出字级时间戳；轻量模式换成 Qwen3-ASR 0.6B q4_k（可选下载，不在 GitHub 备份 models-v1 里）；
   - 备用模型（用户按语言勾选，可多选）：MiMo-V2.5-ASR q4_k（中日，日语较弱：汉字写成简体字形，字错率约 59%，Whisper 约 17%）、Whisper large-v3 q5_0（中日）。Parakeet CTC 1.1B ja 试过，日语字错率约 46%，已去掉（见 decisions）；
+  - 云端转写（也当备用模型勾选，填了密钥就能用，不占显卡）：ElevenLabs Scribe v2、阿里云百炼 qwen3-asr-flash、Google Gemini 3.8 Flash（`core/cloud_asr.py`）；
   - 说话人区分：MOSS-Transcribe-Diarize 0.9B q4_k。
 - 校对：OpenAI 兼容格式的 chat/completions 接口（预置 DeepSeek、OpenAI、通义千问、Kimi、智谱、硅基流动、OpenRouter、Gemini、Claude，也可以填自定义地址），用 httpx 直接调用，设置里可以加好几个；免费大模型（硅基流动 GLM-4-9B、智谱 glm-4-flash）；或者"复制给 Agent"：程序给出提示词，用户粘贴回复。翻译另有谷歌网页接口、微软 Azure 翻译和百度翻译。
 - 音频处理：ffmpeg。实时转写录音用 PyAudioWPatch（带 WASAPI loopback 的 PyAudio 分支），重采样和混音用标准库 audioop（3.13 会去掉，升级 Python 时要换）。
@@ -30,7 +31,8 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - `core/sentences.py`：按字级时间戳把各块的结果拼成全文，再按标点和停顿全局断句；把其他模型的文字按句对齐挂上去。
 - `core/speakers.py`：把 MOSS 的说话人编号按文字对齐到 Qwen 的每个字上。
 - `core/engines.py`：可选的 AI 和翻译服务（「引擎」）。编号 `api:<id>`（设置里加的接口，`cfg["apis"]`）、`free:<服务商>`（免费大模型）、`agent`、`google` / `microsoft` / `baidu`；`choices` 给各处下拉框，`make_chat` / `make_mt` 建客户端，`apply_proof` 把 `proof_engine` 展开成旧的 `proof_mode` / `proof_provider` 等字段，`migrate` 把旧设置换成接口列表。
-- `core/usage.py`：AI 用量和估算费用。`Meter` 挂在 `Chat` 上（`chat.meter` / `chat.purpose`）按服务商、模型、用途记 token（含命中缓存的），`summary` 存进 `job["usage"]`，`merge` 合并转写和之后翻译的；价格 `PRICES`（元 / 百万 token，设置 `prices` 可改）。
+- `core/cloud_asr.py`：云端转写（Scribe v2 / 百炼 qwen3-asr-flash / Gemini 3.8 Flash）。`SERVICES` 是模型编号 → (密钥文件名, 模型名, 默认地址)，密钥和同一家服务商的校对接口共用（`keys\elevenlabs.key`、`qwen.key`、`gemini.key`），设置里加过同一家的接口时用那个接口的地址；`transcribe` 发一段 wav 返回文字。
+- `core/usage.py`：AI 用量和估算费用。`Meter` 挂在 `Chat` 上（`chat.meter` / `chat.purpose`）按服务商、模型、用途记 token（含命中缓存的），`summary` 存进 `job["usage"]`，`merge` 合并转写和之后翻译的；价格 `PRICES`（元 / 百万 token，设置 `prices` 可改）；按音频时长计费的云端转写用 `add_audio` 记秒数，价格在 `AUDIO_PRICES`（元 / 秒）。
 - `core/deepseek.py`：校对 AI 的全部逻辑（文件名是历史原因）。服务商清单 `PROVIDERS`、接口客户端 `Chat`、大纲和术语提取、分批并发校对、对输出的结构校验和内容校验，以及 Agent 方式用的 `prompt_text` / `parse_reply` / `check_shape`。
 - `core/progress.py`：按历史运行时间估算进度和剩余时间。
 - `core/subtitles.py`：把句子排成字幕条并写出各种格式，包括双语（`render` / `units`）和只要译文。
@@ -64,7 +66,8 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 ## 架构要点
 - **切块**：Qwen 常漏掉块开头的话，所以每块从切点前 3 秒开始，但只保留切点之后的字（按字级时间戳判断归属），全文拼好以后再统一断句。切点放在目标长度附近最安静的 300 毫秒。断句后，前一句没有句末标点、同一个人停顿不到 0.3 秒就接着说的，合成一句（合起来不超过 28 字，`sentences.merge_fragments`）：这类切口多半来自说话人编号短暂跳动。
 - **四种模式和两个开关**：新建页让用户选模式（`cfg["mode"]`）：轻量（主模型换成 0.6B，两个开关和说话人区分都关，只导出 TXT 时连对齐也省掉；`Queue.main` / `Queue.align`）、快速（两个开关都关）、精准（都开，默认）、自定义（自己勾）；前端按模式算出两个开关再调 `start`，旧设置没有 `mode` 时按开关推出来（`store.load_config`）。选了模式但缺校对 AI 密钥或备用模型时，新建页直接提示。新建页的"多模型对照"（`compare`）只决定跑不跑备用模型；"AI 精度优化"（`opt`）决定跑不跑 AI 大纲、Qwen 复核和 AI 校对。两个可以单开，任务里分别记成 `job["compare"]` 和 `job["opt"]`；旧任务没有 `compare` 字段，按 `opt` 算。
-- **多份结果**：每句可能有好几份文字：`qwen`（主结果）、`qwen2`（换了切点再识别一遍，带术语提示，AI 精度优化时才有）、`moss`，以及每个启用的备用模型各一个字段（`mimo` / `whisper`，多模型对照时才有；旧任务里可能还有 `parakeet`，校对页照样显示）。校对 AI 按多数一致来纠错。校对页有几份就列几份给用户对照。
+- **多份结果**：每句可能有好几份文字：`qwen`（主结果）、`qwen2`（换了切点再识别一遍，带术语提示，AI 精度优化时才有）、`moss`，以及每个启用的备用模型各一个字段（`mimo` / `whisper` / 云端的 `scribe` / `bailian` / `gemini`，多模型对照时才有；旧任务里可能还有 `parakeet`，校对页照样显示）。校对 AI 按多数一致来纠错。校对页有几份就列几份给用户对照（名单来自 `config()['backup_names']`）。
+- **云端备用模型**：`models.MODELS` 里带 `cloud` 的条目，`files` 为空，`installed` 看有没有密钥。流水线先在后台线程里把每个句组切成 wav 发出去（`Queue._cloud`，同时 `CLOUD_PAR` 段），和本机备用模型同时跑，最后再挂到句子上；结果按段的起止时间存在 `out_<名字>.json`，接着跑时不重复发（不重复花钱）。出错的段留空写警告，不让任务失败。几份写法都不一致时默认先取云端的（`sentences.EXTRA_ORDER`）。花费记进 `job["usage"]`（用途 `asr`）。实时转写还没接云端。
 - **字幕状态**：`ok` 一致、`keep` 已确认、`fix` 已修正、`ask` 存疑、`raw` 初稿。任何条目用户改过文字（手动填写或采用某个写法）或点了"标为已确认"，就变成 `keep`（以前只有存疑的会变，校对已修正、初稿的条目没法标记）。
 - **历史记录**：`store.list_jobs` 读每个任务的 job.json 做概要；删除只删任务目录（`store.delete_job`），不动源文件和导出的字幕，正在跑的任务不能删。名字旁的笔可以改名（`store.rename_job`）：改的是 `job["name"]`（扩展名沿用），历史页显示、导出字幕的文件名（`subtitles.export` 用它的文件名、仍写在源文件旁边）和交给 AI 的标题都跟着变，导出过的路径（`exports`）清掉。源文件是实时转写的录音（数据目录的 `recordings\`，`store.REC_DIR`）时录音文件一起改名，用这份录音的其他任务（从它重新转写的）`source` 跟着改，重名时报错；用户自己的视频和音频不改名。实时转写的录音名是时间码，主要靠它改成能认的名字。历史页的列按列表实际宽度（container query）逐步收起「处理」「时间」「时长」，缩放比例大时文件名那一栏也留得下。
 - **逐字时间对不上时**：Qwen 漏听一段时，对齐模型会把一串字的时间堆在同一点（常是块开头的 0 秒）。连续 3 个以上长度为 0、时间相同的词当作没有时间（`sentences._collapsed`），这些字按每字 0.2 秒排在最近的有时间的字旁边，任务里加一条警告提醒检查。

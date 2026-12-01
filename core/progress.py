@@ -2,8 +2,10 @@
 import math
 
 # Seconds of fixed start-up per step, then seconds per second of audio. Rates are refined after every run.
-STARTUP = {"extract": 0.3, "vad": 1.0, "qwen": 6.0, "qwen2": 6.0, "mimo": 12.0, "whisper": 3.0, "deepseek": 1.0, "moss": 5.0}
-RATES = {"extract": 0.005, "vad": 0.004, "qwen": 0.22, "qwen2": 0.22, "mimo": 0.75, "whisper": 0.12, "deepseek": 0.15, "moss": 0.12}
+STARTUP = {"extract": 0.3, "vad": 1.0, "qwen": 6.0, "qwen2": 6.0, "mimo": 12.0, "whisper": 3.0, "deepseek": 1.0, "moss": 5.0,
+           "scribe": 2.0, "bailian": 2.0, "gemini": 3.0}
+RATES = {"extract": 0.005, "vad": 0.004, "qwen": 0.22, "qwen2": 0.22, "mimo": 0.75, "whisper": 0.12, "deepseek": 0.15, "moss": 0.12,
+         "scribe": 0.05, "bailian": 0.08, "gemini": 0.15}  # 云端：4 段同时发，按实测 10 分钟 30–120 秒估
 LEARN_MIN_AUDIO = 30.0  # short files are dominated by start-up, so they teach nothing about rates
 SPEECH_GUESS = 0.8  # share of a file assumed to be speech until detection has run
 
@@ -18,7 +20,7 @@ class Tracker:
         guess = duration * SPEECH_GUESS
         self.audio = {
             "extract": duration, "vad": duration, "qwen": guess, "qwen2": guess, "deepseek": guess, "moss": guess * 2,
-            "mimo": guess, "whisper": guess,
+            "mimo": guess, "whisper": guess, "scribe": guess, "bailian": guess, "gemini": guess,
         }
         cur["lanes"] = [{"key": k, "name": k, "pct": 0, "state": "等待"} for k in keys]
 

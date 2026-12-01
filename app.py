@@ -17,7 +17,7 @@ from webview.dom import DOMEventHandler
 
 import queue
 
-from core import bench, deepseek, download, engines, lines, live, live_ai, models, pipeline, runtime, store, subtitles, translate, usage, winpos, words
+from core import bench, cloud_asr, deepseek, download, engines, lines, live, live_ai, models, pipeline, runtime, store, subtitles, translate, usage, winpos, words
 from core.version import VERSION
 
 # 打包成 exe 后，界面文件在 PyInstaller 解出的目录（sys._MEIPASS）里
@@ -698,7 +698,9 @@ class Api:
         cfg["providers"] = [{"key": k, "label": v[0], "url": v[1], "has_key": store.has_key(k)} for k, v in deepseek.PROVIDERS.items()]
         cfg["version"] = VERSION
         cfg["backups_active"] = {lang: [models.MODELS[k]["short"] for k in models.backups_for(cfg, lang)] for lang in ("zh", "ja")}
-        cfg["backups_keys"] = {lang: list(models.backups_for(cfg, lang)) for lang in ("zh", "ja")}  # 估算用时按这些键查速度
+        cfg["backups_keys"] = {lang: list(models.backups_for(cfg, lang)) for lang in ("zh", "ja")}
+        # 校对页逐句列出的备用模型：字段名和显示名（parakeet 是旧任务里才有的）
+        cfg["backup_names"] = [[k, models.MODELS[k]["short"]] for k in models.BACKUPS] + [["parakeet", "Parakeet"]]  # 估算用时按这些键查速度
         cfg["light_ok"] = models.installed(cfg, "qwen06")
         cfg["has_tr_key"] = store.has_key(TR_KEY)
         cfg["tr_engines"] = translate.ENGINES
@@ -828,7 +830,22 @@ class Api:
             "installed": models.installed(cfg, name),
             "size": sum(f["size"] for k, f in m["files"].items() if not Path(cfg[k]).is_file()),
             "use": [lang for lang in m.get("langs", ()) if name in picked.get(lang, [])],
+            "cloud": bool(m.get("cloud")),
         } for name, m in models.MODELS.items()]
+
+    def cloud_key(self, name, key):
+        """保存云端转写的密钥（和同一家服务商的校对接口共用一个密钥文件）。"""
+        if name not in cloud_asr.SERVICES:
+            return {"error": "没有这个云端模型"}
+        if not str(key or "").strip():
+            return {"error": "请先粘贴 API 密钥"}
+        store.set_key(str(key).strip(), cloud_asr.SERVICES[name][0])
+        return {}
+
+    def cloud_key_delete(self, name):
+        if name in cloud_asr.SERVICES:
+            store.delete_key(cloud_asr.SERVICES[name][0])
+        return {}
 
     def sources(self):
         return [{"key": k, "label": v} for k, v in models.SOURCES.items()]

@@ -27,7 +27,9 @@ ON_GPU = re.compile(r"preferred GPU backend|backend=(CUDA|Vulkan)|on gpu|using (
 NAMES = {
     "extract": "提取音频", "vad": "语音检测", "qwen": "Qwen3-ASR", "qwen2": "Qwen3-ASR 复核", "mimo": "MiMo-V2.5-ASR",
     "whisper": "Whisper large-v3", "deepseek": "AI 校对", "moss": "MOSS 说话人",
+    "scribe": "Scribe v2（云端）", "bailian": "百炼 qwen3-asr-flash（云端）", "gemini": "Gemini 3.8 Flash（云端）",
 }
+CLOUD_PAR = 4  # 云端转写同时发几段
 
 
 class Cancelled(Exception):
@@ -332,11 +334,41 @@ class Queue:
                 gs = [g for g in gs if any(s["lang"] in langs for s in g)]
                 plans[name] = (gs, _group_slices(gs, job["duration"]), langs)
                 self.tracker.set_audio(name, sum(b - a for a, b, _ in plans[name][1]))
+            # 云端转写不占显卡：先在后台线程里发出去，和本机备用模型同时跑，最后再一起挂到句子上
+            cloud_res, threads = {}, []
+
+            def run_cloud(name, gslices):
+                try:
+                    cloud_res[name] = self._cloud(cfg, name, d, gslices, job)
+                except BaseException as e:  # noqa: BLE001  取消（Cancelled）也要带回主线程
+                    cloud_res[name] = e
+            for name, (gs, gslices, langs) in plans.items():
+                if gs and models.MODELS[name].get("cloud"):
+                    th = threading.Thread(target=run_cloud, args=(name, gslices), daemon=True)
+                    th.start()
+                    threads.append(th)
             for name, (gs, gslices, langs) in plans.items():
                 if not gs:
                     self.tracker.finish(name, "无此语言", learn=False)
                     continue
+                if models.MODELS[name].get("cloud"):
+                    continue
                 res, _ = self._asr(cfg, name, d, gslices, langs[0] if len(langs) == 1 else "auto")
+                for i, g in enumerate(gs):
+                    found = sentences.attach_backup(g, "".join(s["qwen"] for s in g), res.get(i, "").strip(), langs, name)
+                    self._keep_extras(segs, found, name)
+            for th in threads:
+                th.join()
+            for name, (gs, gslices, langs) in plans.items():
+                if name not in cloud_res:
+                    continue
+                res = cloud_res[name]
+                if isinstance(res, Cancelled):
+                    raise res
+                if isinstance(res, BaseException):  # 云端出意外不让整个任务失败
+                    job["warnings"].append(f"{models.MODELS[name]['short']} 云端转写失败：{str(res)[:160]}")
+                    self.tracker.finish(name, "失败", learn=False)
+                    continue
                 for i, g in enumerate(gs):
                     found = sentences.attach_backup(g, "".join(s["qwen"] for s in g), res.get(i, "").strip(), langs, name)
                     self._keep_extras(segs, found, name)
@@ -624,6 +656,82 @@ class Queue:
         cur["stream"] = [{"t": slices[i][0], "text": texts[i].strip()} for i in sorted(texts)[-6:]]
         self.tracker.finish(key)
         return texts, words
+
+    def _cloud(self, cfg, name, d, slices, job):
+        """云端转写：每个句组切一段 wav 发给云端，几段同时发。返回 {句组序号: 文字}。
+
+        结果按每段的起止时间存在 out_<name>.json，接着跑时同样的段不再发（不重复花钱）。
+        出错的段留空并写进警告，不让整个任务失败；全部失败（多半是密钥或网络）时只警告一次。
+        """
+        import io
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        from . import cloud_asr
+        cache_file = d / f"out_{name}.json"
+        try:
+            cache = json.loads(cache_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cache = {}
+        terms = deepseek.glossary(cfg)
+        title = Path(job["name"]).stem
+        prov, model, _ = cloud_asr.SERVICES[models.MODELS[name]["cloud"]]
+        with wave.open(str(d / "audio.wav")) as w:
+            sr, frames = w.getframerate(), w.readframes(w.getnframes())
+        done, total = 0, sum(b - a for a, b, _ in slices) or 1
+        texts, errors = {}, []
+        todo = []
+        for i, (a, b, _) in enumerate(slices):
+            k = f"{a:.2f}-{b:.2f}"
+            if k in cache:
+                texts[i] = cache[k]
+                done += b - a
+            else:
+                todo.append((i, a, b, k))
+        t = self.tracker
+        t.set(name, 1, "上传中")
+        lock = threading.Lock()
+
+        def one(a, b):
+            seg = frames[int(a * sr) * 2:int(b * sr) * 2]
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as o:
+                o.setnchannels(1)
+                o.setsampwidth(2)
+                o.setframerate(sr)
+                o.writeframes(seg)
+            last = None
+            for _ in range(2):  # 网络抖动重试一次
+                try:
+                    with cloud_asr.client() as c:
+                        return cloud_asr.transcribe(c, cfg, models.MODELS[name]["cloud"], buf.getvalue(), terms, title)
+                except Exception as e:  # noqa: BLE001  网络、接口出的错都只影响这一段
+                    last = e
+            raise last
+
+        with ThreadPoolExecutor(CLOUD_PAR) as ex:
+            futs = {ex.submit(one, a, b): (i, a, b, k) for i, a, b, k in todo}
+            for f in as_completed(futs):
+                self._check()
+                i, a, b, k = futs[f]
+                try:
+                    text, use = f.result()
+                    texts[i] = text
+                    with lock:
+                        cache[k] = text
+                        cache_file.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+                    self.meter.add_audio(prov, model, "asr", b - a, use)
+                except Exception as e:  # noqa: BLE001
+                    errors.append(str(e)[:160])
+                done += b - a
+                t.set(name, min(99, 100 * done / total))
+        label = models.MODELS[name]["short"]
+        if errors and len(errors) == len(todo):
+            job["warnings"].append(f"{label} 云端转写失败，这次没有它的结果：{errors[0]}")
+            t.finish(name, "失败", learn=False)
+        else:
+            if errors:
+                job["warnings"].append(f"{label} 云端转写有 {len(errors)} 段失败，那几句没有它的写法：{errors[0]}")
+            t.finish(name, learn=len(todo) == len(slices))  # 有沿用的段时不拿来估速度
+        return texts
 
     def _apply_edit(self, group, item):
         """Returns the sentences that replace group, keeping the originals if the edit cannot be trusted."""

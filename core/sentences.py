@@ -486,7 +486,9 @@ EXTRA_DUP = 0.6  # 这么多的字已经在前后几句里出现过时，当作�
 EXTRA_NEAR = 2  # 查重时看前后各几句
 WHISPER_JUNK = ("ありがとうございました", "ご視聴", "チャンネル登録")  # Whisper 在没人说话时爱编的句子
 EXTRA_WHY = "Qwen 没有识别出这段，这是其他模型听到的写法。用不上可以删掉。"
-EXTRA_ORDER = ("qwen2",) + models.BACKUPS + ("moss",)  # 几份写法都不一致时，默认文字按这个顺序取
+# 几份写法都不一致时，默认文字按这个顺序取：云端转写实测比本机备用模型准，排在前面
+EXTRA_ORDER = ("qwen2",) + tuple(k for k in models.BACKUPS if models.MODELS[k].get("cloud")) \
+    + tuple(k for k in models.BACKUPS if not models.MODELS[k].get("cloud")) + ("moss",)
 
 
 def extra_spot(segs, before, after, text):

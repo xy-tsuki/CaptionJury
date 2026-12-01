@@ -969,7 +969,7 @@ function drawCmp() {
   drawSub();
   const cands = [];
   const missed = !s.qwen;  // Qwen 没识别出、由其他模型补上的一条
-  const backups = [['mimo', 'MiMo'], ['whisper', 'Whisper'], ['parakeet', 'Parakeet']].filter(([k]) => s[k]);
+  const backups = ((S.cfg && S.cfg.backup_names) || [['mimo', 'MiMo'], ['whisper', 'Whisper'], ['parakeet', 'Parakeet']]).filter(([k]) => s[k]);
   if (s.alt) backups.push(['alt', s.alt_name]);  // 支持多个备用模型之前的旧任务
   const alts = s.alts || [];  // 切块交界处时间对不齐、又听写了一遍的文字，常带着前后句的一部分
   if (backups.length || s.qwen2 || s.moss || missed || alts.length) {
@@ -1369,7 +1369,9 @@ async function renderSettings() {
   const fetchRow = (m) => m.installed ? '' : `<div class="mget" data-get="${m.name}"><select class="field" data-src="${m.name}" aria-label="${esc(m.label)} 下载来源">${srcs.map((s) => `<option value="${s.key}" ${s.key === (S.src || 'hf') ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select><button class="btn" type="button" data-dl="${m.name}" data-label="下载（${bytes(m.size)}）">下载（${bytes(m.size)}）</button><span class="dlst" data-dlst="${m.name}"></span></div>`;
   const LANG = { zh: '中文', ja: '日语' };
   const files = (m) => m.files.map((f) => `<div class="mrow"><span>${m.files.length > 1 ? esc(f.key.replace(/^\w+_/, '')) : '文件'}</span><input class="field mono" data-cfg="${f.key}" value="${esc(f.path)}" aria-label="${esc(m.label)} 路径"><span class="ok${f.ok ? '' : ' bad'}">${f.ok ? '就绪' : '找不到文件'}</span></div>`).join('');
-  const card = (m) => `<div class="mcard"><div class="mhead"><b>${esc(m.label)}</b><span class="state${m.installed ? '' : ' no'}"><i></i>${m.installed ? '已安装' : '未安装'}</span></div><p class="desc">${esc(m.desc)}</p>${fetchRow(m)}${m.role === 'backup' ? `<div class="muse">${m.langs.map((l) => `<label class="check"><input type="checkbox" data-bk="${m.name}" data-lang="${l}" ${m.use.includes(l) ? 'checked' : ''}><span>用于${LANG[l]}</span></label>`).join('')}${m.installed ? '' : '<span class="faint">未安装时不会使用</span>'}</div>` : ''}${files(m)}</div>`;
+  // 云端转写不用下载：显示密钥框（和同一家服务商的校对接口共用密钥）
+  const cloudRow = (m) => `<div class="key"><input class="field mono" type="password" autocomplete="off" style="flex:1;min-width:220px" data-ckey="${m.name}" placeholder="${m.installed ? '已保存，粘贴新密钥可替换' : '粘贴 API 密钥'}" aria-label="${esc(m.label)} 的 API 密钥"><button class="btn" type="button" data-csave="${m.name}">保存</button>${m.installed ? `<button class="btn ghost danger" type="button" data-cdel="${m.name}">删除密钥</button>` : ''}</div>`;
+  const card = (m) => `<div class="mcard"><div class="mhead"><b>${esc(m.label)}</b><span class="state${m.installed ? '' : ' no'}"><i></i>${m.cloud ? (m.installed ? '已填密钥' : '还没填密钥') : m.installed ? '已安装' : '未安装'}</span></div><p class="desc">${esc(m.desc)}</p>${m.cloud ? cloudRow(m) : fetchRow(m)}${m.role === 'backup' ? `<div class="muse">${m.langs.map((l) => `<label class="check"><input type="checkbox" data-bk="${m.name}" data-lang="${l}" ${m.use.includes(l) ? 'checked' : ''}><span>用于${LANG[l]}</span></label>`).join('')}${m.installed ? '' : `<span class="faint">${m.cloud ? '没填密钥时不会使用' : '未安装时不会使用'}</span>`}</div>` : ''}${m.cloud ? '' : files(m)}</div>`;
   const group = (role) => ms.filter((m) => m.role === role).map(card).join('');
   view.innerHTML = `
   <main class="s-grid">
@@ -1421,7 +1423,8 @@ async function renderSettings() {
           <h3>必装</h3>${group('main')}
           <h3>区分说话人</h3>${group('diarize')}
           <h3>轻量模式</h3>${group('light')}
-          <h3>备用模型</h3>${group('backup')}
+          <h3>备用模型</h3>${ms.filter((m) => m.role === 'backup' && !m.cloud).map(card).join('')}
+          <h3>云端转写</h3><p class="desc">当作备用模型用：开启多模型对照时，勾选的云端模型和本机模型一起识别，不占显卡。音频会上传到对应的服务商，按音频时长或用量收费，花费记在历史页。</p>${ms.filter((m) => m.cloud).map(card).join('')}
         </div>
       </section>
       <section class="sec" id="runtime">
@@ -1459,6 +1462,15 @@ async function renderSettings() {
   $$('[data-cfg]').forEach((i) => { i.onchange = async () => { await api().save_config({ [i.dataset.cfg]: i.value }); toast('已保存'); }; });
   $$('[data-src]').forEach((s) => { s.onchange = () => { S.src = s.value; }; });
   watchDownloads();
+  $$('[data-csave]').forEach((b) => { b.onclick = async () => {
+    const r = await api().cloud_key(b.dataset.csave, $(`[data-ckey="${b.dataset.csave}"]`).value.trim());
+    if (r.error) return toast(r.error);
+    toast('密钥已加密保存'); S.cfg = await api().config(); goto('models');
+  }; });
+  $$('[data-cdel]').forEach((b) => { b.onclick = async () => {
+    if (!confirm('这个密钥和同一家服务商的校对接口共用，删掉后那边也会用不了；很多服务商的密钥只显示一次。确定删除吗？')) return;
+    await api().cloud_key_delete(b.dataset.cdel); toast('已删除'); S.cfg = await api().config(); goto('models');
+  }; });
   $$('[data-bk]').forEach((i) => { i.onchange = async () => { await api().set_backup(i.dataset.bk, i.dataset.lang, i.checked); S.cfg = await api().config(); }; });
   $('#bench').onclick = async () => {
     const r = await api().bench_start();

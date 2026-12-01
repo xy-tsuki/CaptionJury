@@ -19,9 +19,17 @@ PRICES = [
     # 免费模型
     ("siliconflow", "GLM-4-9B", (0, 0, 0)),
     ("zhipu", "flash", (0, 0, 0)),
+    # Gemini 3.8 Flash（云端转写）：0.75 / 3.75 美元（2026-12-01 官方价格页；2027-01-01 起翻倍）
+    ("gemini", "3.8-flash", (0.75 * USD, 0.075 * USD, 3.75 * USD)),
 ]
 
-PURPOSE = {"proof": "校对", "outline": "大纲", "terms": "词库", "translate": "翻译", "names": "专有名词",
+# 按音频时长计费的云端转写：(服务商, 模型名里包含的字) -> 元 / 秒
+AUDIO_PRICES = [
+    ("elevenlabs", "scribe", 0.25 / 3600 * USD),  # Scribe v2 $0.20/小时，带词库再 $0.05/小时（2026-12 价格页）
+    ("qwen", "asr", 0.00022),  # 阿里云百炼 qwen3-asr-flash，北京地域 0.00022 元/秒
+]
+
+PURPOSE = {"asr": "云端转写", "proof": "校对", "outline": "大纲", "terms": "词库", "translate": "翻译", "names": "专有名词",
            "tr": "实时译文", "fix": "实时修正", "final": "实时定稿", "sum": "实时纪要", "src": "实时改原文", "draft": "实时草稿译文"}
 
 
@@ -49,30 +57,45 @@ class Meter:
 
     def __init__(self, prior=None, prices=None):
         self.lock = threading.Lock()
-        self.rows = {}  # (provider, model, purpose) -> [请求数, 输入, 命中, 输出]
+        self.rows = {}  # (provider, model, purpose) -> [请求数, 输入, 命中, 输出, 音频秒数]
         self.prices = prices or []
         for r in (prior or {}).get("rows", []):  # 断点续跑、翻译时接着上次的记
-            self.rows[(r["provider"], r["model"], r["purpose"])] = [r["calls"], r["in"], r["hit"], r["out"]]
+            self.rows[(r["provider"], r["model"], r["purpose"])] = [r["calls"], r["in"], r["hit"], r["out"], r.get("sec", 0)]
 
     def add(self, provider, model, purpose, usage):
         inp, hit, out = parse(usage)
         with self.lock:
-            row = self.rows.setdefault((provider or "", model or "", purpose or ""), [0, 0, 0, 0])
+            row = self.rows.setdefault((provider or "", model or "", purpose or ""), [0, 0, 0, 0, 0])
             row[0] += 1
             row[1] += inp
             row[2] += hit
             row[3] += out
+
+    def add_audio(self, provider, model, purpose, seconds, usage=None):
+        """记一次云端转写：按音频秒数计费的（Scribe、百炼）记秒数，按 token 计费的（Gemini）同时记 usage。"""
+        inp, hit, out = parse(usage)
+        with self.lock:
+            row = self.rows.setdefault((provider or "", model or "", purpose or ""), [0, 0, 0, 0, 0])
+            row[0] += 1
+            row[1] += inp
+            row[2] += hit
+            row[3] += out
+            row[4] += seconds
 
     def summary(self):
         """存进任务的样子：每行一个 (服务商, 模型, 用途)，加上合计和估算的钱（元，不认识的模型不算）。"""
         with self.lock:
             rows = []
             total = {"calls": 0, "in": 0, "hit": 0, "out": 0, "yuan": 0.0, "unknown": False}
-            for (p, m, u), (n, i, h, o) in sorted(self.rows.items()):
-                pr = price(p, m, self.prices)
-                yuan = None if pr is None else ((i - h) * pr[0] + h * pr[1] + o * pr[2]) / 1e6
+            for (p, m, u), (n, i, h, o, sec) in sorted(self.rows.items()):
+                per_sec = next((v for ap, part, v in AUDIO_PRICES if ap == p and part in (m or "").lower()), None) if sec else None
+                if per_sec is not None:
+                    yuan = sec * per_sec
+                else:
+                    pr = price(p, m, self.prices)
+                    yuan = None if pr is None else ((i - h) * pr[0] + h * pr[1] + o * pr[2]) / 1e6
                 rows.append({"provider": p, "model": m, "purpose": u, "calls": n, "in": i, "hit": h, "out": o,
-                             "yuan": None if yuan is None else round(yuan, 4)})
+                             "sec": round(sec, 1), "yuan": None if yuan is None else round(yuan, 4)})
                 for k, v in (("calls", n), ("in", i), ("hit", h), ("out", o)):
                     total[k] += v
                 if yuan is None:
@@ -88,9 +111,9 @@ def merge(*summaries):
     m = Meter()
     for s in summaries:
         for r in (s or {}).get("rows", []):
-            row = m.rows.setdefault((r["provider"], r["model"], r["purpose"]), [0, 0, 0, 0])
-            for j, k in enumerate(("calls", "in", "hit", "out")):
-                row[j] += r[k]
+            row = m.rows.setdefault((r["provider"], r["model"], r["purpose"]), [0, 0, 0, 0, 0])
+            for j, k in enumerate(("calls", "in", "hit", "out", "sec")):
+                row[j] += r.get(k, 0)
     return m.summary()
 
 
