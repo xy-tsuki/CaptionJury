@@ -3,6 +3,8 @@ import json
 import os
 import shutil
 import sys
+import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -234,16 +236,32 @@ def new_job_dir():
     return jid, d
 
 
+# 界面的每次调用在各自的线程里跑（pywebview），快速连点时两次保存会同时写同一个任务文件。
+# 加一把锁让读写排队；Windows 上目标文件正被别的进程读着时 replace 会失败，稍等重试几次。
+_JOB_LOCK = threading.RLock()
+
+
 def save_job(job):
     path = JOBS / job["id"] / "job.json"
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(path)
+    data = json.dumps(job, ensure_ascii=False)
+    with _JOB_LOCK:
+        tmp = path.with_name(f"job.{uuid.uuid4().hex[:6]}.tmp")
+        tmp.write_text(data, encoding="utf-8")
+        for k in range(10):
+            try:
+                tmp.replace(path)
+                return
+            except PermissionError:
+                if k == 9:
+                    tmp.unlink(missing_ok=True)
+                    raise
+                time.sleep(0.05)
 
 
 def load_job(jid):
     _ensure()
-    return json.loads((JOBS / jid / "job.json").read_text(encoding="utf-8"))
+    with _JOB_LOCK:
+        return json.loads((JOBS / jid / "job.json").read_text(encoding="utf-8"))
 
 
 BAD_NAME = set('<>:"/\\|?*')
