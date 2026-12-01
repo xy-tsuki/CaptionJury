@@ -42,9 +42,11 @@ ENGINES = {
     "proof": "校对 AI",
     "google": "谷歌翻译",
     "baidu": "百度翻译",
+    "microsoft": "微软翻译",
     "llm": "免费大模型",
-}
-BY_LABEL = {"ai": "AI", "agent": "Agent", "google": "谷歌翻译", "baidu": "百度翻译", "llm": "免费大模型", "keep": "原样保留", "user": "手动"}
+}  # 旧的翻译方式名；现在也可以是 core/engines.py 的编号（api:<id>、free:<服务商>）
+BY_LABEL = {"ai": "AI", "agent": "Agent", "google": "谷歌翻译", "baidu": "百度翻译", "microsoft": "微软翻译", "llm": "免费大模型",
+            "keep": "原样保留", "user": "手动"}
 # 免费大模型（都是 OpenAI 兼容接口，要注册拿 API 密钥，密钥和校对 AI 同一个服务商的共用）：服务商 -> 默认模型。
 # 免费模型的名字和额度常变，设置页可以从接口拉模型列表改选。2026-11-29 用造的句子实测：GLM-4-9B-0414 和
 # glm-4-flash-250414 译得最好、格式都对；Qwen2.5-7B 把拆成两条的句子原样抄回；Hunyuan-MT-7B 不守 JSON 格式；
@@ -429,6 +431,44 @@ class Google:
         """一次翻好几行：用换行连起来发，回来按行拆开。"""
         out = self.request("\n".join(texts), src, tgt).split("\n")
         return out
+
+
+class Microsoft:
+    """微软翻译（Azure AI Translator 官方接口）：要在 Azure 建「翻译」资源拿密钥和区域，免费档（F0）每月 200 万字符。
+    不用 Edge 浏览器那个不要密钥的网页接口：它要冒充浏览器才拿得到授权。"""
+    name, by, chunk = "微软翻译", "microsoft", 4000
+    URL = "https://api.cognitive.microsofttranslator.com/translate"
+    CODES = {"zh": "zh-Hans", "ja": "ja", "en": "en", "auto": ""}
+
+    def __init__(self, key, region="", client=None):
+        if not key:
+            raise ValueError("还没有保存微软翻译的密钥，请先在设置里填写")
+        self.key, self.region = key, region
+        self.client = client or httpx.Client(timeout=30)
+
+    def lines(self, texts, src, tgt):
+        """一次翻好几句：每句一个元素，按顺序回来（不靠换行拆，不会错位）。"""
+        params = {"api-version": "3.0", "to": self.CODES[tgt]}
+        if self.CODES.get(src):
+            params["from"] = self.CODES[src]
+        headers = {"Ocp-Apim-Subscription-Key": self.key, "Content-Type": "application/json"}
+        if self.region:
+            headers["Ocp-Apim-Subscription-Region"] = self.region
+        r = self.client.post(self.URL, params=params, headers=headers, json=[{"Text": t} for t in texts])
+        if r.status_code >= 400:
+            msg = {401: "密钥或区域不对", 403: "免费额度用完了或没有权限", 429: "请求太频繁"}.get(r.status_code, "")
+            raise ValueError(f"微软翻译返回 {r.status_code}" + (f"（{msg}）" if msg else ""))
+        return self.parse(r.json())
+
+    @staticmethod
+    def parse(data):
+        try:
+            return [str(x["translations"][0]["text"]) for x in data]
+        except (KeyError, IndexError, TypeError):
+            raise ValueError("微软翻译返回的内容看不懂") from None
+
+    def request(self, text, src, tgt):
+        return self.lines([text], src, tgt)[0]
 
 
 class Baidu:

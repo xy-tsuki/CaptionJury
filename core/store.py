@@ -35,6 +35,12 @@ DEFAULTS = {
     "proof_provider": "deepseek",
     "proof_url": "https://api.deepseek.com",
     "proof_model": "deepseek-flash",
+    "proof_key": "",  # 上面几项由 proof_engine 和 apis 推出来（engines.apply_proof），不要直接改
+    # 设置页「校对 AI」里加的服务商接口，可以好几个：[{id, name, provider, url, model}]；proof_engine 是校对用哪个
+    # （api:<id>、free:<服务商>、agent），见 core/engines.py
+    "apis": [],
+    "proof_engine": "",
+    "prices": [],  # 覆盖 core/usage.py 的价格表：[[服务商, 模型名里的字, [未命中, 命中, 输出]]]，元 / 百万 token
     "glossary": "",
     # 翻译方式：proof 沿用校对 AI（proof_mode 决定接口还是 Agent），google 谷歌翻译，baidu 百度翻译（密钥存在 keys\baidutr.key）
     "tr_engine": "proof",
@@ -122,6 +128,7 @@ def _ensure():
 
 
 def load_config():
+    from . import engines  # engines 要用 store，放在这里免得循环导入
     _ensure()
     cfg = dict(DEFAULTS)
     if CONFIG.exists():
@@ -136,7 +143,13 @@ def load_config():
         # 有「自动」之前的设置：运行库是引导页按驱动版本替用户选的，改成自动；已有的运行库路径照旧保留
         if "gpu_device" not in saved:
             saved["gpu_backend"] = "auto"
+        engines.migrate(saved)  # 只有一个服务商接口时的旧设置：变成接口列表的第一个
         cfg.update(saved)
+    else:  # 还没有设置文件：默认一个 DeepSeek 接口
+        fresh = {}
+        engines.migrate(fresh)
+        cfg.update(fresh)
+    engines.apply_proof(cfg)
     # 去掉已经不支持的备用模型（Parakeet 在 2026-11-12 去掉了）；某种语言只勾了它的，改回默认
     backups = {}
     for lang, names in (cfg.get("backups") or {}).items():
@@ -150,15 +163,38 @@ def load_config():
 
 def save_config(changes):
     cfg = load_config()
+    changes = _proof_changes(cfg, dict(changes))
     cfg.update({k: v for k, v in changes.items() if k in DEFAULTS})
     CONFIG.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
     return cfg
 
 
+def _proof_changes(cfg, changes):
+    """按旧字段改校对 AI 的（proof_mode / proof_provider / proof_url / proof_model）：转成改 proof_engine 和接口列表，
+    不然读设置时又按 proof_engine 推回去，改了等于没改。"""
+    if "proof_engine" in changes:
+        return changes
+    if changes.get("proof_mode") == "agent":
+        changes["proof_engine"] = "agent"
+    fields = {k[6:]: changes[k] for k in ("proof_provider", "proof_url", "proof_model") if k in changes}
+    eid = cfg.get("proof_engine") or ""
+    if changes.get("proof_mode") == "api" and not eid.startswith("api:") and cfg.get("apis"):
+        eid = changes["proof_engine"] = "api:" + cfg["apis"][0]["id"]
+    if fields and eid.startswith("api:"):
+        apis = [dict(a) for a in cfg.get("apis") or []]
+        for a in apis:
+            if a["id"] == eid[4:]:
+                a.update(fields)
+        changes["apis"] = apis
+    return changes
+
+
 def key_file(provider=None):
     """这个校对接口的密钥文件；不写接口时用设置里当前选的那个。"""
     _ensure()
-    provider = provider or load_config()["proof_provider"]
+    if not provider:
+        cfg = load_config()
+        provider = cfg.get("proof_key") or cfg["proof_provider"]
     if not provider.isalnum():
         raise ValueError("接口名不对")
     return KEYFILE if provider == "deepseek" else HOME / "keys" / f"{provider}.key"

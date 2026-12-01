@@ -14,7 +14,7 @@ import uuid
 import wave
 from pathlib import Path
 
-from . import chunks, deepseek, lines, models, progress, runtime, sentences, speakers, store, subtitles
+from . import chunks, deepseek, lines, models, progress, runtime, sentences, speakers, store, subtitles, usage
 
 NO_WINDOW = 0x08000000
 PUNCT = re.compile(r"[\s\W_]+", re.UNICODE)
@@ -288,6 +288,8 @@ class Queue:
             keys.append("qwen2")
             keys.append("deepseek")
         self.job = job
+        # AI 用量：接着跑时接着上次的记（沿用的步骤不发请求，不会重复算）
+        self.meter = usage.Meter(store.load_job(resume).get("usage") if resume else None, cfg.get("prices"))
         store.save_job(job)  # 先存一份：程序中途被关掉，历史页也能看到它、接着跑
         self._pick_runtime(cfg, job)
         rates = cfg.get("speed_rt", {}).get(self.rt["key"] + ("_light" if light else "")) or (cfg["speed"] if self.rt["gpu"] and not light else {})
@@ -363,6 +365,8 @@ class Queue:
             s["ct"] = [round(t[0], 2) if t else None for t in s.pop("times", None) or []]
             s.pop("spoken_end", None)
         lines.ensure(job)  # 校对页按导出的每条字数拆好
+        if self.meter.rows:
+            job["usage"] = self.meter.summary()
         store.save_job(job)  # 先存一份，导出出错也不丢结果
         job["written"] = subtitles.export(job, formats)
         moved = [p for p in job["written"] if Path(p).parent != Path(job["source"]).parent]
@@ -662,7 +666,7 @@ class Queue:
         key = store.get_key()
         if not key:
             raise RuntimeError(f"没有保存 {deepseek.label(cfg)} 的密钥，请先在设置里填写")
-        return deepseek.Chat(cfg, key)
+        return usage.attach(deepseek.Chat(cfg, key), self.meter, step)
 
     def _wait_agent(self, step, prompt):
         """暂停在这一步，等用户把 Agent 的回复粘贴回来（app 里校验过格式）。"""

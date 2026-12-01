@@ -469,6 +469,10 @@ mark:empty{display:none}
 .state.no i{background:transparent;border:1px solid var(--line2)}
 .state.no{color:var(--fg3)}
 .mcard .desc{margin:4px 0 6px;font-size:12.5px}
+.apis{display:flex;flex-direction:column;gap:8px}
+.apicard{display:flex;flex-direction:column;gap:12px;padding-bottom:14px}
+.apihead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.apihead b{font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .muse{display:flex;flex-wrap:wrap;align-items:center;gap:2px 22px;margin-bottom:4px}
 .muse .faint{font-size:12px}
 .mrow{display:grid;grid-template-columns:90px minmax(0,1fr) 84px;gap:12px;align-items:center;min-height:46px;border-top:1px solid var(--line)}

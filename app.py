@@ -17,7 +17,7 @@ from webview.dom import DOMEventHandler
 
 import queue
 
-from core import bench, deepseek, download, lines, live, live_ai, models, pipeline, runtime, store, subtitles, translate, winpos, words
+from core import bench, deepseek, download, engines, lines, live, live_ai, models, pipeline, runtime, store, subtitles, translate, usage, winpos, words
 from core.version import VERSION
 
 # 打包成 exe 后，界面文件在 PyInstaller 解出的目录（sys._MEIPASS）里
@@ -91,6 +91,15 @@ class _Stop(Exception):
     """用户取消了翻译。"""
 
 
+def tr_eid(cfg, engine):
+    """校对页翻译方式 -> engines 编号：proof 跟着校对 AI 走；旧设置的 llm 是免费大模型。"""
+    if engine == "proof":
+        return cfg.get("proof_engine") or "agent"
+    if engine == "llm":
+        return "free:" + (cfg.get("tr_llm_provider") if cfg.get("tr_llm_provider") in translate.FREE_LLM else "siliconflow")
+    return engine
+
+
 def llm_cfg(cfg):
     """免费大模型翻译用的接口设置：把校对 AI 的服务商、地址和模型换成设置里选的免费大模型。"""
     p = cfg.get("tr_llm_provider") if cfg.get("tr_llm_provider") in translate.FREE_LLM else "siliconflow"
@@ -159,21 +168,17 @@ class Translator:
             return "正在翻译，结束后再试"
         cfg = store.load_config()
         engine = engine or cfg.get("tr_engine", "proof")
-        if engine not in translate.ENGINES:
-            return "不认识这个翻译方式"
-        if engine == "proof" and cfg.get("proof_mode") != "agent" and not store.has_key():
-            return f"还没有保存 {deepseek.label(cfg)} 的密钥，请先在设置里填写，或者换成免费翻译接口"
-        if engine == "baidu" and not store.has_key(TR_KEY):
-            return "还没有保存百度翻译的 APP ID 和密钥，请先在设置的「翻译」里填写"
-        if engine == "llm" and not store.has_key(llm_cfg(cfg)["proof_provider"]):
-            return f"还没有保存 {deepseek.label(llm_cfg(cfg))} 的 API 密钥，请先在设置的「翻译」里填写"
+        eid = tr_eid(cfg, engine)
+        if not (eid == "agent" or eid in engines.MT or engines.find(cfg, eid)):
+            return "选的翻译方式不存在了，请重新选一个"
+        if eid != "agent" and not engines.has_key(cfg, eid):
+            return f"还没有保存 {engines.label(cfg, eid)} 的密钥，请先在设置里填写，或者换一个翻译方式"
         job = store.load_job(jid)
         todo = translate.pick(job["segments"], target, only, set(ids) if ids else None)
         if not todo:
             return "没有需要翻译的句子"
         self.cancel = False
-        label = (deepseek.label(cfg) if engine == "proof" else deepseek.label(llm_cfg(cfg)) if engine == "llm"
-                 else translate.ENGINES[engine])
+        label = engines.label(cfg, eid)
         self.state = {"running": True, "jid": jid, "done": 0, "total": len(todo), "engine": label, "error": None, "result": None}
         threading.Thread(target=self._run, args=(jid, target, todo, engine, cfg, only == "all"), daemon=True).start()
         return None
@@ -200,27 +205,24 @@ class Translator:
             self.state.update(done=done, total=total)
 
         chat = None
+        meter = usage.Meter(prices=cfg.get("prices"))
         try:
-            if engine == "proof":
-                agent = cfg.get("proof_mode") == "agent"
-                chat = self if agent else deepseek.Chat(cfg, store.get_key())
+            eid = tr_eid(cfg, engine)
+            if eid == "agent":
+                chat = self
                 stats = translate.run(job, cfg, target, "proof", todo, chat=chat, cache=(read, write), check=self.check,
-                                      report=report, by="agent" if agent else "ai", fresh=fresh)
-            elif engine == "llm":  # 免费大模型：和校对 AI 同一套提示词，只是换了服务商和模型，每批少一点
-                lc = llm_cfg(cfg)
-                chat = deepseek.Chat(lc, store.get_key(lc["proof_provider"]))
-                chat.max_tokens = translate.LLM_MAX_TOKENS
-                stats = translate.run(job, lc, target, "proof", todo, chat=chat, cache=(read, write), check=self.check,
-                                      report=report, by="llm", batch=translate.LLM_BATCH, fresh=fresh)
-            else:
-                if engine == "baidu":
-                    appid, _, secret = (store.get_key(TR_KEY) or "").partition("\n")
-                    eng = translate.Baidu(appid.strip(), secret.strip())
-                else:
-                    eng = translate.Google()
+                                      report=report, by="agent", fresh=fresh)
+            elif eid in engines.MT:
+                eng = engines.make_mt(eid, 30)
                 with eng.client:
                     stats = translate.run(job, cfg, target, eng, todo, check=self.check, report=report)
-            self._merge(jid, job, target)
+            else:  # 服务商接口或免费大模型：同一套提示词；免费模型每批少一点
+                free = engines.find(cfg, eid)["free"]
+                chat = usage.attach(engines.make_chat(cfg, eid, 900), meter, "translate")
+                stats = translate.run(job, engines.chat_cfg(cfg, eid), target, "proof", todo, chat=chat, cache=(read, write),
+                                      check=self.check, report=report, by="llm" if free else "ai",
+                                      batch=translate.LLM_BATCH if free else translate.AI_BATCH, fresh=fresh)
+            self._merge(jid, job, target, meter.summary() if meter.rows else None)
             self.state["result"] = stats
         except _Stop:
             self.state["error"] = None
@@ -233,7 +235,7 @@ class Translator:
             self.state["running"] = False
 
     @staticmethod
-    def _merge(jid, done, target):
+    def _merge(jid, done, target, used=None):
         """把译文写进最新的任务：按句子（几条的编号和原文都一样）对上才写。"""
         fields = ("tr", "tr_by", "tr_st", "tr_src", "tr_why", "tr_whole")
         got = {}
@@ -249,6 +251,8 @@ class Translator:
                         s.pop(k, None)
                     s.update(f)
         job["tr_lang"] = target
+        if used:  # 这次翻译的 AI 用量加进任务的合计
+            job["usage"] = usage.merge(job.get("usage"), used)
         store.save_job(job)
 
 
@@ -692,7 +696,82 @@ class Api:
         cfg["tr_engines"] = translate.ENGINES
         cfg["free_llm"] = [{"key": k, "label": deepseek.PROVIDERS[k][0], "model": m, "has_key": store.has_key(k)}
                            for k, m in translate.FREE_LLM.items()]
+        # 设置页「校对 AI」的接口列表，以及各处选择框能选的（接口、免费大模型、免费翻译接口、Agent）
+        cfg["apis"] = [dict(a, has_key=store.has_key(engines.key_name(a)), label=engines.api_label(a)) for a in cfg["apis"]]
+        cfg["choices"] = engines.choices(cfg, mt=True, agent=True)
+        cfg["has_ms_key"] = store.has_key(engines.MS_KEY)
         return cfg
+
+    # ---------- 校对 AI 的接口列表（core/engines.py） ----------
+    def api_save(self, a):
+        """新加或修改一个服务商接口。服务商没选时按地址认；地址没填时用服务商预置的。返回新的接口列表。"""
+        cfg = store.load_config()
+        apis = [dict(x) for x in cfg["apis"]]
+        a = {k: str((a or {}).get(k) or "").strip() for k in ("id", "name", "provider", "url", "model")}
+        if not a["provider"] or a["provider"] not in deepseek.PROVIDERS:
+            a["provider"] = engines.guess_provider(a["url"])
+        if not a["url"]:
+            a["url"] = deepseek.PROVIDERS[a["provider"]][1]
+        if not a["url"]:
+            return {"error": "自定义接口要填接口地址"}
+        old = next((x for x in apis if x["id"] == a["id"]), None)
+        if old:
+            old.update({k: v for k, v in a.items() if k != "id"})
+        else:
+            a["id"] = engines.new_id()
+            apis.append(a)
+        store.save_config({"apis": apis})
+        return {"id": a["id"], "apis": self.config()["apis"]}
+
+    def api_delete(self, aid):
+        cfg = store.load_config()
+        apis = [x for x in cfg["apis"] if x["id"] != aid]
+        if not apis:
+            return {"error": "至少留一个接口"}
+        changes = {"apis": apis}
+        if cfg.get("proof_engine") == "api:" + aid:  # 校对正用着它：换成剩下的第一个
+            changes["proof_engine"] = "api:" + apis[0]["id"]
+        store.save_config(changes)
+        return {}
+
+    def api_key(self, aid, key):
+        """保存某个接口的密钥（同一家服务商的几个接口共用）。aid 是 free:<服务商> 时存免费大模型的。"""
+        cfg = store.load_config()
+        f = engines.find(cfg, aid if ":" in aid else "api:" + aid)
+        if f is None:
+            return {"error": "接口不存在"}
+        if not str(key or "").strip():
+            return {"error": "请先粘贴 API 密钥"}
+        store.set_key(str(key), f["key"])
+        return {}
+
+    def api_key_delete(self, aid):
+        cfg = store.load_config()
+        f = engines.find(cfg, aid if ":" in aid else "api:" + aid)
+        if f:
+            store.delete_key(f["key"])
+
+    def api_models(self, aid):
+        """这个接口能用的模型列表。"""
+        cfg = store.load_config()
+        eid = aid if ":" in aid else "api:" + aid
+        f = engines.find(cfg, eid)
+        key = f and store.get_key(f["key"])
+        if not key:
+            return {"error": "还没有保存密钥"}
+        try:
+            return {"models": deepseek.test(engines.chat_cfg(cfg, eid), key)}
+        except Exception as e:
+            return {"error": str(e)[:200]}
+
+    def set_ms_key(self, key, region):
+        if not str(key or "").strip():
+            return {"error": "请先粘贴密钥"}
+        store.set_key(str(key).strip() + "\n" + str(region or "").strip(), engines.MS_KEY)
+        return {}
+
+    def delete_ms_key(self):
+        store.delete_key(engines.MS_KEY)
 
     def save_config(self, changes):
         store.save_config(changes)

@@ -45,7 +45,7 @@ const agentMode = () => S.cfg && S.cfg.proof_mode === 'agent';
 function proofName() {
   if (!S.cfg) return '校对 AI';
   if (agentMode()) return '你的 Agent';
-  const p = (S.cfg.providers || []).find((x) => x.key === S.cfg.proof_provider);
+  const p = (S.cfg.choices || []).find((x) => x.id === S.cfg.proof_engine);
   return p ? p.label.replace(/（.*）$/, '') : '校对 AI';
 }
 
@@ -668,27 +668,37 @@ function trGroups() {
   return out;
 }
 
-/* 免费大模型：设置里选的那家 */
-function freeLlm() {
-  const list = (S.cfg && S.cfg.free_llm) || [];
-  return list.find((x) => x.key === S.cfg.tr_llm_provider) || list[0] || { key: 'siliconflow', label: '硅基流动', model: '', has_key: false };
+/* 翻译方式：proof 跟着校对 AI；旧设置的 llm 是免费大模型；其余是 engines 的编号 */
+function trEid(k) {
+  if (!S.cfg) return k;
+  if (k === 'proof') return S.cfg.proof_engine || 'agent';
+  if (k === 'llm') return 'free:' + (S.cfg.tr_llm_provider || 'siliconflow');
+  return k;
 }
 
 function trEngineName(k) {
-  if (k === 'proof') return `校对 AI · ${proofName()}`;
-  if (k === 'baidu') return '百度翻译' + (S.cfg && S.cfg.has_tr_key ? '' : '（还没填密钥）');
-  if (k === 'llm') { const f = freeLlm(); return `免费大模型 · ${f.label}` + (f.has_key ? '' : '（还没填密钥）'); }
-  return '谷歌翻译';
+  const id = trEid(k);
+  const c = ((S.cfg && S.cfg.choices) || []).find((x) => x.id === id);
+  const name = c ? c.label.replace(/（.*）$/, '') + (c.ok ? '' : '（还没填密钥）') : '（已删除的接口）';
+  return k === 'proof' ? `跟着校对 AI · ${name}` : name;
 }
 
-const TR_DESC = {
-  proof: () => (agentMode()
-    ? '会给出提示词，复制给你的 Agent，再把回复粘贴回来。沿用这次转写的大纲、词库和文件名，人名和术语前后一致。'
-    : `沿用这次转写的大纲、词库和文件名，人名和术语前后一致，并按拆好的条数分段。会把字幕文字发给 ${proofName()}。`),
-  google: () => '免费、不用密钥。不是官方接口，可能限流；在中国大陆一般要能访问谷歌。词库里的词原样保留，没保住的标成存疑。会把字幕文字发给谷歌。',
-  baidu: () => '要在设置里填百度翻译开放平台的 APP ID 和密钥，中国大陆能直接用，个人认证后每月有免费额度。词库里的词原样保留，没保住的标成存疑。',
-  llm: () => `硅基流动、智谱都有免费的小模型（注册拿 API 密钥，中国大陆能直接用）。和校对 AI 用同一套提示词，沿用大纲和词库、按条分段，比谷歌、百度更懂上下文；小模型偶尔漏句，漏掉的会再要一次。会把字幕文字发给${freeLlm().label}。`,
-};
+function trDesc(k) {
+  const id = trEid(k);
+  if (id === 'agent') return '会给出提示词，复制给你的 Agent，再把回复粘贴回来。沿用这次转写的大纲、词库和文件名，人名和术语前后一致。';
+  if (id === 'google') return '免费、不用密钥。不是官方接口，可能限流；在中国大陆一般要能访问谷歌。词库里的词原样保留，没保住的标成存疑。';
+  if (id === 'microsoft') return '要在设置里填 Azure 翻译的密钥和区域，免费档每月 200 万字符。词库里的词原样保留，没保住的标成存疑。';
+  if (id === 'baidu') return '要在设置里填百度翻译开放平台的 APP ID 和密钥，中国大陆能直接用，每月有免费额度。词库里的词原样保留，没保住的标成存疑。';
+  if (id.startsWith('free:')) return '免费小模型：和校对 AI 用同一套提示词，沿用大纲和词库、按条分段，比谷歌、百度更懂上下文；不认识专有名词，偶尔漏句（漏掉的会再要一次）。';
+  return `沿用这次转写的大纲、词库和文件名，人名和术语前后一致，并按拆好的条数分段。会把字幕文字发给 ${trEngineName(k)}。`;
+}
+
+const trSel = (k) => (k === 'llm' ? trEid(k) : k);  // 旧设置的 llm 在选择框里显示成对应的免费大模型
+
+function trNeedsKey(k) {
+  const c = ((S.cfg && S.cfg.choices) || []).find((x) => x.id === trEid(k));
+  return !c || !c.ok;
+}
 
 function drawTrMenu() {
   const pop = $('#trpop');
@@ -707,8 +717,8 @@ function drawTrMenu() {
   const busy = S.trRunning ? 'disabled' : '';
   pop.innerHTML = `
     <div class="lab"><span>翻成</span><div class="seg small" role="group" aria-label="目标语言">${Object.entries(TR_LANG).map(([k, l]) => `<button type="button" class="${target === k ? 'on' : ''}" aria-pressed="${target === k}" data-trt="${k}">${l}</button>`).join('')}</div></div>
-    <label class="lab"><span>翻译方式</span><select class="field" id="treng">${Object.keys(TR_DESC).map((k) => `<option value="${k}" ${k === eng ? 'selected' : ''}>${esc(trEngineName(k))}</option>`).join('')}</select></label>
-    <p>${esc(TR_DESC[eng]())}${(eng === 'baidu' && !S.cfg.has_tr_key) || (eng === 'llm' && !freeLlm().has_key) ? ' <a class="ilink" href="#settings">去设置</a>' : ''}</p>
+    <label class="lab"><span>翻译方式</span><select class="field" id="treng">${['proof'].concat((S.cfg.choices || []).map((x) => x.id)).map((k) => `<option value="${k}" ${k === trSel(eng) ? 'selected' : ''}>${esc(trEngineName(k))}</option>`).join('')}</select></label>
+    <p>${esc(trDesc(eng))}${trNeedsKey(eng) ? ' <a class="ilink" href="#settings">去设置</a>' : ''}</p>
     <p>已经是${TR_LANG[target]}的句子原样保留，不送去翻译。</p>
     ${switching
     ? `<button class="btn sm solid" type="button" data-tro="all" ${busy}>全部改翻成${TR_LANG[target]}</button>`
@@ -1349,38 +1359,34 @@ async function renderSettings() {
     <nav class="s-nav" aria-label="设置分类"><a href="#settings" data-j="api">校对 AI</a><a href="#settings" data-j="trs">翻译</a><a href="#settings" data-j="models">本地模型</a><a href="#settings" data-j="runtime">运行环境</a><a href="#settings" data-j="terms">校对术语</a></nav>
     <div class="s-main" id="smain">
       <section class="sec" id="api">
-        <div><h2>校对 AI</h2><p class="desc">开启 AI 精度优化时用来写大纲和逐句校对。只发送识别出的文字，音视频不会上传。</p></div>
+        <div><h2>校对 AI</h2><p class="desc">开启 AI 精度优化时用来写大纲和逐句校对。只发送识别出的文字，音视频不会上传。这里加的服务商接口和免费大模型，在实时页、校对页翻译的选择框里都能选：比如加一个便宜快的 DeepSeek 做日常校对和翻译，再加一个更强的 Gemini 留给要求高的地方。</p></div>
         <div class="stack">
-          <div class="lab"><span>校对方式</span><div class="seg" role="group" aria-label="校对方式">
-            <button type="button" class="${agentMode() ? '' : 'on'}" data-pm="api">服务商接口（API 密钥）</button><button type="button" class="${agentMode() ? 'on' : ''}" data-pm="agent">复制给 Agent（订阅制）</button>
-          </div></div>
-          ${agentMode() ? `<p class="desc">适合已经订阅了 Claude、ChatGPT、Gemini 等、但没有 API 密钥的情况。跑到 AI 精度优化时转写会暂停，进度页给出提示词：复制给 Agent，等它回复完，把回复整段粘贴回来，程序会自动识别。每个文件要复制粘贴两次（先写大纲，再逐句校对），也可以跳过其中一步。</p>` : `
-          <div class="two">
-            <label class="lab"><span>服务商</span><select class="field" id="prov">${c.providers.map((p) => `<option value="${p.key}" ${p.key === c.proof_provider ? 'selected' : ''}>${esc(p.label)}${p.has_key ? '（已保存密钥）' : ''}</option>`).join('')}</select></label>
-            <label class="lab"><span>接口地址（OpenAI 兼容格式）</span><input class="field mono" data-cfg="proof_url" value="${esc(c.proof_url)}" placeholder="https://…/v1"></label>
-          </div>
-          <div class="lab"><span>API 密钥</span>
-            <div class="key">
-              <input class="field mono" id="key" type="password" autocomplete="off" style="flex:1;min-width:220px" placeholder="${c.has_key ? '已保存，粘贴新密钥可替换' : '粘贴 API 密钥'}" aria-label="API 密钥">
-              <button class="btn" type="button" id="ksave">保存</button>
-              ${c.has_key ? '<button class="btn ghost danger" type="button" id="kdel">删除</button>' : ''}
-            </div>
-          </div>
-          <p class="lock">${I.lock}<span>${c.has_key ? '密钥已用 Windows DPAPI 加密保存，只有当前 Windows 账户能解开。每个服务商的密钥分开保存。' : '保存后用 Windows DPAPI 加密，只有当前 Windows 账户能解开。'}</span></p>
-          <div class="lab"><span>模型</span>
-            <div class="key"><select class="field mono" id="pmodel" style="flex:1;min-width:220px" ${c.has_key ? '' : 'disabled'}><option>${c.has_key ? '正在获取模型列表…' : '保存密钥后从接口获取'}</option></select><button class="btn" type="button" id="mrefresh" ${c.has_key ? '' : 'disabled'}>刷新列表</button></div>
-            <span class="faint small" id="mstat"></span>
-          </div>`}
+          <label class="lab"><span>文件转写的校对用</span><select class="field" id="peng">${engOpts(c.choices.filter((x) => x.kind !== 'mt'), c.proof_engine)}</select></label>
+          ${agentMode() ? '<p class="desc">复制给 Agent：适合订阅了 Claude、ChatGPT、Gemini 等、但没有 API 密钥的情况。跑到 AI 精度优化时转写会暂停，进度页给出提示词：复制给 Agent，等它回复完，把回复整段粘贴回来。每个文件要复制粘贴两次（先写大纲，再逐句校对），也可以跳过其中一步。实时转写等不及粘贴，用不了这种方式。</p>' : ''}
+          <h3>服务商接口</h3>
+          <div class="apis">${c.apis.map(apiCard).join('')}</div>
+          <div><button class="btn" type="button" id="apiadd">＋ 添加接口</button> <span class="faint small">填接口地址会自动认出是哪家；同一家服务商的几个接口（比如两个模型）共用一个密钥。</span></div>
+          <h3>免费大模型</h3>
+          <p class="desc">硅基流动、智谱都有免费的小模型，注册拿 API 密钥，中国大陆能直接用。不认识游戏名、店名这类专有名词，适合要求不高、量大的地方。</p>
+          ${c.free_llm.map((f) => `<div class="lab"><span>${esc(f.label)} · ${esc(f.model)}</span><div class="key">
+            <input class="field mono" type="password" autocomplete="off" style="flex:1;min-width:220px" data-freekey="${f.key}" placeholder="${f.has_key ? '已保存，粘贴新密钥可替换' : '粘贴 API 密钥'}" aria-label="${esc(f.label)} 的 API 密钥">
+            <button class="btn" type="button" data-freesave="${f.key}">保存</button>${f.has_key ? `<button class="btn ghost danger" type="button" data-freedel="${f.key}">删除</button>` : ''}</div></div>`).join('')}
+          <p class="lock">${I.lock}<span>密钥都用 Windows DPAPI 加密保存，只有当前 Windows 账户能解开。</span></p>
         </div>
       </section>
       <section class="sec" id="trs">
-        <div><h2>翻译</h2><p class="desc">在校对页把字幕翻成中文或日语（只做中译日、日译中），对照修改后导出双语字幕。这里选默认的翻译方式，校对页也可以临时换。</p></div>
+        <div><h2>翻译</h2><p class="desc">在校对页把字幕翻成中文、日语，或中日互译（日语句子翻成中文、中文句子翻成日语，每条都有双语），对照修改后导出双语字幕。这里选默认的翻译方式，校对页也可以临时换。</p></div>
         <div class="stack">
-          <div class="lab"><span>翻译方式</span><div class="seg" role="group" aria-label="翻译方式">
-            ${[['proof', '沿用校对 AI'], ['llm', '免费大模型'], ['google', '谷歌翻译'], ['baidu', '百度翻译']].map(([k, l]) => `<button type="button" class="${(c.tr_engine || 'proof') === k ? 'on' : ''}" data-tre="${k}">${l}</button>`).join('')}
-          </div></div>
-          <p class="desc">${esc(TR_DESC[c.tr_engine || 'proof']())}</p>
-          ${(c.tr_engine || 'proof') === 'baidu' ? `
+          <label class="lab"><span>默认翻译方式</span><select class="field" id="treng">${engOpts([{ id: 'proof', label: `跟着校对 AI（现在是 ${proofName()}）`, ok: true }].concat(c.choices), c.tr_engine === 'llm' ? 'free:' + (c.tr_llm_provider || 'siliconflow') : (c.tr_engine || 'proof'))}</select></label>
+          <p class="desc">AI（服务商接口、免费大模型、Agent）会沿用这次转写的大纲、词库和文件名，人名和术语前后一致，并按拆好的条数分段。谷歌、微软、百度不看上下文、不认词库：词库里的词会原样保留在译文里，没保住的标成存疑。</p>
+          <div class="lab"><span>微软翻译（Azure AI Translator）的密钥和区域</span>
+            <div class="key">
+              <input class="field mono" id="msid" type="password" autocomplete="off" style="flex:2;min-width:200px" placeholder="${c.has_ms_key ? '已保存，填新的可替换' : '密钥'}" aria-label="微软翻译密钥">
+              <input class="field mono" id="msreg" autocomplete="off" style="flex:1;min-width:110px" placeholder="区域，如 eastasia" aria-label="区域">
+              <button class="btn" type="button" id="mssave">保存</button>${c.has_ms_key ? '<button class="btn ghost danger" type="button" id="msdel">删除</button>' : ''}
+            </div>
+            <span class="faint small">在 Azure 门户建一个「翻译」资源，选免费档（F0，每月 200 万字符），在「密钥和终结点」里拿密钥和位置（区域）。</span>
+          </div>
           <div class="lab"><span>百度翻译开放平台（fanyi-api.baidu.com）的 APP ID 和密钥</span>
             <div class="key">
               <input class="field mono" id="trid" autocomplete="off" style="flex:1;min-width:160px" placeholder="${c.has_tr_key ? '已保存，填新的可替换' : 'APP ID'}" aria-label="APP ID">
@@ -1388,26 +1394,8 @@ async function renderSettings() {
               <button class="btn" type="button" id="trksave">保存</button>
               ${c.has_tr_key ? '<button class="btn ghost danger" type="button" id="trkdel">删除</button>' : ''}
             </div>
+            <span class="faint small">在控制台开通「通用文本翻译」后能拿到，个人认证后每月有免费额度。</span>
           </div>
-          <p class="lock">${I.lock}<span>${c.has_tr_key ? 'APP ID 和密钥已用 Windows DPAPI 加密保存，只有当前 Windows 账户能解开。' : '保存后用 Windows DPAPI 加密，只有当前 Windows 账户能解开。'}在控制台开通「通用文本翻译」后能拿到 APP ID 和密钥。</span></p>` : ''}
-          ${(c.tr_engine || 'proof') === 'llm' ? (() => {
-    const f = freeLlm();
-    return `
-          <div class="two">
-            <label class="lab"><span>服务商</span><select class="field" id="llmprov">${c.free_llm.map((x) => `<option value="${x.key}" ${x.key === f.key ? 'selected' : ''}>${esc(x.label)}${x.has_key ? '（已保存密钥）' : ''}</option>`).join('')}</select></label>
-            <label class="lab"><span>模型（留空用默认的 ${esc(f.model)}）</span><input class="field mono" id="llmmodel" list="llmlist" value="${esc(c.tr_llm_model || '')}" placeholder="${esc(f.model)}"><datalist id="llmlist"></datalist></label>
-          </div>
-          <div class="lab"><span>${esc(f.label)} 的 API 密钥（和校对 AI 选同一家时共用）</span>
-            <div class="key">
-              <input class="field mono" id="llmkey" type="password" autocomplete="off" style="flex:1;min-width:220px" placeholder="${f.has_key ? '已保存，粘贴新密钥可替换' : '粘贴 API 密钥'}" aria-label="API 密钥">
-              <button class="btn" type="button" id="llmksave">保存</button>
-              ${f.has_key ? '<button class="btn ghost danger" type="button" id="llmkdel">删除</button><button class="btn ghost" type="button" id="llmlistbtn">获取模型列表</button>' : ''}
-            </div>
-            <span class="faint small" id="llmstat"></span>
-          </div>
-          <p class="lock">${I.lock}<span>密钥用 Windows DPAPI 加密保存。免费模型的名字和额度常有变化，以服务商控制台标着「免费」的为准；拿不准就点「获取模型列表」挑一个。</span></p>`;
-  })() : ''}
-          ${['google', 'baidu'].includes(c.tr_engine) ? '<p class="faint small">谷歌、百度不看上下文、不认词库：词库里的词会原样保留在译文里，没保住的标成存疑。校对 AI 和免费大模型会沿用大纲和词库，人名和术语更一致。</p>' : ''}
         </div>
       </section>
       <section class="sec" id="models">
@@ -1469,72 +1457,95 @@ async function renderSettings() {
       + `<p style="margin-top:8px">按现在的设置会用：<b>${esc(r.chosen)}</b></p>`;
   };
   $$('[data-back]').forEach((b) => { b.onclick = async () => { await api().save_config({ gpu_backend: b.dataset.back }); showSys(b.dataset.back); renderSettings(); }; });
-  $$('[data-pm]').forEach((b) => { b.onclick = async () => { await api().save_config({ proof_mode: b.dataset.pm }); renderSettings(); }; });
-  $$('[data-tre]').forEach((b) => { b.onclick = async () => { await api().save_config({ tr_engine: b.dataset.tre }); S.trEngine = null; await renderSettings(); $('#trs').scrollIntoView(); }; });
-  if ($('#trksave')) $('#trksave').onclick = async () => {
+  const goto = async (id) => { await renderSettings(); $('#' + id).scrollIntoView(); };
+  $('#peng').onchange = async (e) => { await api().save_config({ proof_engine: e.target.value }); goto('api'); };
+  $('#treng').onchange = async (e) => { await api().save_config({ tr_engine: e.target.value }); S.trEngine = null; goto('trs'); };
+  $('#apiadd').onclick = async () => {
+    const r = await api().api_save({ provider: 'deepseek', name: '', url: '', model: '' });
+    if (r.error) return toast(r.error);
+    S.apiOpen = r.id; goto('api');
+  };
+  $$('[data-apiedit]').forEach((b) => { b.onclick = () => { S.apiOpen = S.apiOpen === b.dataset.apiedit ? null : b.dataset.apiedit; goto('api'); }; });
+  $$('.apicard[data-aid]').forEach((card) => {
+    const id = card.dataset.aid;
+    const val = (k) => { const el = $(`[data-af="${k}"]`, card); return el ? el.value.trim() : ''; };
+    const save = async (patch) => {
+      const r = await api().api_save(Object.assign({ id, name: val('name'), provider: val('provider'), url: val('url'), model: val('model') }, patch));
+      if (r.error) return toast(r.error);
+      toast('已保存');
+      goto('api');
+    };
+    // 换服务商时地址换成它预置的；改地址时按地址重新认服务商
+    $$('[data-af]', card).forEach((el) => {
+      el.onchange = () => save(el.dataset.af === 'provider' ? { url: '' } : el.dataset.af === 'url' ? { provider: '' } : {});
+    });
+    const on = (sel, fn) => { const el = $(sel, card); if (el) el.onclick = fn; };
+    on('[data-akey]', async () => {
+      const r = await api().api_key(id, $('[data-akeyin]', card).value.trim());
+      if (r.error) return toast(r.error);
+      toast('密钥已加密保存'); goto('api');
+    });
+    on('[data-akeydel]', async () => { await api().api_key_delete(id); toast('密钥已删除'); goto('api'); });
+    on('[data-adel]', async () => {
+      const r = await api().api_delete(id);
+      if (r.error) return toast(r.error);
+      goto('api');
+    });
+    on('[data-alist]', async () => {
+      const st = $('[data-ast]', card);
+      st.textContent = '正在连接…';
+      const r = await api().api_models(id);
+      if (r.error) { st.textContent = '拿不到模型列表：' + r.error + '。可以直接手动填写模型名。'; return; }
+      $('datalist', card).innerHTML = r.models.map((m) => `<option value="${esc(m)}">`).join('');
+      st.textContent = `连接正常，共 ${r.models.length} 个模型，点模型框可以挑。`;
+    });
+  });
+  $$('[data-freesave]').forEach((b) => {
+    b.onclick = async () => {
+      const r = await api().api_key('free:' + b.dataset.freesave, $(`[data-freekey="${b.dataset.freesave}"]`).value.trim());
+      if (r.error) return toast(r.error);
+      toast('密钥已加密保存'); goto('api');
+    };
+  });
+  $$('[data-freedel]').forEach((b) => { b.onclick = async () => { await api().api_key_delete('free:' + b.dataset.freedel); toast('密钥已删除'); goto('api'); }; });
+  $('#mssave').onclick = async () => {
+    const r = await api().set_ms_key($('#msid').value, $('#msreg').value);
+    if (r.error) return toast(r.error);
+    toast('微软翻译的密钥已加密保存'); goto('trs');
+  };
+  if ($('#msdel')) $('#msdel').onclick = async () => { await api().delete_ms_key(); toast('已删除'); goto('trs'); };
+  $('#trksave').onclick = async () => {
     const r = await api().set_tr_key($('#trid').value, $('#trsec').value);
     if (r.error) return toast(r.error);
-    toast('APP ID 和密钥已加密保存');
-    await renderSettings(); $('#trs').scrollIntoView();
+    toast('APP ID 和密钥已加密保存'); goto('trs');
   };
-  if ($('#trkdel')) $('#trkdel').onclick = async () => { await api().delete_tr_key(); toast('已删除'); await renderSettings(); $('#trs').scrollIntoView(); };
-  const again = async () => { await renderSettings(); $('#trs').scrollIntoView(); };
-  if ($('#llmprov')) {
-    $('#llmprov').onchange = async (e) => { await api().save_config({ tr_llm_provider: e.target.value, tr_llm_model: '' }); again(); };
-    $('#llmmodel').onchange = async (e) => { await api().save_config({ tr_llm_model: e.target.value.trim() }); toast('已保存'); };
-    $('#llmksave').onclick = async () => {
-      const r = await api().set_llm_key(freeLlm().key, $('#llmkey').value.trim());
-      if (r.error) return toast(r.error);
-      toast('密钥已加密保存');
-      again();
-    };
-    if ($('#llmkdel')) $('#llmkdel').onclick = async () => { await api().delete_llm_key(freeLlm().key); toast('密钥已删除'); again(); };
-    if ($('#llmlistbtn')) $('#llmlistbtn').onclick = async () => {
-      const st = $('#llmstat');
-      st.textContent = '正在连接…';
-      const r = await api().llm_models();
-      if (r.error) { st.textContent = '拉不到模型列表：' + r.error; return; }
-      $('#llmlist').innerHTML = r.models.map((m) => `<option value="${esc(m)}">`).join('');
-      st.textContent = `拿到 ${r.models.length} 个模型，点模型框可以挑（免费的以控制台标注为准）。`;
-    };
-  }
-  if (agentMode()) return;
-  $('#prov').onchange = async (e) => { await api().set_provider(e.target.value); renderSettings(); };
-  $('#ksave').onclick = async () => {
-    const v = $('#key').value.trim();
-    if (!v) return toast('请先粘贴密钥');
-    await api().set_key(v);
-    toast('密钥已加密保存');
-    renderSettings();
-  };
-  const del = $('#kdel');
-  if (del) del.onclick = async () => { await api().delete_key(); toast('密钥已删除'); renderSettings(); };
-  if (c.has_key) loadModels(c);
-  $('#mrefresh').onclick = () => loadModels(c);
+  if ($('#trkdel')) $('#trkdel').onclick = async () => { await api().delete_tr_key(); toast('已删除'); goto('trs'); };
 }
 
-/* 从接口拉模型列表填进下拉框；拉不到时改成手动填写 */
-async function loadModels(c) {
-  const sel = $('#pmodel'), st = $('#mstat');
-  if (!sel) return;
-  st.textContent = '正在连接…';
-  const r = await api().list_models();
-  if (!$('#pmodel')) return;
-  if (r.error) {
-    st.textContent = '获取模型列表失败：' + r.error + '。可以检查密钥和接口地址后点刷新，或者直接手动填写模型名。';
-    const input = document.createElement('input');
-    input.className = 'field mono'; input.id = 'pmodel'; input.style.cssText = 'flex:1;min-width:220px';
-    input.value = c.proof_model; input.setAttribute('aria-label', '模型名');
-    input.onchange = async () => { await api().save_config({ proof_model: input.value.trim() }); toast('已保存'); };
-    sel.replaceWith(input);
-    return;
-  }
-  const list = r.models.includes(c.proof_model) || !c.proof_model ? r.models : [c.proof_model, ...r.models];
-  sel.innerHTML = list.map((m) => `<option value="${esc(m)}" ${m === c.proof_model ? 'selected' : ''}>${esc(m)}${r.models.includes(m) ? '' : '（当前设置，接口列表里没有）'}</option>`).join('');
-  sel.disabled = false;
-  st.textContent = `连接正常，共 ${r.models.length} 个模型。`;
-  if (!c.proof_model || !r.models.includes(c.proof_model)) st.textContent += '当前选的模型不在列表里，请重新选一个。';
-  sel.onchange = async () => { await api().save_config({ proof_model: sel.value }); c.proof_model = sel.value; S.cfg.proof_model = sel.value; toast('已保存'); };
+/* 选择框的选项：engines.choices 给的列表，密钥没填的标出来 */
+function engOpts(list, cur) {
+  return list.map((x) => `<option value="${x.id}" ${x.id === cur ? 'selected' : ''}>${esc(x.label)}${x.ok ? '' : '（还没填密钥）'}</option>`).join('');
+}
+
+/* 设置页的一个服务商接口：折叠时一行（名字、模型、密钥状态），点「修改」展开 */
+function apiCard(a) {
+  const c = S.cfg;
+  const open = S.apiOpen === a.id;
+  const used = c.proof_engine === 'api:' + a.id ? '<span class="chip">校对在用</span>' : '';
+  const head = `<div class="apihead"><b>${esc(a.label)}</b>${used}<span class="state${a.has_key ? '' : ' no'}"><i></i>${a.has_key ? '已保存密钥' : '还没填密钥'}</span><button class="btn sm ghost" type="button" data-apiedit="${a.id}" aria-expanded="${open}">${open ? '收起' : '修改'}</button></div>`;
+  if (!open) return `<div class="mcard apicard">${head}</div>`;
+  return `<div class="mcard apicard" data-aid="${a.id}">${head}
+    <div class="two">
+      <label class="lab"><span>名字（选择框里显示，留空用服务商名）</span><input class="field" data-af="name" value="${esc(a.name || '')}" placeholder="比如：DeepSeek 便宜快"></label>
+      <label class="lab"><span>服务商</span><select class="field" data-af="provider">${c.providers.map((p) => `<option value="${p.key}" ${p.key === a.provider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label>
+    </div>
+    <label class="lab"><span>接口地址（OpenAI 兼容格式；改了会自动认出服务商）</span><input class="field mono" data-af="url" value="${esc(a.url || '')}" placeholder="https://…/v1"></label>
+    <div class="lab"><span>模型</span><div class="key"><input class="field mono" data-af="model" list="ml-${a.id}" value="${esc(a.model || '')}" style="flex:1;min-width:220px" placeholder="模型名"><datalist id="ml-${a.id}"></datalist><button class="btn" type="button" data-alist ${a.has_key ? '' : 'disabled'}>获取模型列表</button></div><span class="faint small" data-ast></span></div>
+    <div class="lab"><span>API 密钥（同一家服务商的接口共用）</span><div class="key">
+      <input class="field mono" data-akeyin type="password" autocomplete="off" style="flex:1;min-width:220px" placeholder="${a.has_key ? '已保存，粘贴新密钥可替换' : '粘贴 API 密钥'}" aria-label="API 密钥">
+      <button class="btn" type="button" data-akey>保存</button>${a.has_key ? '<button class="btn ghost danger" type="button" data-akeydel>删除密钥</button>' : ''}</div></div>
+    <div><button class="btn ghost danger sm" type="button" data-adel>删除这个接口</button></div>
+  </div>`;
 }
 
 /* ---------- 首次运行引导：选运行库，下载运行库和必装模型 ---------- */

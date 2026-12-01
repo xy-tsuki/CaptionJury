@@ -224,6 +224,7 @@ class Chat:
             headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
         self.client = httpx.Client(base_url=url, headers=headers, timeout=timeout)
         self.drop, self.max_tokens = set(), MAX_OUTPUT_TOKENS
+        self.meter, self.purpose = None, ""  # 用量计量（core/usage.py）：挂上 Meter 后每次请求记一笔
 
     def __enter__(self):
         return self
@@ -264,7 +265,10 @@ class Chat:
                     continue
             if r.status_code >= 400:
                 raise ValueError(f"{self.name} 返回 {r.status_code}：{r.text[:300]}")
-            return r.json()["choices"][0]
+            data = r.json()
+            if self.meter is not None:
+                self.meter.add(self.cfg.get("proof_provider"), self.cfg.get("proof_model"), self.purpose, data.get("usage"))
+            return data["choices"][0]
         raise ValueError(f"{self.name} 一直拒绝请求：{r.text[:300]}")
 
     def ask(self, system, payload, history=()):
