@@ -9,6 +9,10 @@
   --ask:#A9620E;--asksoft:#F4E4CB;
   --keep:#4B7A55;--keepsoft:#DCEADF;
   --bad:#A63D3A;--badsoft:#F2DCDB;
+  /* 译文：一套和原文区分开的紫灰色；需要重翻用偏红的提醒色。视频上的译文用淡黄色，和导出的 ASS 默认颜色一致 */
+  --tr:#6A5C98;--trsoft:#ECE9F4;--trfg:#3E3561;--trline:#BDB4D9;
+  --stale:#B0473F;--stalesoft:#F6E2DF;
+  --trsub:#FFE9A8;
   --ease:cubic-bezier(.2,.7,.2,1);
 }
 html,body{margin:0;height:100%}
@@ -304,6 +308,95 @@ mark:empty{display:none}
 .menu-pop .howto summary{cursor:pointer;color:var(--fg2)}
 .menu-pop .howto ul{margin:4px 0 0;padding-left:16px;line-height:1.7;color:var(--fg3)}
 .menu-pop .howto p{margin-top:6px}
+
+/* ---------- 翻译 ---------- */
+/* 列表：原文下面一行译文，左边一道细线把两行连成一组 */
+.row .tx{display:flex;flex-direction:column;gap:3px;min-width:0}
+.row .ot{display:block}
+.trl{display:flex;align-items:flex-start;gap:8px;padding:1px 0 1px 9px;border-left:2px solid var(--trline);font-size:13px;line-height:1.6;color:var(--trfg)}
+.trx{flex:1;min-width:0;outline:none;padding:1px 4px;margin-left:-4px;cursor:text;white-space:pre-wrap;word-break:break-word;transition:background .12s,box-shadow .12s}
+.trx[contenteditable]:hover{background:rgba(255,255,255,.55)}
+.trx[contenteditable]:focus{background:var(--panel);box-shadow:0 0 0 1px var(--tr)}
+.trx:empty::before{content:attr(data-ph);color:var(--fg3)}
+.trx.faint{cursor:default;font-size:12px}
+.trl.tr-ask{border-left-color:var(--ask)}
+.trl.tr-stale{border-left-color:var(--stale);border-left-style:dashed}
+.trl.tr-stale .trx{color:var(--fg2)}
+.trl.tr-user{border-left-color:var(--tr)}
+.trl.tr-none,.trl.tr-keep,.trl.tr-cont{border-left-color:var(--line)}
+/* 只看译文时，译文是主角：字号和原文一样，颜色正常 */
+.tx.v-tr .trl{font-size:14px;color:var(--fg);border-left-color:transparent;padding-left:0}
+.tx.v-tr .tr-ask,.tx.v-tr .tr-stale{border-left-color:transparent}
+/* 译文状态标记：小方块文字，和原文的状态点区分开 */
+.trc{flex:none;height:18px;line-height:16px;padding:0 5px;margin-top:2px;font-size:11px;border:1px solid currentColor;white-space:nowrap}
+.trc.tr-ok{color:var(--tr)}
+.trc.tr-user{color:var(--tr);background:var(--trsoft);border-color:transparent}
+.trc.tr-ask{color:var(--ask);background:var(--asksoft);border-color:transparent}
+.trc.tr-stale{color:var(--stale);background:var(--stalesoft);border-color:transparent;font-weight:500}
+.trc.tr-keep,.trc.tr-none{color:var(--fg3);border-color:var(--line)}
+.row.stale .ix{color:var(--stale)}
+
+/* 顶部：原文 / 双语 / 译文切换，翻译按钮上的数字是需要重翻的句数 */
+.seg.trv[hidden]{display:none}
+.trm .trn{min-width:18px;height:18px;padding:0 5px;margin-left:2px;font-size:11px;font-weight:600;line-height:18px;background:var(--stale);color:#fff;text-align:center}
+.trm>summary svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.4}
+.menu-pop.trpop{width:300px}
+.trpop .lab{gap:6px}
+.trpop .seg{align-self:stretch}
+.trpop .seg button{flex:1}
+.trpop .field{height:32px;font-size:13px}
+.trpop .btn{width:100%}
+
+/* 翻译进度条和 Agent 粘贴面板，在列表上方 */
+.trbar{flex:none;border-bottom:1px solid var(--line);background:var(--trsoft)}
+.trb-run{display:flex;align-items:center;gap:12px;padding:7px 16px;font-size:12.5px;color:var(--trfg)}
+.trb-run .trb-t{white-space:nowrap}
+.trb-run .bar{flex:1;background:rgba(255,255,255,.7)}
+.trb-run .bar i{background:var(--tr)}
+.trb-ag{display:flex;flex-direction:column;gap:10px;padding:12px 16px 14px;max-height:46vh;overflow:auto}
+.trb-ag p{font-size:12.5px;line-height:1.7;color:var(--trfg)}
+.trb-h{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--trfg)}
+.trb-ag .ag-bar{flex-wrap:nowrap}
+.trb-ag .ag-prompt{flex:1;height:32px;min-height:32px;resize:none;white-space:nowrap;overflow:hidden}
+.trb-ag .ag-in{min-height:96px;background:var(--panel)}
+
+/* 视频上的字幕层：原文、译文两行，译文小一号、淡黄色 */
+.video .sub{display:flex;flex-direction:column;align-items:center;gap:2px}
+.video .sub.tr-top{flex-direction:column-reverse}
+.video .sub .so,.video .sub .st{display:block}
+.video .sub .st{color:var(--trsub);font-size:.84em}
+.video .sub [hidden]{display:none}
+
+/* 左边的译文编辑 */
+.ctr{display:flex;flex-direction:column;gap:6px;margin-top:12px;padding-top:10px;border-top:1px dashed var(--trline)}
+.ctr-h{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--trfg)}
+.ctr-h .trc{margin-top:0}
+.ctr-h .btn{margin-left:auto}
+.ctr-note{font-size:12px;color:var(--fg3);line-height:1.6}
+.ctr .trf{resize:none;font-size:14px;color:var(--trfg);background:var(--panel);border-color:var(--trline)}
+.ctr .trf:focus{border-color:var(--tr);box-shadow:0 0 0 1px var(--tr)}
+.ctr.tr-stale .trf{border-style:dashed;border-color:var(--stale)}
+.why.tr{margin-top:0}
+.ctr.tr-stale .why.tr{background:var(--stalesoft);color:#6B231E}
+
+/* 「最终字幕」旁边的更新译文按钮：原文改过时用提醒色 */
+.final-h{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px}
+.final-h>span:first-child{font-size:12px;color:var(--fg2)}
+.trupd{height:28px;padding:0 10px;font-size:12px;color:var(--trfg);border-color:var(--trline)}
+.trupd svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.4}
+.trupd.stale{color:var(--stale);border-color:var(--stale);background:var(--stalesoft)}
+.trupd.stale:hover{background:#F0D3CF;border-color:var(--stale)}
+
+/* 导出菜单里的双语选项 */
+.menu-pop:has(.xtr){width:300px}
+.xtr{display:flex;flex-direction:column;gap:8px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.xtr .seg{align-self:stretch}
+.xtr .seg button{flex:1;padding:0 6px}
+.xopt{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.xopt[hidden]{display:none}
+.xass{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--fg2)}
+.xass .field{width:58px;height:28px;padding:0 6px;font-size:12px}
+.xass input[type=color]{width:28px;height:28px;padding:2px;border:1px solid var(--line2);background:var(--panel);cursor:pointer}
 
 /* 时间轴：上面一条是整段录音的总览，下面是当前位置的波形和字幕块 */
 .wave{flex:none;border-top:1px solid var(--line);padding:8px 16px 10px;display:flex;flex-direction:column;gap:6px;background:var(--panel)}

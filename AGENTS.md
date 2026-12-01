@@ -14,6 +14,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
   - 说话人区分：MOSS-Transcribe-Diarize 0.9B q4_k。
 - 校对：OpenAI 兼容格式的 chat/completions 接口（预置 DeepSeek、OpenAI、通义千问、Kimi、智谱、硅基流动、OpenRouter、Gemini、Claude，也可以填自定义地址），用 httpx 直接调用；或者"复制给 Agent"：程序给出提示词，用户粘贴回复。
 - 音频处理：ffmpeg。
+- 分词（只用来决定字幕在哪里断行）：中文 jieba 0.42.1，日语 TinySegmenter 0.4。
 - 密钥用 Windows DPAPI（pywin32 的 win32crypt）加密保存。
 
 ## 目录结构
@@ -30,8 +31,10 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - `core/speakers.py`：把 MOSS 的说话人编号按文字对齐到 Qwen 的每个字上。
 - `core/deepseek.py`：校对 AI 的全部逻辑（文件名是历史原因）。服务商清单 `PROVIDERS`、接口客户端 `Chat`、大纲和术语提取、分批并发校对、对输出的结构校验和内容校验，以及 Agent 方式用的 `prompt_text` / `parse_reply` / `check_shape`。
 - `core/progress.py`：按历史运行时间估算进度和剩余时间。
-- `core/subtitles.py`：把句子排成字幕条并写出各种格式。
-- `core/lines.py`：校对页按每条字数把长句拆成一条条，换字数时拼回再拆。
+- `core/subtitles.py`：把句子排成字幕条并写出各种格式，包括双语（`render` / `units`）和只要译文。
+- `core/words.py`：分词。`bounds(text)` 返回词的分界（有假名用 TinySegmenter，否则 jieba），库不能用时返回 None，断行退回按字形猜的规则；启动时 `warm()` 在后台读 jieba 词典。
+- `core/lines.py`：校对页按每条字数把长句拆成一条条，换字数时拼回再拆（译文跟着拼回、重新分段）。
+- `core/translate.py`：翻译（中译日、日译中）。哪些句子要翻（`pick`）、需要重翻的判断（`stale`）、译文分段（`split_parts` / `place`）、免费接口（`Google`、`Baidu`）和术语占位符（`protect` / `restore`）、校对 AI 翻译的提示词和校验（`SYSTEM`、`ai`、`check_items`），以及翻一个任务的 `run`。后台线程和 Agent 粘贴在 `app.Translator`。
 - `core/store.py`：配置、加密密钥和任务文件，全部在 `%LOCALAPPDATA%\CaptionJury`（可用环境变量 `CAPTIONJURY_HOME` 改位置；设了它就不做旧目录迁移）。
 - `ui/`：前端页面（首次运行引导、新建、进度、校对和逐句对照各模型结果、历史记录、设置）。左侧导航，没有构建步骤；颜色变量都在 `app.css` 开头，字幕状态（一致 / 已确认 / 已修正 / 存疑 / 初稿）在列表、筛选和时间轴上用同一套颜色。
 - `tests/`：单元测试和各种手动检查脚本，见下面"常用命令"。
@@ -43,7 +46,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - 构建安装包：`powershell -ExecutionPolicy Bypass -File packaging\build.ps1`，输出 `build\installer\CaptionJury-Setup-<版本>.exe`。需要 Python 3.11 和 Inno Setup 6.5 以上；本机没有 Inno Setup 时加 `-SkipInstaller` 只出 `build\dist\CaptionJury\CaptionJury.exe`（目录结构和安装后一样，可以直接运行）。
 - 发版：改 `core/version.py` → 合并到 main → 推送 `vX.Y.Z` tag，`.github/workflows/release.yml` 会构建安装包并发 Release。在 Actions 页面手动运行同一个流程只构建、不发版，安装包在构建产物里，用来发版前试装。
 - 语法检查：`PY -m compileall -q app.py core tests`
-- 单元测试（不需要模型和网络）：`PY tests/speakers_unit.py`、`PY tests/deepseek_unit.py`、`PY tests/backups_unit.py`、`PY tests/download_unit.py`、`PY tests/extras_unit.py`、`PY tests/align_unit.py`、`PY tests/runtime_unit.py`、`PY tests/resume_unit.py`、`PY tests/migrate_unit.py`
+- 单元测试（不需要模型和网络）：`PY tests/speakers_unit.py`、`PY tests/deepseek_unit.py`、`PY tests/backups_unit.py`、`PY tests/download_unit.py`、`PY tests/extras_unit.py`、`PY tests/align_unit.py`、`PY tests/runtime_unit.py`、`PY tests/resume_unit.py`、`PY tests/migrate_unit.py`、`PY tests/translate_unit.py`、`PY tests/translate_app_unit.py`（后两个是翻译和双语导出，假的翻译接口；`translate_app_unit` 自己用临时数据目录）
 - 字错率：`PY tests/cer.py 参考稿_VID_1001.txt 结果.srt [job.json ...] [-v]`
 - 按读音的字错率（写法不同、读音相同不算错，日语内容用这个）：`PY tests/cer_kana.py 参考稿.txt 结果.srt job.json [-- 参考稿2.txt 结果2 ...] [-v]`，多段时给出加权合计。需要另装 `pykakasi`（不进 requirements.txt）。宣传和比较用的精度数字以它为准。
 - 需要本机模型的检查（不进 CI）：
@@ -73,13 +76,21 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - **安装版和数据分开**：程序装在 `%LOCALAPPDATA%\Programs\CaptionJury`（只为当前用户）或 Program Files（所有用户），里面只有 exe、依赖、自带的 FFmpeg 和许可证；运行库、模型、设置和任务都在数据目录，升级和卸载不会动它们（卸载时会问要不要删）。打包后 `sys._MEIPASS` 指向界面文件所在目录，`store.load_config` 在配置里的 ffmpeg 还是默认值时改用自带的那份。
 - **首次运行引导**：运行库或必装模型缺一个，启动时就进 `#setup` 页。运行库从 CrispASR 官方 Release 下载 zip（`models.RUNTIMES`，固定版本和 SHA-256），按 `nvidia-smi` 查到的驱动版本推荐（`runtime.recommend`）。设置一律存成自动，下载哪个由用户选。
 - **校对页按导出的样子拆好**：任务结束时和打开任务时（`app.Api.job`），`lines.ensure` 按 `job["line_max"]` 把长句拆成一条条（`job["split"]` 记着按哪种字数拆的），每条有自己的文字、`qwen`、`ct`、时间和各模型的写法（`sentences.cut_at` 按位置切），同一句拆出来的几条 `src` 相同，第一条的 `full` 存着各模型的整句写法。换每条字数时先拼回原句（状态取最需要注意的那个），再按新字数拆；拼回时各条手动改过的内部时间会丢掉。用户把一条改长了，导出时照样再拆，校对页在拆开处画一条竖线（`subtitles.breaks`）。
+- **翻译和双语字幕**（issue #6）：只做中译日、日译中，在校对页点「翻译」时做（不在转写流水线里），用的是校对好的文字。
+  - 目标语言记在 `job["tr_lang"]`（没选过时 `translate.default_target`：中文视频翻成日语，日语和混说的翻成中文）。逐句看语言（有假名就是日语，否则看 `lang`），已经是目标语言的句子不送翻译，`tr_st` 记成 `keep`，导出双语时只出一行。
+  - 译文存在每条字幕上：`tr` 是这一条对应的那段，`tr_by` 翻译方式，`tr_st`（ok / ask / keep / user），`tr_src` 翻译时整句原文的指纹，`tr_why` 存疑原因；分不开时整句挂在第一条上、这句每条带 `tr_whole`。原文改了（指纹对不上、只改标点不算）就是需要重翻，`Api.job` / `Api.cuts` 每次现算（`tr_stale`，不存）。
+  - 翻译方式 `tr_engine`：`proof` 沿用校对 AI（`proof_mode` 决定走接口还是复制给 Agent，带上大纲、词库和源文件名，按原文拆出的条数分段；结果按句存在 `ai_translate.json` 里（键是 `translate.row_key`：原文、分段、说话人加上目标语言、源文件名、大纲、词库和模型，不含编号和前后文），每翻完一批就存、报一次进度，中途取消接着用；「全部重新翻译」（`fresh`）不沿用。要分好几批时先让 AI 从全文定好专有名词的译法（`translate.names`，`NAMES_SYSTEM`），作为 `names` 交给每一批，也存在缓存里，原文没变就沿用）；`google` 谷歌网页接口（不用密钥）；`baidu` 百度翻译（APP ID 和密钥两行一起经 DPAPI 存在 `keys\baidutr.key`）；`llm` 免费大模型（`translate.FREE_LLM`：硅基流动 GLM-4-9B-0414、智谱 glm-4-flash-250414。`app.llm_cfg` 把校对 AI 的服务商、地址和模型换成 `tr_llm_provider` / `tr_llm_model`，走和校对 AI 一样的提示词，每批 `LLM_BATCH` 句；密钥和校对 AI 同一套 `keys\<服务商>.key`）。AI 译文过一遍 `translate.bad_translation`（原样抄回、短得离谱、混着 JSON 字符、语言不对），不对的再要一次，还不对就算没翻；一批始终解析不了只丢这一批，没拿到的再分小批、最后逐句补翻，全部失败才报错；沿用缓存时没翻成的照样补。AI 的分段拼起来和整句差几个字的按字对回整句（`fit_parts`，以整句为准，差太多的不要）。拆成几条的句子没给对分段的，专门再要一次分段（`ai_parts`），还不行 `force_parts` 在比例位置附近按词的分界硬切（几个切点一起挑，规则见 decisions），只有字比条数还少才整句挂第一条（`tr_whole`）。谷歌和百度把词库里的词换成 `{0}` 占位符，翻完换回，没保住的标成存疑。谷歌接口用标准库 urllib 发 POST（`translate.StdClient`）：httpx 的请求会被判成机器人、返回 429。选这几家的理由见 decisions。
+  - `app.Translator` 在后台线程里翻任务的一份副本，翻完重新读最新的任务，只把几条编号和原文都没变的句子写回去，所以翻译期间用户在校对页的修改不会被盖掉。进度通过 `Api.status()["translate"]` 轮询。
+  - 校对页「最终字幕」旁边：原文改过、译文跟不上时出现「原文改了 · 更新译文」按钮（还没翻的是「翻译这一句」），改完原文也会弹提示；点了只重翻这一句（`startTr({ids})`）。
+  - 导出：`job["tr_export"]`（orig / both / tr）、`tr_top`（译文在上）、ASS 译文字号 `tr_size` 和颜色 `tr_color`。双语文件名是「视频名.双语.srt」，只要译文是「视频名.中文.srt」，原文的文件名不变。
 - **改出入点**：校对页底部时间条上，每个方块左右边缘可以拖动；和相邻一条首尾相连时，交界处一起移动。松手才调 `set_times`，服务器把时间夹在前后两条之间。
-- **导出切条**：每句保留每个字的开始时间（`ct`，和 `qwen` 逐字对应，任务结束时由 `times` 转来）；导出时按 `job["line_max"]`（横屏 18 字、竖屏 12 字、不限 28 字，`subtitles.LINE_MAX`）拆长句，拆开处的时间用那个字的开始时间，改过的文字靠 difflib 对回 `qwen`，对不上或旧任务没有 `ct` 时按字数分摊。断点优先句末标点、逗号，其次按字形猜词的分界（`subtitles._score`：名词＋助词后、片假名词结束处、中文虚词前后；不拆常用词 `NO_SPLIT`、汉字词、促音和小写假名开头），再看停顿。没有分词工具，规则是凭经验定的。
+- **导出切条**：每句保留每个字的开始时间（`ct`，和 `qwen` 逐字对应，任务结束时由 `times` 转来）；导出时按 `job["line_max"]`（横屏 18 字、竖屏 12 字、不限 28 字，`subtitles.LINE_MAX`；带假名的句子按 1.5 倍算，`char_limit` / `JA_RATIO`，ASS 里日语那行用 `s` 标签小一号，`JA_SCALE`）拆长句，拆开处的时间用那个字的开始时间，改过的文字靠 difflib 对回 `qwen`，对不上或旧任务没有 `ct` 时按字数分摊。断点优先句末标点、逗号，其次词的分界（`subtitles._score`）：切在分词器说的词中间重扣分；中文以 jieba 为准，日语在 TinySegmenter 的分界上照样用按字形猜的规则（它把词尾、助动词也切开，口语里平假名连着的地方也常切错，两个平假名之间只轻扣），另外不切括号里、英文单词和数字中间，不把「ます」「ない」这类活用的后半截、「的、了」放在条首；再看停顿。几个切点一起挑（`split_line` / `_best_cuts`，动态规划）：条数先取最少，挤得太紧时可以多一两条（每多一条扣 `EXTRA_PIECE`），各条长短别差太多，最后剩一小截扣分。分词器不能用时全按字形猜。译文硬切（`translate.force_parts`）共用同一套打分。
 - **运行库自动选择**（issue #4）：`gpu_backend` 是 `auto` 或 `models.RUNTIMES` 里的某一个，`gpu_device` 是 `auto`（总显存最大且不少于 `MIN_VRAM_MB` 的那块）或显卡编号。自动模式的顺序：NVIDIA 驱动 580 以上 CUDA 13 → 528 以上 CUDA 12.6 → Vulkan → CPU（不支持 AVX2 时只有 CPU Legacy），驱动版本只用来筛选，真正能不能用看 `--diagnostics` 有没有枚举到 GPU（CUDA 初始化失败时 CrispASR 不报错、直接在 CPU 上跑，所以必须先诊断）。任务开始时选一次（`Queue._pick_runtime`），每次调 crispasr 都经过 `Queue._crispasr`：stderr 里是初始化失败、显存不足，或退出码是缺 DLL、指令集不支持时，自动模式换下一个运行库从头重跑这一步；手动模式直接报错，写明原因和已安装的其他运行库。实际设备记在 `job["device"]`（如 `CUDA 12.6 · RTX A6000（CUDA 13 初始化失败）`）和 `job["runtime"]`，进度页显示。速度统计按运行库分开存（`speed_rt`），中途换过运行库的那次不记。没有 `gpu_device` 的旧设置读取时改成自动。
 - **断点续跑**：每一步跑完后在输出旁写 `<输出>.key`，内容是输入的指纹（crispasr 命令、切块文件内容、模型文件大小；抽音频看源文件的路径、大小、修改时间；AI 大纲和校对看交给 AI 的数据）。接着跑时指纹一样就沿用（`_reusable`），否则先删 key 再重跑，所以跑到一半的输出不会被沿用。AI 的结果存在 `ai_outline.json` / `ai_proof.json`。任务开始时就存 job.json，带 `state`（running / done / stopped / failed）和 `params`（再跑一遍要的参数和排在后面的文件 `rest`）；`Api.resume_job` 用同一个目录接着跑。沿用的步骤在进度条上显示「沿用上次结果」，不进速度统计。历史页的「重新转写」只是把源文件和当时的设置放进新建页，新建一个任务从头跑。
 - **任务数据**：每个任务一个目录 `%LOCALAPPDATA%\CaptionJury\jobs\<id>\`，里面有 job.json、音频和各模型的原始输出。
 
 ## 已知问题
+- 翻译：谷歌翻译用的是网页接口，不是官方接口，可能被限流或改掉；双语 SRT 还没有在剪映、Premiere、达芬奇里实际导入过。
 - GitHub 备份（Release `models-v1`）已上传（2026-11-10），附件名和分卷必须和 `models.urls(f, "github")` 一致。以后换模型或换版本要开新的 Release（`models-v2`），并同步改 `GITHUB_BACKUP`；许可证见 `docs/model-licenses.md`，Release 说明要附来源和许可证全文。
 - CrispASR 运行库只有官方 GitHub 一个来源，中国大陆网络可能下得很慢；以后可以考虑放进本项目的备份（要确认 NVIDIA CUDA 运行库的再分发条款）。
 - 安装包没有代码签名，Windows SmartScreen 会提示"未知发布者"。

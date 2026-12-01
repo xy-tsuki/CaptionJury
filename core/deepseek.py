@@ -173,6 +173,7 @@ PROVIDERS = {
     "moonshot": ("Kimi（月之暗面）", "https://api.moonshot.cn/v1"),
     "zhipu": ("智谱 GLM", "https://open.bigmodel.cn/api/paas/v4"),
     "siliconflow": ("硅基流动", "https://api.siliconflow.cn/v1"),
+    "hunyuan": ("腾讯混元", "https://api.hunyuan.cloud.tencent.com/v1"),
     "openrouter": ("OpenRouter", "https://openrouter.ai/api/v1"),
     "gemini": ("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai"),
     "anthropic": ("Anthropic Claude", "https://api.anthropic.com/v1"),
