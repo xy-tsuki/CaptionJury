@@ -237,11 +237,11 @@ class Chat:
             raise ValueError(f"{self.name} 返回 {r.status_code}：{r.text[:200]}")
         return sorted(str(m["id"]) for m in r.json().get("data", []) if m.get("id"))
 
-    def _post(self, messages):
+    def _post(self, messages, as_json=True):
         r = None
         for _ in range(len(TUNABLE) + 2):
             body = {"model": self.cfg["proof_model"], "messages": messages, "stream": False}
-            if "response_format" not in self.drop:
+            if as_json and "response_format" not in self.drop:
                 body["response_format"] = {"type": "json_object"}
             if "temperature" not in self.drop:
                 body["temperature"] = 0.2
@@ -280,6 +280,11 @@ class Chat:
             text = choice["message"]["content"] or ""
             return parse_reply(text), text
         return _retry(once)
+
+    def text(self, system, user):
+        """发一次纯文本请求（不要求 JSON），返回回复原文；不重试。实时翻译用：JSON 格式的输出慢一倍。"""
+        choice = self._post([{"role": "system", "content": system}, {"role": "user", "content": user}], as_json=False)
+        return choice["message"]["content"] or ""
 
 
 def test(cfg, key):

@@ -1598,6 +1598,7 @@ function route() {
   else if (v === 'settings') renderSettings();
   else if (v === 'setup') renderSetup();
   else if (v === 'terms') renderTerms();
+  else if (v === 'live') renderLive();  // 实时转写页在 live.js
   else renderNew();
 }
 

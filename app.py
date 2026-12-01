@@ -17,13 +17,14 @@ from webview.dom import DOMEventHandler
 
 import queue
 
-from core import bench, deepseek, download, lines, models, pipeline, runtime, store, subtitles, translate, words
+from core import bench, deepseek, download, lines, live, live_ai, models, pipeline, runtime, store, subtitles, translate, winpos, words
 from core.version import VERSION
 
 # 打包成 exe 后，界面文件在 PyInstaller 解出的目录（sys._MEIPASS）里
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 UI = ROOT / "ui"
 TOKEN = secrets.token_urlsafe(16)
+OVERLAY_MIN = (320, 70)  # 悬浮字幕窗最小的宽和高
 NO_WINDOW = 0x08000000
 MIN_LEN = 0.2  # 一条字幕最短 0.2 秒
 MEDIA_EXT = "*.mp4;*.mkv;*.mov;*.webm;*.avi;*.ts;*.wav;*.mp3;*.flac;*.m4a;*.aac;*.ogg;*.opus"
@@ -70,6 +71,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             path = UI / (parts[1] or "index.html")
         elif parts[0] == TOKEN and len(parts) == 1:
             path = UI / "index.html"
+        elif parts[0] == TOKEN and len(parts) == 3 and parts[1] == "vendor" and re.fullmatch(r"[\w.-]+\.js", parts[2]):
+            path = UI / "vendor" / parts[2]  # 前端第三方库（导图）
         elif parts[0] == TOKEN and len(parts) == 4 and parts[1] == "media" and re.fullmatch(r"[0-9a-f]{12}", parts[2]):
             if parts[3] == "audio":
                 path = store.JOBS / parts[2] / "audio.wav"
@@ -258,6 +261,11 @@ class Api:
         self._vram = (0.0, None)
         self._window = None
         self._downloads = download.Downloader(store.load_config, store.save_config)
+        self._live = live.Session()
+        self._overlay = None
+        self._ov_hwnd = None  # 悬浮窗的窗口句柄和物理像素矩形，关掉时矩形存进设置 live.overlay_rect
+        self._ov_rect = None
+        self._url = ""
 
     # ---------- files ----------
     def pick_files(self):
@@ -289,6 +297,8 @@ class Api:
         cfg = store.load_config()
         if self._bench.state["running"]:
             return {"error": "正在测速，结束后再开始转写"}
+        if self._live.busy():
+            return {"error": "正在实时转写，结束后再开始转写"}
         if opt and cfg.get("proof_mode") != "agent" and not store.has_key():
             return {"error": f"AI 精度优化需要 {deepseek.label(cfg)} 的密钥，请先在设置里保存，或者改用复制给 Agent 的方式"}
         light = mode == "light"
@@ -784,7 +794,7 @@ class Api:
 
     def bench_start(self, model="qwen"):
         """设置页的「测试并选择最快后端」。转写时不能测，两边会抢显卡。"""
-        if self._queue.state["running"]:
+        if self._queue.state["running"] or self._live.busy():
             return {"error": "有任务正在转写，结束后再测速"}
         return self._bench.start(model)
 
@@ -795,6 +805,139 @@ class Api:
         s["saved"] = b if b else None
         s["valid"] = bool(b) and bench.fastest(cfg, b.get("model", "qwen")) is not None
         return s
+
+    # ---------- 实时转写（core/live.py） ----------
+    def live_devices(self):
+        try:
+            return live.devices()
+        except Exception as e:  # 没装录音库、或者音频服务出错
+            return {"mic": [], "loop": [], "error": f"读不到录音设备：{e}"}
+
+    def live_start(self, sources, lang, terms=""):
+        if self._queue.state["running"]:
+            return {"error": "有任务正在转写，结束后再开始实时转写（两边会抢显卡）"}
+        if self._bench.state["running"]:
+            return {"error": "正在测速，结束后再开始实时转写"}
+        store.save_config({"live": store.load_config().get("live", {}) | {"sources": sources, "lang": lang}})
+        try:
+            self._live.start([int(x) for x in sources], lang, deepseek.clean_terms(terms))
+        except RuntimeError as e:
+            return {"error": str(e)}
+        return {}
+
+    def live_stop(self):
+        self._live.stop()
+
+    def live_sources(self, sources):
+        """转写中换音源（勾选麦克风 / 系统声音、换设备）。"""
+        try:
+            self._live.set_sources([int(x) for x in sources])
+        except RuntimeError as e:
+            return {"error": str(e)}
+        store.save_config({"live": store.load_config().get("live", {}) | {"sources": sources}})
+        return {"ok": True}
+
+    def live_status(self, since=0, rev=None, srev=None):
+        return self._live.status(since, rev, srev)
+
+    def live_caption(self):
+        """悬浮窗要显示的：字幕流（只追加的暂定段，不随第二遍替换）最近几条文字和译文（最多 3 条，显示几行看样式里的 lines）、正在说的草稿，以及样式。"""
+        s = self._live.state
+        return {"items": [{"text": x["text"], "tr": x.get("tr", "")} for x in s.get("cap", [])[-3:]],
+                "draft": (s["draft"] or {}).get("text", ""), "draft_tr": (s["draft"] or {}).get("tr", ""), "phase": s["phase"], "style": live.style(store.load_config())}
+
+    def live_ai_get(self):
+        """实时 AI 的设置，以及能用哪些接口、密钥存了没有。"""
+        cfg = store.load_config()
+        c = live_ai.conf(cfg)
+        free = [{"id": p, "label": deepseek.PROVIDERS[p][0], "model": m, "key": store.has_key(p)} for p, m in live_ai.FREE_LLM.items()]
+        proof = {"label": deepseek.label(cfg), "agent": cfg.get("proof_mode") == "agent", "key": store.has_key()}
+        return {"conf": c, "free": free, "proof": proof, "langs": live_ai.TR_LANGS, "tr_engines": live_ai.TR_ENGINES,
+                "baidu": store.has_key(live_ai.BAIDU_KEY)}
+
+    def live_ai_set(self, changes):
+        cfg = store.load_config()
+        c = live_ai.conf(cfg) | {k: v for k, v in (changes or {}).items() if k in live_ai.CONF}
+        store.save_config({"live": cfg.get("live", {}) | {"ai": c}})
+        self._live.set_ai(c)
+        return self.live_ai_get()
+
+    def live_ai_key(self, provider, key):
+        """保存免费大模型的密钥，或百度翻译的 APP ID 和密钥（provider 为 baidu，key 是两行）。DPAPI 加密，和翻译用的是同一个文件。"""
+        if provider == "baidu":
+            appid, _, secret = str(key).strip().partition("\n")
+            if not appid.strip() or not secret.strip():
+                return {"error": "APP ID 和密钥都要填"}
+            store.set_key(f"{appid.strip()}\n{secret.strip()}", live_ai.BAIDU_KEY)
+            return self.live_ai_get()
+        if provider not in live_ai.FREE_LLM:
+            return {"error": "不认识这个服务商"}
+        if not str(key).strip():
+            return {"error": "密钥是空的"}
+        store.set_key(str(key), provider)
+        return self.live_ai_get()
+
+    def live_style(self, changes):
+        cfg = store.load_config()
+        st = live.style(cfg) | {k: v for k, v in changes.items() if k in live.STYLE}
+        store.save_config({"live": cfg.get("live", {}) | {"style": st}})
+        return st
+
+    def live_overlay(self, on):
+        """打开或关掉置顶的字幕悬浮窗。"""
+        if not on:
+            if self._overlay:
+                w, self._overlay = self._overlay, None
+                self._overlay_track()
+                self._save_geom()
+                w.destroy()
+            return False
+        if self._overlay:
+            return True
+        # 窗口一出现就按物理像素摆到该放的地方（core/winpos.py：混合缩放的多屏下 pywebview 的坐标换算会把窗口放到屏幕外）。
+        # 不能用 hidden=True 建：pywebview 的透明窗口靠“先显示再隐藏、开始加载时再显示”这套流程，隐藏着建会丢掉透明，
+        # 变成一整块灰底、圆角外露白边。
+        # easy_drag 关掉：只有字幕区（.pywebview-drag-region）能拖，右下角的拉伸手柄要自己处理鼠标
+        self._ov_hwnd = None
+        self._overlay = webview.create_window("实时字幕", self._url + "overlay.html", js_api=self, width=winpos.SIZE[0],
+                                              height=winpos.SIZE[1], on_top=True, frameless=True, easy_drag=False,
+                                              transparent=True, background_color="#000000", min_size=OVERLAY_MIN)
+        ev = self._overlay.events
+        ev.shown += self._overlay_loaded
+        ev.loaded += self._overlay_loaded
+        ev.moved += self._overlay_track
+        ev.resized += self._overlay_track
+        ev.closed += self._overlay_closed
+        return True
+
+    def _overlay_loaded(self):
+        """窗口出现（shown）或页面加载完（loaded）时摆位置，哪个先到用哪个，只摆一次。"""
+        w = self._overlay
+        if not w or self._ov_hwnd or not w.native:
+            return
+        self._ov_hwnd = w.native.Handle.ToInt32()
+        saved = (store.load_config().get("live") or {}).get("overlay_rect")
+        self._ov_rect = winpos.place(saved, winpos.monitors())
+        winpos.set_rect(self._ov_hwnd, self._ov_rect)
+
+    def _overlay_track(self, *_):
+        """移动或改大小后记下窗口的物理像素矩形，关掉时存进设置。"""
+        if self._ov_hwnd:
+            self._ov_rect = winpos.get_rect(self._ov_hwnd)
+
+    def _save_geom(self):
+        if self._ov_hwnd and self._ov_rect:
+            store.save_config({"live": store.load_config().get("live", {}) | {"overlay_rect": list(self._ov_rect)}})
+
+    def _overlay_closed(self):
+        if self._overlay:  # 用户在悬浮窗上点了 ×
+            self._overlay = None
+            self._save_geom()
+
+    def live_overlay_size(self, width, height):
+        """悬浮窗右下角手柄拖动时调：按左上角不动改大小。"""
+        if self._overlay:
+            self._overlay.resize(max(OVERLAY_MIN[0], int(width)), max(OVERLAY_MIN[1], int(height)))
 
     def setup_info(self):
         """首次运行引导页要的信息：显卡、各个运行库、必装模型是否就绪。"""
@@ -825,6 +968,13 @@ def main():
         threading.Event().wait()
     window = webview.create_window("字幕对照组", url, js_api=api, width=1440, height=900, min_size=(1100, 720), background_color="#E8E9EB")
     api._window = window
+    api._url = url
+
+    def on_closing():  # 关主窗口时停掉实时转写（常驻的识别进程）和悬浮窗
+        api._live.stop(save=True, wait=True)
+        api.live_overlay(False)
+
+    window.events.closing += on_closing
 
     def on_drop(e):
         paths = [f.get("pywebviewFullPath") for f in e["dataTransfer"].get("files", [])]
