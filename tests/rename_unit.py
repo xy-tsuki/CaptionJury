@@ -33,4 +33,25 @@ except ValueError as e:
 job2 = dict(job, id=store.new_job_dir()[0], name=src.name)
 job2.pop("exports")
 assert subtitles.export(job2, ["SRT"], "orig") == [str(src.with_suffix(".srt"))]
+# 实时转写的录音：录音文件一起改名，用这份录音的其他任务 source 跟着改
+store.REC_DIR.mkdir(parents=True, exist_ok=True)
+rec = store.REC_DIR / "实时 2026-12-01 124349.wav"
+rec.write_bytes(b"RIFF")
+a, _ = store.new_job_dir()
+store.save_job({"id": a, "name": rec.name, "source": str(rec), "created": 2, "segments": [], "live": True})
+b, _ = store.new_job_dir()
+store.save_job({"id": b, "name": rec.name, "source": str(rec), "created": 3, "segments": []})
+assert store.rename_job(a, "杂谈回") == "杂谈回.wav"
+new = store.REC_DIR / "杂谈回.wav"
+assert new.exists() and not rec.exists()
+assert store.load_job(a)["source"] == str(new)
+assert store.load_job(b)["source"] == str(new) and store.load_job(b)["name"] == "杂谈回.wav"
+# 同名录音已存在：报错，什么都不改
+(store.REC_DIR / "别的.wav").write_bytes(b"")
+try:
+    store.rename_job(a, "别的")
+    raise AssertionError("应该报错")
+except ValueError as e:
+    assert "同名" in str(e)
+assert store.load_job(a)["name"] == "杂谈回.wav" and new.exists()
 print("rename_unit: 全部通过")

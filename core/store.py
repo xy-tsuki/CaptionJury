@@ -14,6 +14,7 @@ HOME = Path(os.environ.get("CAPTIONJURY_HOME") or Path(os.environ["LOCALAPPDATA"
 # 改名前的数据目录，启动时把里面的东西搬到 HOME（_migrate）
 OLD_HOME = Path(os.environ["LOCALAPPDATA"]) / "Tingxie"
 JOBS = HOME / "jobs"
+REC_DIR = HOME / "recordings"  # 实时转写的录音
 CONFIG = HOME / "config.json"
 KEYFILE = HOME / "deepseek.key"  # DeepSeek 的密钥沿用原来的文件名，其他接口的放在 keys 目录
 MODELS_DIR = HOME / "models"
@@ -211,15 +212,42 @@ BAD_NAME = set('<>:"/\\|?*')
 
 
 def rename_job(jid, name):
-    """改任务名（历史页显示的名字，导出字幕的文件名和交给 AI 的标题也跟着用它），不动源文件和录音。
+    """改任务名（历史页显示的名字，导出字幕的文件名和交给 AI 的标题也跟着用它）。
 
-    扩展名沿用原来的；去掉文件名里不能用的字符。导出过的路径清掉，下次按新名字导出。返回新名字。
+    扩展名沿用原来的；去掉文件名里不能用的字符。导出过的路径清掉，下次按新名字导出。
+    源文件是实时转写的录音（在数据目录的 recordings 里）时，录音文件一起改名，用这份录音的其他任务
+    （比如从它重新转写的）的 source 跟着改；用户自己的视频和音频不动。返回新名字。
     """
     j = load_job(jid)
     stem = "".join(c for c in str(name or "") if c not in BAD_NAME and c >= " ").strip().rstrip(".")
     if not stem:
         raise ValueError("名字不能为空")
     suffix = os.path.splitext(j.get("name") or "")[1]
+    src = Path(j.get("source") or "")
+    if j.get("source") and src.parent == REC_DIR and src.exists():
+        dst = src.with_name(stem + src.suffix)
+        if dst != src:
+            if dst.exists() and dst.resolve() != src.resolve():  # 只改大小写时 Windows 上 dst 就是 src
+                raise ValueError("录音文件夹里已经有同名的录音，换个名字")
+            try:
+                src.rename(dst)
+            except OSError as e:
+                raise ValueError(f"录音文件改名失败（可能正在使用）：{e}")
+            for d in JOBS.iterdir():
+                f = d / "job.json"
+                if d.name == jid or not f.exists():
+                    continue
+                try:
+                    o = json.loads(f.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if o.get("source") == str(src):
+                    o["source"] = str(dst)
+                    if o.get("name") == src.name:
+                        o["name"] = dst.name
+                    o.pop("exports", None)
+                    save_job(o)
+            j["source"] = str(dst)
     j["name"] = stem + suffix
     j.pop("exports", None)
     save_job(j)

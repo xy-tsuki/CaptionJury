@@ -1247,9 +1247,9 @@ function drawHistory() {
       <button class="btn sm ghost" type="button" data-reveal="${esc(j.source)}" title="在资源管理器里显示源文件" aria-label="打开源文件所在文件夹">${I.folder}</button>
       <button class="btn sm ghost danger" type="button" data-del="${j.id}" title="删除这条记录" aria-label="删除这条记录">${I.trash}</button>`;
   };
-  $('#hlist').innerHTML = `<div class="h-row h-head"><span>文件</span><span>识别时间</span><span>时长</span><span>处理</span><span>条目</span><span></span></div>`
+  $('#hlist').innerHTML = `<div class="h-row h-head"><span>文件</span><span class="h-when">识别时间</span><span class="h-dur">时长</span><span class="h-chips">处理</span><span class="h-count">条目</span><span></span></div>`
     + rows.map((j) => `<div class="h-row${S.job && S.job.id === j.id ? ' cur' : ''}">
-      <div class="h-name"><div class="h-title"><b title="${esc(j.name)}">${esc(j.name)}</b>${j.id === live ? '' : `<button class="btn sm ghost h-ren" type="button" data-ren="${j.id}" title="改名（导出字幕的文件名也跟着变）" aria-label="改名">${I.pen}</button>`}</div><span title="${esc(j.source)}">${esc(j.source)}</span></div>
+      <div class="h-name"><div class="h-title"><b title="${esc(j.name)}">${esc(j.name)}</b>${j.id === live ? '' : `<button class="btn sm ghost h-ren" type="button" data-ren="${j.id}" title="改名（导出字幕的文件名也跟着变，实时转写的录音文件一起改名）" aria-label="改名">${I.pen}</button>`}</div><span title="${esc(j.source)}">${esc(j.source)}</span></div>
       <span class="h-when mono small dim">${when(j.created)}</span>
       <span class="h-dur mono small dim">${hms(j.duration)}</span>
       <div class="h-chips">${chips(j)}</div>
