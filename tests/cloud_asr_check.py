@@ -1,6 +1,6 @@
 """实测云端转写模型（Gemini、OpenAI）在一段录音上的效果和花费，和本机的 Qwen 对比。会把录音发给这两家，每次先问用户。
 
-    PY tests/cloud_asr_check.py <任务编号> <输出目录> [gemini-2.5-flash gpt-4o-transcribe ...]
+    PY tests/cloud_asr_check.py <任务编号> <输出目录> [gemini-3.5-transcribe gemini-3.8-flash gpt-4o-transcribe ...]
 
 - 用设置里「校对 AI」加的接口：服务商是 Google Gemini、OpenAI 的那两个（密钥经 DPAPI 读出，不打印）。
 - 把任务的 audio.wav 在 2 分钟左右最安静的地方切开，一块一块发，结果写成 <输出目录>/<模型>.srt（每块一条），
@@ -27,7 +27,10 @@ RATE = 7.2
 CHUNK, SLACK = 120.0, 10.0  # 每块约 2 分钟，在前后 10 秒里找最安静的 300 毫秒切开
 # 美元：OpenAI 按分钟；Gemini 按百万 token（音频输入, 文字输出）
 PER_MIN = {"gpt-4o-transcribe": 0.006, "gpt-4o-mini-transcribe": 0.003}
-PER_TOK = {"gemini-2.5-flash": (1.0, 2.5), "gemini-2.5-pro": (1.25, 10.0), "gemini-2.5-flash-lite": (0.3, 0.4)}
+# Gemini 价格按 2026-12-01 的官方价格页（2.5 系列已下线、自动转到新模型）；3.8 / 3.6 Flash 2027-01-01 起翻倍
+PER_TOK = {"gemini-3.5-transcribe": (2.0, 12.0), "gemini-3.5-flash-lite": (0.3, 2.5), "gemini-3.1-flash-lite": (0.5, 1.5),
+           "gemini-3-flash-preview": (1.0, 3.0), "gemini-3.8-flash": (0.75, 3.75), "gemini-3.1-pro-preview": (2.0, 12.0),
+           "gemini-4-hydrogen": (1.5, 7.5), "gemini-4-neon": (3.0, 15.0)}
 PROMPT = ("请逐字转写这段音频（日语直播，中间可能夹着中文）。照说的话原样写，不翻译、不总结、不加时间、不加说话人，"
           "日语用正常的汉字假名写法，加上标点。只输出转写的文字。\n题目：{title}\n可能出现的词：{terms}")
 
@@ -95,7 +98,7 @@ def srt_time(t):
 
 def main():
     jid, out = sys.argv[1], Path(sys.argv[2])
-    models = sys.argv[3:] or ["gemini-2.5-flash", "gpt-4o-transcribe"]
+    models = sys.argv[3:] or ["gemini-3.5-transcribe", "gemini-3.8-flash"]
     out.mkdir(parents=True, exist_ok=True)
     job = store.load_job(jid)
     with wave.open(str(store.JOBS / jid / "audio.wav")) as w:
