@@ -27,8 +27,8 @@ from .pipeline import _echoes, _hint
 
 NO_WINDOW = 0x08000000
 READY_TIMEOUT = 180  # 秒；模型第一次加载可能很慢（Qwen 0.6B 实测第一次要近 2 分钟）
-REC_DIR = store.HOME / "recordings"
-STYLE = {"size": 30, "opacity": 0.6, "lines": 2, "tr": True}  # 悬浮窗的默认字号（像素）、底色不透明度、显示几行（1–3）、有译文时显示译文
+REC_DIR = store.REC_DIR
+STYLE = {"size": 30, "opacity": 0.6, "lines": 2, "tr": True, "tr_scale": 0.8}  # 悬浮窗的默认字号（像素）、底色不透明度、显示几行（1–3）、有译文时显示译文、译文字号是原文的几倍
 
 
 def style(cfg):

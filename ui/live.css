@@ -32,8 +32,15 @@
 .lv-key{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
 .lv-key .btn{height:38px}
 .lv-key2{grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) auto}
-.lv-lbl2{margin-top:10px}
-.lv-tr{grid-template-columns:40px minmax(0,1fr)}
+/* AI 和翻译：每项功能一行，左边开关、右边选用哪个服务；提醒和密钥各占一行，不再挤在一起 */
+.lv-ai{display:flex;flex-direction:column;gap:8px}
+.lv-airow{display:grid;grid-template-columns:92px minmax(0,1fr);align-items:center;gap:10px;font-size:13px}
+.lv-airow .check{white-space:nowrap}
+.lv-airow.off select{opacity:.55}
+.lv-sub{color:var(--fg3);padding-left:4px}
+.lv-aikey{display:grid;grid-template-columns:92px minmax(0,1fr);align-items:center;gap:10px}
+#lvai p{margin:0;line-height:1.6}
+#lvai p.warn{font-size:12.5px}
 .lv-err{color:var(--bad)}
 /* 摘要栏：开了会议摘要才出现在文字稿右边，窄屏时放到下面 */
 .lv-sum{border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0;min-width:0;background:var(--panel)}
