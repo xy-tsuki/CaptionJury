@@ -1,0 +1,133 @@
+"""实测云端转写模型（Gemini、OpenAI）在一段录音上的效果和花费，和本机的 Qwen 对比。会把录音发给这两家，每次先问用户。
+
+    PY tests/cloud_asr_check.py <任务编号> <输出目录> [gemini-2.5-flash gpt-4o-transcribe ...]
+
+- 用设置里「校对 AI」加的接口：服务商是 Google Gemini、OpenAI 的那两个（密钥经 DPAPI 读出，不打印）。
+- 把任务的 audio.wav 在 2 分钟左右最安静的地方切开，一块一块发，结果写成 <输出目录>/<模型>.srt（每块一条），
+  之后用 tests/cer_kana.py 按读音算字错率。
+- 给模型的提示带任务名和词库（本机 Qwen 也有这些提示），要求逐字转写、不翻译、不加时间。
+- 打印每个模型的用时、token 用量和按公开价格估的花费（元，汇率 7.2）。
+"""
+import audioop
+import base64
+import io
+import json
+import sys
+import time
+import wave
+from pathlib import Path
+
+import httpx
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.stdout.reconfigure(encoding="utf-8")
+from core import engines, store  # noqa: E402
+
+RATE = 7.2
+CHUNK, SLACK = 120.0, 10.0  # 每块约 2 分钟，在前后 10 秒里找最安静的 300 毫秒切开
+# 美元：OpenAI 按分钟；Gemini 按百万 token（音频输入, 文字输出）
+PER_MIN = {"gpt-4o-transcribe": 0.006, "gpt-4o-mini-transcribe": 0.003}
+PER_TOK = {"gemini-2.5-flash": (1.0, 2.5), "gemini-2.5-pro": (1.25, 10.0), "gemini-2.5-flash-lite": (0.3, 0.4)}
+PROMPT = ("请逐字转写这段音频（日语直播，中间可能夹着中文）。照说的话原样写，不翻译、不总结、不加时间、不加说话人，"
+          "日语用正常的汉字假名写法，加上标点。只输出转写的文字。\n题目：{title}\n可能出现的词：{terms}")
+
+
+def cut_points(frames, sr):
+    """按每 300 毫秒的音量，在 CHUNK 秒附近挑最安静的地方切，返回切点（秒）。"""
+    step = int(sr * 0.3)
+    rms = [audioop.rms(frames[i * 2:(i + step) * 2], 2) for i in range(0, len(frames) // 2, step)]
+    total, out, at = len(frames) / 2 / sr, [], 0.0
+    while total - at > CHUNK + SLACK:
+        lo, hi = int((at + CHUNK - SLACK) / 0.3), int((at + CHUNK + SLACK) / 0.3)
+        best = min(range(lo, min(hi, len(rms))), key=lambda k: rms[k])
+        at = best * 0.3 + 0.15
+        out.append(at)
+    return out
+
+
+def wav_bytes(frames, sr):
+    b = io.BytesIO()
+    with wave.open(b, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(frames)
+    return b.getvalue()
+
+
+def api_of(cfg, provider):
+    for a in cfg.get("apis", []):
+        if a.get("provider") == provider:
+            key = store.get_key(engines.key_name(a))
+            if key:
+                return a, key
+    return None, None
+
+
+def gemini(client, api, key, model, audio, prompt):
+    url = (api.get("url") or "https://generativelanguage.googleapis.com/v1beta/openai").rstrip("/") + "/chat/completions"
+    body = {"model": model, "temperature": 0, "messages": [{"role": "user", "content": [
+        {"type": "text", "text": prompt},
+        {"type": "input_audio", "input_audio": {"data": base64.b64encode(audio).decode(), "format": "wav"}}]}]}
+    r = client.post(url, headers={"Authorization": f"Bearer {key}"}, json=body)
+    if r.status_code != 200:
+        raise RuntimeError(f"{model} 返回 {r.status_code}：{r.text[:300]}")
+    d = r.json()
+    u = d.get("usage") or {}
+    return d["choices"][0]["message"]["content"].strip(), u.get("prompt_tokens", 0), u.get("completion_tokens", 0)
+
+
+def openai(client, api, key, model, audio, prompt):
+    url = (api.get("url") or "https://api.openai.com/v1").rstrip("/") + "/audio/transcriptions"
+    r = client.post(url, headers={"Authorization": f"Bearer {key}"}, files={"file": ("a.wav", audio, "audio/wav")},
+                    data={"model": model, "prompt": prompt, "response_format": "json", "temperature": "0"})
+    if r.status_code != 200:
+        raise RuntimeError(f"{model} 返回 {r.status_code}：{r.text[:300]}")
+    d = r.json()
+    u = d.get("usage") or {}
+    return d.get("text", "").strip(), u.get("input_tokens", 0), u.get("output_tokens", 0)
+
+
+def srt_time(t):
+    ms = int(round(t * 1000))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def main():
+    jid, out = sys.argv[1], Path(sys.argv[2])
+    models = sys.argv[3:] or ["gemini-2.5-flash", "gpt-4o-transcribe"]
+    out.mkdir(parents=True, exist_ok=True)
+    job = store.load_job(jid)
+    with wave.open(str(store.JOBS / jid / "audio.wav")) as w:
+        sr, frames = w.getframerate(), w.readframes(w.getnframes())
+    edges = [0.0] + cut_points(frames, sr) + [len(frames) / 2 / sr]
+    pieces = [(a, b, wav_bytes(frames[int(a * sr) * 2:int(b * sr) * 2], sr)) for a, b in zip(edges, edges[1:])]
+    print(f"{job['name']}：{edges[-1]:.0f} 秒，切成 {len(pieces)} 块")
+    cfg = store.load_config()
+    prompt = PROMPT.format(title=Path(job["name"]).stem, terms="、".join((job.get("terms") or [])[:40]) or "（无）")
+    with httpx.Client(timeout=300) as client:
+        for model in models:
+            prov = "openai" if model.startswith("gpt") else "gemini"
+            api, key = api_of(cfg, prov)
+            if not api:
+                print(f"{model}：设置里没有 {prov} 的接口或密钥，跳过")
+                continue
+            t0, tin, tout, cues = time.time(), 0, 0, []
+            for n, (a, b, audio) in enumerate(pieces, 1):
+                text, i, o = (openai if prov == "openai" else gemini)(client, api, key, model, audio, prompt)
+                tin, tout = tin + i, tout + o
+                cues.append(f"{n}\n{srt_time(a)} --> {srt_time(b)}\n{text}\n")
+            (out / f"{model}.srt").write_text("\n".join(cues), encoding="utf-8")
+            mins = edges[-1] / 60
+            if model in PER_MIN:
+                usd = PER_MIN[model] * mins
+            elif model in PER_TOK:
+                usd = (tin * PER_TOK[model][0] + tout * PER_TOK[model][1]) / 1e6
+            else:
+                usd = None
+            cost = f"约 ¥{usd * RATE:.3f}（每小时约 ¥{usd * RATE * 60 / mins:.2f}）" if usd is not None else "价格未知"
+            print(f"{model}：{time.time() - t0:.0f} 秒，输入 {tin} token、输出 {tout} token，{cost}")
+
+
+if __name__ == "__main__":
+    main()
