@@ -637,6 +637,7 @@ class Session:
         duration = self.seg.n / RATE
         job = to_job(sorted(self.state["items"], key=lambda x: x["a"]), self.lang, duration, self.rec_path,
                      self.terms, self.state["device"], self.cfg.get("line_max", "wide"))
+        job.update(line_zh=self.cfg.get("line_zh"), line_ja=self.cfg.get("line_ja"))
         jid, d = store.new_job_dir()
         job["id"] = jid
         try:  # 校对页从任务目录里的 audio.wav 播放；同一个盘上硬链接，不占双份空间

@@ -659,14 +659,22 @@ class Api:
         j["no_punct"] = bool(on)
         store.save_job(j)
 
-    def set_line_max(self, jid, kind):
-        """每条字幕的字数（wide 横屏 / tall 竖屏 / full 不限）。校对页随后重新打开任务时按新字数重新拆。也记进设置，下次新建的任务沿用。"""
-        if kind not in subtitles.LINE_MAX:
+    def set_line_max(self, jid, kind, zh=None, ja=None):
+        """每条字幕的字数（wide 横屏 / tall 竖屏 / full 不限 / custom 自定义，这时 zh、ja 是中文和日语每条最多几个字）。
+
+        校对页随后重新打开任务时按新字数重新拆。也记进设置，下次新建的任务沿用。
+        """
+        if kind not in subtitles.LINE_MAX and kind != "custom":
             return
         j = store.load_job(jid)
         j["line_max"] = kind
+        change = {"line_max": kind}
+        if kind == "custom":
+            cfg = store.load_config()  # 没给数时沿用任务里的，任务里也没有就用设置里上次的
+            base = subtitles.custom_limits({k: v if v is not None else (j.get(k) or cfg.get(k)) for k, v in (("line_zh", zh), ("line_ja", ja))})
+            j["line_zh"], j["line_ja"] = change["line_zh"], change["line_ja"] = base
         store.save_job(j)
-        store.save_config({"line_max": kind})
+        store.save_config(change)
 
     def export(self, jid, formats, content=None):
         j = store.load_job(jid)

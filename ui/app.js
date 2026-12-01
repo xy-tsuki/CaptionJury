@@ -25,7 +25,9 @@ const I = {
 const S = { cfg: null, terms: '', tf: { topic: '', field: '', people: '', files: true }, files: [], lang: 'mix', mode: 'accurate', opt: true, compare: true, dia: false, formats: ['SRT', 'ASS'], status: null, job: null, sel: 1, flt: 'all', pollT: null, hq: '' };
 const api = () => window.pywebview.api;
 const FORMATS = ['SRT', 'ASS', 'VTT', 'TXT'];
-const LINE_KINDS = { wide: '横屏 · 每条≤18字（日语27字）', tall: '竖屏 · 每条≤12字（日语18字）', full: '不限字数' };
+const LINE_KINDS = { wide: '横屏 · 每条≤18字（日语27字）', tall: '竖屏 · 每条≤12字（日语18字）', full: '不限字数', custom: '自定义字数' };
+/* 自定义时中文、日语每条最多几个字：任务里的，没有就用设置里上次的 */
+const lineNums = (j) => [j.line_zh || (S.cfg && S.cfg.line_zh) || 16, j.line_ja || (S.cfg && S.cfg.line_ja) || 24];
 const LANGS = { zh: '中文', ja: '日语', mix: '中文 + 日语' };
 
 function hms(t, ms) {
@@ -592,7 +594,7 @@ async function renderReview() {
         <select class="pick" id="jobsel" aria-label="切换转写结果">${options}</select>
         <div class="seg small" role="group" aria-label="筛选" id="flt"></div>
         <div class="seg small trv" role="group" aria-label="显示原文还是译文" id="trv"></div>
-        <div class="sp">${trMenu(j)}<select class="pick" id="linemax" aria-label="导出时每条字幕的字数" title="导出时一句太长就拆成几条字幕，在标点或停顿处拆开；列表里的竖线就是拆开的位置">${Object.entries(LINE_KINDS).map(([k, l]) => `<option value="${k}" ${(j.line_max || 'wide') === k ? 'selected' : ''}>${l}</option>`).join('')}</select><label class="check tags" title="导出的字幕去掉全部句号，逗号和日语顿号改成空格"><input type="checkbox" id="nopunct" ${j.no_punct ? 'checked' : ''}><span>去掉标点</span></label>${hasSpeakers() ? `<label class="check tags"><input type="checkbox" id="tags" ${j.speaker_tags ? 'checked' : ''}><span>字幕带说话人</span></label>` : ''}<button class="btn sm" type="button" id="fr" aria-expanded="false">${I.find}查找替换</button>${exportMenu(j.id)}</div>
+        <div class="sp">${trMenu(j)}<select class="pick" id="linemax" aria-label="导出时每条字幕的字数" title="导出时一句太长就拆成几条字幕，在标点或停顿处拆开；列表里的竖线就是拆开的位置">${Object.entries(LINE_KINDS).map(([k, l]) => `<option value="${k}" ${(j.line_max || 'wide') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>${j.line_max === 'custom' ? `<span class="linenum" title="导出时每条字幕最多几个字，中文和日语（带假名的句子）分开算"><label>中文<input class="field" type="number" id="linezh" min="4" max="60" value="${lineNums(j)[0]}"></label><label>日语<input class="field" type="number" id="lineja" min="4" max="60" value="${lineNums(j)[1]}"></label></span>` : ''}<label class="check tags" title="导出的字幕去掉全部句号，逗号和日语顿号改成空格"><input type="checkbox" id="nopunct" ${j.no_punct ? 'checked' : ''}><span>去掉标点</span></label>${hasSpeakers() ? `<label class="check tags"><input type="checkbox" id="tags" ${j.speaker_tags ? 'checked' : ''}><span>字幕带说话人</span></label>` : ''}<button class="btn sm" type="button" id="fr" aria-expanded="false">${I.find}查找替换</button>${exportMenu(j.id)}</div>
       </div>
       <div class="frbar" id="frbar" hidden>
         <input class="field" id="f1" placeholder="查找" aria-label="查找"><input class="field" id="f2" placeholder="替换为" aria-label="替换为"><button class="btn sm" type="button" id="frgo">全部替换</button>
@@ -623,16 +625,20 @@ async function renderReview() {
   };
   $('#jobsel').onchange = async (e) => { await openJob(e.target.value); renderReview(); };
   if ($('#tiprev')) $('#tiprev').onclick = (e) => { tipHide('review'); e.currentTarget.parentElement.remove(); };
-  $('#linemax').onchange = async (e) => {
+  const relimit = async (kind, zh, ja) => {
     // 换了每条字数：服务器按新字数重新拆，列表跟着变；选中的条目和播放位置尽量保持
     const m = $('#media'), pos = m ? m.currentTime : 0, at = current() ? current().a : 0;
-    await api().set_line_max(j.id, e.target.value);
+    await api().set_line_max(j.id, kind, zh, ja);
+    if (kind === 'custom' && S.cfg) [S.cfg.line_zh, S.cfg.line_ja] = [zh ?? lineNums(j)[0], ja ?? lineNums(j)[1]];
     await openJob(j.id);
     const hit = S.job.segments.find((s) => s.b > at + 0.01) || S.job.segments[0];
     if (hit) S.sel = hit.id;
     await renderReview();
     if ($('#media')) $('#media').currentTime = pos;
   };
+  $('#linemax').onchange = (e) => relimit(e.target.value, null, null);
+  const nums = () => relimit('custom', Number($('#linezh').value) || null, Number($('#lineja').value) || null);
+  if ($('#linezh')) { $('#linezh').onchange = nums; $('#lineja').onchange = nums; }
   $('#nopunct').onchange = async (e) => { j.no_punct = e.target.checked; await api().set_no_punct(j.id, e.target.checked); };
   if ($('#tags')) $('#tags').onchange = async (e) => { j.speaker_tags = e.target.checked; await api().set_speaker_tags(j.id, e.target.checked); };
   $('#fr').onclick = () => { const b = $('#frbar'); b.hidden = !b.hidden; $('#fr').setAttribute('aria-expanded', !b.hidden); if (!b.hidden) $('#f1').focus(); };

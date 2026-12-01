@@ -272,7 +272,7 @@ class Queue:
                        "terms": list(terms), "rest": list(rest), "light": light},
             "light": light,
             "lang": lang, "opt": opt, "compare": compare, "terms": list(terms), "duration": 0, "segments": [], "warnings": [], "speakers": {}, "speaker_tags": False, "no_punct": False,
-            "line_max": cfg.get("line_max", "wide"),
+            "line_max": cfg.get("line_max", "wide"), "line_zh": cfg.get("line_zh"), "line_ja": cfg.get("line_ja"),
         }
         self.state["current"] = {"id": jid, "name": src.name, "lang": lang, "opt": opt, "compare": compare, "diarize": diarize, "pct": 0, "elapsed": 0, "remaining": None, "duration": duration, "lanes": [], "stream": [], "stream_name": ""}
         keys = ["extract", "vad"] + (["moss"] if diarize else []) + ["qwen"]

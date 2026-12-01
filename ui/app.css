@@ -533,3 +533,8 @@ mark:empty{display:none}
 .cmp{max-height:none}
 .video{min-height:180px}
 }
+
+/* 校对页自定义每条字数：中文、日语两个小数字框 */
+.linenum { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: var(--fg2); }
+.linenum label { display: inline-flex; gap: 3px; align-items: center; }
+.linenum input { width: 52px; padding: 2px 4px; min-height: 0; height: 26px; }

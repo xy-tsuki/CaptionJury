@@ -54,7 +54,9 @@ DEFAULTS = {
     "compare": True,
     "diarize": False,
     "formats": ["SRT", "ASS"],
-    "line_max": "wide",  # 导出时每条字幕的字数：wide 横屏、tall 竖屏、full 不限（subtitles.LINE_MAX）
+    "line_max": "wide",  # 导出时每条字幕的字数：wide 横屏、tall 竖屏、full 不限（subtitles.LINE_MAX）、custom 自定义
+    "line_zh": 16,  # 自定义时中文、日语每条最多几个字
+    "line_ja": 24,
     "live": {},  # 实时转写：上次选的音源 sources、语言 lang、悬浮窗样式 style（core/live.py）
     "speed": {},  # 各步骤的速度统计，旧版只有一份（都在 GPU 上跑）
     "speed_rt": {},

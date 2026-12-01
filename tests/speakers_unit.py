@@ -238,4 +238,18 @@ assert "{\\fs51}こんにちは。" in a_ and ",,你好。" in a_, a_
 # 语气词“さ”不放在条首
 t = "つーかさ別にさ見たくないなら見なきゃ良くない？"
 assert all(t[a] != "さ" for a, _ in subtitles.split_line(t, [None] * len(t), 18))
+
+# 自定义每条字数：中文、日语分开；改了数要重拆
+cj = {"line_max": "custom", "line_zh": 8, "line_ja": 14}
+assert subtitles.line_max(cj) == (8, 14) and subtitles.split_key(cj) == "custom:8:14"
+assert subtitles.char_limit("今日はいい天気", (8, 14)) == 14 and subtitles.char_limit("今天", (8, 14)) == 10 - 2
+assert subtitles.custom_limits({"line_zh": "x", "line_ja": 999}) == (subtitles.CUSTOM_ZH, subtitles.CUSTOM_RANGE[1])
+cs = {"id": 1, "a": 0, "b": 6, "text": "今天天气很好我们一起去公园散步吧然后吃饭", "lang": "zh", "status": "ok"}
+assert all(b - a <= 8 for a, b, _, _ in subtitles.pieces(dict(cs), (8, 14)))
+from core import lines as _lines  # noqa: E402
+cj["segments"] = [dict(cs)]
+assert _lines.ensure(cj) and cj["split"] == "custom:8:14" and not _lines.ensure(cj)
+cj["line_zh"] = 12
+assert _lines.ensure(cj)
+
 print("all passed")

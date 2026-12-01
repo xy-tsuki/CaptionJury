@@ -108,7 +108,7 @@ def resplit(segs, max_chars):
 
 def ensure(job):
     """任务还没按现在的每条字数拆过时拆一遍，返回有没有改动。"""
-    kind = job.get("line_max") or "wide"
+    kind = subtitles.split_key(job)
     if job.get("split") == kind:
         return False
     job["segments"] = resplit(job["segments"], subtitles.line_max(job))
