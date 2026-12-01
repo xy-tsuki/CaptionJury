@@ -27,7 +27,9 @@ from core import engines, store  # noqa: E402
 RATE = 7.2
 CHUNK, SLACK = 120.0, 10.0  # 每块约 2 分钟，在前后 10 秒里找最安静的 300 毫秒切开
 # 美元：OpenAI 按分钟；Gemini 按百万 token（音频输入, 文字输出）
-PER_MIN = {"gpt-4o-transcribe": 0.006, "gpt-4o-mini-transcribe": 0.003}
+PER_MIN = {"gpt-4o-transcribe": 0.006, "gpt-4o-mini-transcribe": 0.003,
+           # 硅基流动这两个语音识别模型免费（2026-12 价格页）
+           "FunAudioLLM/SenseVoiceSmall": 0.0, "TeleAI/TeleSpeechASR": 0.0}
 # Gemini 价格按 2026-12-01 的官方价格页（2.5 系列已下线、自动转到新模型）；3.8 / 3.6 Flash 2027-01-01 起翻倍
 PER_TOK = {"gemini-3.5-transcribe": (2.0, 12.0), "gemini-3.5-flash-lite": (0.3, 2.5), "gemini-3.1-flash-lite": (0.5, 1.5),
            "gemini-3-flash-preview": (1.0, 3.0), "gemini-3.8-flash": (0.75, 3.75), "gemini-3.1-pro-preview": (2.0, 12.0),
@@ -79,6 +81,9 @@ def post(client, *args, **kw):
 
 
 def api_of(cfg, provider):
+    if provider == "siliconflow":  # 免费大模型的密钥（设置里「免费大模型」那一栏），不在接口列表里
+        key = store.get_key("siliconflow")
+        return ({"url": "https://api.siliconflow.cn/v1"}, key) if key else (None, None)
     for a in cfg.get("apis", []):
         if a.get("provider") == provider:
             key = store.get_key(engines.key_name(a))
@@ -160,7 +165,7 @@ def main():
         for model in models:
             # 「模型:smart」表示 Transcribe 用 smart 模式；结果文件名里的冒号换成横线
             spec, model, smart = model, model.split(":")[0], model.endswith(":smart")
-            prov = "openai" if model.startswith("gpt") else "gemini"
+            prov = "siliconflow" if "/" in model else "openai" if model.startswith("gpt") else "gemini"
             api, key = api_of(cfg, prov)
             if not api:
                 print(f"{model}：设置里没有 {prov} 的接口或密钥，跳过")
@@ -170,12 +175,13 @@ def main():
                 if "transcribe" in model and prov == "gemini":
                     text, i, o = transcribe(client, api, key, model, audio, prompt, job.get("terms") or (), smart)
                 else:
-                    text, i, o = (openai if prov == "openai" else gemini)(client, api, key, model, audio, prompt)
+                    text, i, o = (gemini if prov == "gemini" else openai)(client, api, key, model, audio, prompt)
+                    text = re.sub(r"<\|[^|]*\|>", "", text)  # SenseVoice 带语言、情绪、事件标签：<|ja|><|NEUTRAL|>…
                 print(f"  {model} 第 {n}/{len(pieces)} 块：{len(text)} 字", flush=True)
                 tin, tout = tin + i, tout + o
                 text = re.sub(r"\s*\n\s*", " ", text)  # 模型分段的空行会被当成字幕条的分界，读 SRT 时丢字：压成一行
                 cues.append(f"{n}\n{srt_time(a)} --> {srt_time(b)}\n{text}\n")
-            (out / f"{spec.replace(':', '-')}.srt").write_text("\n".join(cues), encoding="utf-8")
+            (out / f"{spec.replace(':', '-').replace('/', '_')}.srt").write_text("\n".join(cues), encoding="utf-8")
             mins = edges[-1] / 60
             if model in PER_MIN:
                 usd = PER_MIN[model] * mins
