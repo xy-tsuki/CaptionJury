@@ -112,6 +112,7 @@ function exportMenu(jid, small = true) {
     <summary class="btn ${small ? 'sm' : ''} solid">${I.down}导出字幕</summary>
     <div class="menu-pop">
       ${exportTr(jid)}
+      <div class="xopts">${exportOpts(jid)}</div>
       <div class="fmts">${FORMATS.map((x) => `<button type="button" class="fmt mono${f.includes(x) ? ' on' : ''}" data-xf="${x}" aria-pressed="${f.includes(x)}">${x}</button>`).join('')}</div>
       <p>写在源文件所在的文件夹（写不进去时存到"文档\字幕对照组"），再次导出会覆盖上次导出的文件。</p>
       <button class="btn sm solid" type="button" data-xgo>导出</button>
@@ -128,9 +129,31 @@ function exportMenu(jid, small = true) {
   </details>`;
 }
 
+/* 导出菜单里的两个导出选项（只影响导出的文件，不改校对页里的文字）：去掉标点、字幕带说话人（有说话人时才有） */
+function exportInfo(jid) {
+  if (S.job && S.job.id === jid) return { no_punct: S.job.no_punct, speaker_tags: S.job.speaker_tags, spk: hasSpeakers(), j: S.job };
+  const h = (S.history || []).find((x) => x.id === jid);
+  return h ? { no_punct: h.no_punct, speaker_tags: h.speaker_tags, spk: h.speakers > 0, j: h } : null;
+}
+function exportOpts(jid) {
+  const x = exportInfo(jid);
+  if (!x) return '';
+  return `<label class="check" title="导出的字幕去掉全部句号，逗号和日语顿号改成空格；校对页里的文字不变"><input type="checkbox" data-xnp ${x.no_punct ? 'checked' : ''}><span>导出时去掉标点</span></label>`
+    + (x.spk ? `<label class="check" title="每条字幕前面加上说话人的名字，例如「说话人1：」"><input type="checkbox" data-xsp ${x.speaker_tags ? 'checked' : ''}><span>字幕前面带说话人</span></label>` : '');
+}
+function bindExportOpts(m) {
+  const jid = m.dataset.exp, x = exportInfo(jid);
+  const box = $('.xopts', m);
+  if (!box || !x) return;
+  box.innerHTML = exportOpts(jid);  // 打开时重画：校对页第一次标了说话人以后才有「带说话人」
+  const np = $('[data-xnp]', box), sp = $('[data-xsp]', box);
+  if (np) np.onchange = async () => { x.j.no_punct = np.checked; await api().set_no_punct(jid, np.checked); };
+  if (sp) sp.onchange = async () => { x.j.speaker_tags = sp.checked; await api().set_speaker_tags(jid, sp.checked); };
+}
+
 function bindExport(root = document) {
   $$('[data-exp]', root).forEach((m) => {
-    m.ontoggle = () => { if (m.open) $$('[data-exp]').forEach((o) => { if (o !== m) o.open = false; }); };
+    m.ontoggle = () => { if (m.open) { $$('[data-exp]').forEach((o) => { if (o !== m) o.open = false; }); bindExportOpts(m); } };
     $$('[data-xf]', m).forEach((b) => {
       b.onclick = () => {
         const f = S.expFormats || [...S.formats];
@@ -607,7 +630,7 @@ async function renderReview() {
         <select class="pick" id="jobsel" aria-label="切换转写结果">${options}</select>
         <div class="seg small" role="group" aria-label="筛选" id="flt"></div>
         <div class="seg small trv" role="group" aria-label="显示原文还是译文" id="trv"></div>
-        <div class="sp">${trMenu(j)}<select class="pick" id="linemax" aria-label="导出时每条字幕的字数" title="导出时一句太长就拆成几条字幕，在标点或停顿处拆开；列表里的竖线就是拆开的位置">${Object.entries(LINE_KINDS).map(([k, l]) => `<option value="${k}" ${(j.line_max || 'wide') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>${j.line_max === 'custom' ? `<span class="linenum" title="导出时每条字幕最多几个字，中文和日语（带假名的句子）分开算"><label>中文<input class="field" type="number" id="linezh" min="4" max="60" value="${lineNums(j)[0]}"></label><label>日语<input class="field" type="number" id="lineja" min="4" max="60" value="${lineNums(j)[1]}"></label></span>` : ''}<label class="check tags" title="导出的字幕去掉全部句号，逗号和日语顿号改成空格"><input type="checkbox" id="nopunct" ${j.no_punct ? 'checked' : ''}><span>去掉标点</span></label>${hasSpeakers() ? `<label class="check tags"><input type="checkbox" id="tags" ${j.speaker_tags ? 'checked' : ''}><span>字幕带说话人</span></label>` : ''}<button class="btn sm" type="button" id="fr" aria-expanded="false">${I.find}查找替换</button>${exportMenu(j.id)}</div>
+        <div class="sp">${trMenu(j)}<select class="pick" id="linemax" aria-label="导出时每条字幕的字数" title="导出时一句太长就拆成几条字幕，在标点或停顿处拆开；列表里的竖线就是拆开的位置">${Object.entries(LINE_KINDS).map(([k, l]) => `<option value="${k}" ${(j.line_max || 'wide') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>${j.line_max === 'custom' ? `<span class="linenum" title="导出时每条字幕最多几个字，中文和日语（带假名的句子）分开算"><label>中文<input class="field" type="number" id="linezh" min="4" max="60" value="${lineNums(j)[0]}"></label><label>日语<input class="field" type="number" id="lineja" min="4" max="60" value="${lineNums(j)[1]}"></label></span>` : ''}<button class="btn sm" type="button" id="fr" aria-expanded="false">${I.find}查找替换</button>${exportMenu(j.id)}</div>
       </div>
       <div class="frbar" id="frbar" hidden>
         <input class="field" id="f1" placeholder="查找" aria-label="查找"><input class="field" id="f2" placeholder="替换为" aria-label="替换为"><button class="btn sm" type="button" id="frgo">全部替换</button>
@@ -657,8 +680,6 @@ async function renderReview() {
   $('#linemax').onchange = (e) => relimit(e.target.value, null, null);
   const nums = () => relimit('custom', Number($('#linezh').value) || null, Number($('#lineja').value) || null);
   if ($('#linezh')) { $('#linezh').onchange = nums; $('#lineja').onchange = nums; }
-  $('#nopunct').onchange = async (e) => { j.no_punct = e.target.checked; await api().set_no_punct(j.id, e.target.checked); };
-  if ($('#tags')) $('#tags').onchange = async (e) => { j.speaker_tags = e.target.checked; await api().set_speaker_tags(j.id, e.target.checked); };
   $('#fr').onclick = () => { const b = $('#frbar'); b.hidden = !b.hidden; $('#fr').setAttribute('aria-expanded', !b.hidden); if (!b.hidden) $('#f1').focus(); };
   $('#frgo').onclick = async () => {
     const f = $('#f1').value;
@@ -1161,11 +1182,6 @@ function speakerBar(s) {
 async function reloadSpeakers() {
   await openJob(S.job.id);
   drawList(); drawCmp();
-  // 第一次标说话人时，顶栏才出现「字幕带说话人」
-  if (hasSpeakers() && !$('#tags')) {
-    $('#nopunct').closest('label').insertAdjacentHTML('afterend', `<label class="check tags"><input type="checkbox" id="tags" ${S.job.speaker_tags ? 'checked' : ''}><span>字幕带说话人</span></label>`);
-    $('#tags').onchange = async (e) => { S.job.speaker_tags = e.target.checked; await api().set_speaker_tags(S.job.id, e.target.checked); };
-  }
 }
 
 /* 改入点或出点；服务器会把时间夹在前后两条之间，以返回的为准。quiet：拖动时由调用的地方统一记撤销、统一重画 */
@@ -1421,6 +1437,21 @@ function moveHead(t) {
 }
 
 /* ---------- 历史 ---------- */
+/* 历史页改了任务名以后，问要不要把源文件（用户自己的视频或音频）也改成这个名字 */
+async function askRenameSource(j, r) {
+  const from = fileName(r.source), to = fileName(r.src_to);
+  const dir = r.source.replace(/[\\/][^\\/]*$/, '');
+  if (!confirm(`任务已改名。要不要把源文件也改成同样的名字？\n\n${from}\n→ ${to}\n\n位置：${dir}\n剪辑软件里用到这个文件的工程会找不到它，要重新链接。`)) {
+    toast('已改名，源文件名没有改；之后导出的字幕用新名字');
+    return;
+  }
+  const out = await api().rename_source(j.id);
+  if (out.error) { toast(out.error); return; }
+  j.source = out.source;
+  if (S.job && S.job.id === j.id) S.job.source = out.source;
+  toast(`已改名，源文件也改成了「${to}」`);
+}
+
 async function renderHistory() {
   const jobs = S.history = await api().jobs();
   if (!jobs.length) {
@@ -1510,7 +1541,8 @@ function drawHistory() {
           else {
             j.name = r.name;
             if (S.job && S.job.id === j.id) S.job.name = r.name;
-            toast('已改名，之后导出的字幕用新名字');
+            if (r.src_to) await askRenameSource(j, r);
+            else toast('已改名，之后导出的字幕用新名字');
           }
         }
         drawHistory();

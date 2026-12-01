@@ -454,7 +454,25 @@ class Api:
         if self._queue.state["running"] and c.get("id") == jid:
             return {"error": "这个任务正在运行，结束后才能改名"}
         try:
-            return {"name": store.rename_job(jid, name)}
+            name = store.rename_job(jid, name)
+        except (ValueError, OSError) as e:
+            return {"error": str(e)}
+        # 源文件是用户自己的视频或音频、名字和新名字不一样时，前端问要不要一起改
+        dst = store.source_rename_target(store.load_job(jid))
+        return {"name": name, "source": store.load_job(jid).get("source", ""), "src_to": str(dst) if dst else ""}
+
+    def rename_source(self, jid):
+        """把源文件也改成任务的新名字（用户在改名后的提示里点了同意）。"""
+        cur = (self._queue.state.get("current") or {}).get("id")
+        if self._queue.state["running"] and cur:
+            try:
+                busy = store.load_job(cur).get("source") == store.load_job(jid).get("source")
+            except (OSError, ValueError, KeyError):
+                busy = False
+            if busy:
+                return {"error": "正在转写这个文件，结束后才能改源文件名"}
+        try:
+            return {"source": store.rename_source(jid)}
         except (ValueError, OSError) as e:
             return {"error": str(e)}
 

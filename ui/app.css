@@ -394,6 +394,9 @@ mark:empty{display:none}
 /* 导出菜单里的双语选项 */
 .menu-pop:has(.xtr){width:300px}
 .xtr{display:flex;flex-direction:column;gap:8px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.xopts{display:flex;flex-direction:column;gap:6px}
+.xopts:empty{display:none}
+.xopts .check{font-size:13px}
 .xtr .seg{align-self:stretch}
 .xtr .seg button{flex:1;padding:0 6px}
 .xopt{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
