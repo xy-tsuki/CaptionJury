@@ -39,7 +39,10 @@ FIX_WAIT = 60.0  # 最早一句没修正的等了这么久（按录音时间）�
 FIX_MAX = 20  # 一次最多这么多句
 TR_MAX_AI = 6  # AI 翻译一次最多几句（越少越快，积压时先翻最新的）
 TR_MAX_MT = 40  # 翻译接口一次最多几句
-TR_MAX_END = 30  # 结束时重翻，一次最多几句
+TR_MAX_END = 20  # 结束时重翻，一次最多几句
+# 结束时一批 20 句，AI 要十几到几十秒：沿用实时的 12 秒超时，2026-12-01 一场 10 分钟直播结束时第一批就超时，
+# 整条翻译线退出，130 条里 80 条留着按字数临时分过来的译文（错位一两行）进了任务
+TR_END_TIMEOUT = 60.0
 CAP_SHOW = 4  # 悬浮窗字幕流最近几条优先翻
 # AI 翻译最多同时几个请求：一个一个排队时，新说完的一句要等上一句的请求回来，偶尔一个请求慢到十几秒，
 # 后面的全被堵住（2026-12-01 重放实测译文在一句说完后中位 5.8 秒才出来）。
@@ -430,7 +433,7 @@ class LiveAI:
             self.chats[lane] = (key, self.make(c))
         chat = self.chats[lane][1]
         if lane == "tr" and getattr(chat, "client", None) is not None:
-            chat.client.timeout = TR_TIMEOUT
+            chat.client.timeout = TR_END_TIMEOUT if self.ending.is_set() else TR_TIMEOUT
         return chat
 
     def _ask(self, lane, system, payload):
@@ -453,6 +456,10 @@ class LiveAI:
         定稿和修正改过字的句子先沿用暂定段的译文，结束时再统一重翻：每改一次就重翻，请求太多会被谷歌限流，译文也会一闪一闪。"""
         if not self._need_tr(x):
             return False
+        if self.conf["tr_engine"] == "ai":
+            # AI 不会被限流，定稿和修正改过的句子转写中就重翻（排在暂定段后面）：按字数分过来的译文常错位一两行，
+            # 留到结束再翻，文字稿上一直对不上（2026-12-01 用户实测）
+            return True
         return x.get("st") == "tent" or not x.get("tr") or x.get("tr_lang") != self.conf["tr"]
 
     def step_tr(self, ending=False):
@@ -480,6 +487,14 @@ class LiveAI:
             return True
         if not todo:
             return False
+        if ending:  # 结束时一批出错只算这几句试过一次，接着翻下一批（以前整条线直接退出，后面的全没重翻）
+            try:
+                self.translate(items, todo)
+            except Exception as e:  # noqa: BLE001
+                for x in todo:
+                    x["tr_try"] = x.get("tr_try", 0) + 1
+                self._fail("tr", e)
+            return True
         self.translate(items, todo)
         return True
 

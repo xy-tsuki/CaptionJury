@@ -220,6 +220,22 @@ for i, x in enumerate(new):
 assert ai.step_tr() and mt.calls[-1] == ["b"]  # 转写中只补翻分不到译文的
 assert ai.step_tr(ending=True) and mt.calls[-1] == ["a", "c"]  # 结束时临时译文全部重翻
 
+# AI 翻译：临时译文转写中就重翻（不会被限流，留到结束文字稿一直错位）
+sess, ai, chat, mt = make({"tr": "zh", "tr_engine": "ai"})
+sess.add(0, 3, "今日は天気がいい。", st="final")
+sess.state["items"][0].update(tr="去散步吧", tr_tmp=True, tr_src=None, tr_lang="zh")
+assert ai.step_tr() and sess.state["items"][0]["tr"].startswith("译：") and "tr_tmp" not in sess.state["items"][0]
+
+# 结束时一批出错（比如超时）不让整条线退出：这批算试过一次，下一批照翻
+sess, ai, chat, mt = make({"tr": "en"})
+for n in range(live_ai.TR_MAX_END + 3):
+    sess.add(n, n + 1, f"第{n}句", st="final")
+real = mt.lines
+mt.lines = lambda texts, tgt: (_ for _ in ()).throw(TimeoutError("timed out")) if len(texts) == live_ai.TR_MAX_END else real(texts, tgt)
+assert ai.step_tr(ending=True) and sess.state["items"][0]["tr_try"] == 1 and sess.state["ai"]["error"]
+assert ai.step_tr(ending=True) and sess.state["items"][0]["tr_try"] == 2  # 再试一遍，还不行就放弃这批
+assert ai.step_tr(ending=True) and sess.state["items"][-1]["tr"] and not ai.step_tr(ending=True)  # 后面的照翻
+
 # 被谷歌限流（429）：一次比一次歇得久，成功一次就恢复
 sess, ai, chat, mt = make({"tr": "zh"})
 ai._fail("tr", ValueError("谷歌翻译返回 429（请求太频繁，过一会儿再试）"))
