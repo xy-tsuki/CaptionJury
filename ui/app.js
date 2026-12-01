@@ -97,7 +97,7 @@ function exportTr(jid) {
         <label class="check"><input type="checkbox" data-xtop ${(j.tr_top || 'orig') === 'tr' ? 'checked' : ''}><span>译文在上</span></label>
         <span class="xass" title="ASS 里译文的字号（原文是 60）和颜色"><span>ASS 译文</span><input class="field mono" type="number" min="16" max="120" step="2" data-xsize value="${j.tr_size || 46}" aria-label="ASS 译文字号"><input type="color" data-xcolor value="${esc(j.tr_color || '#FFE9A8')}" aria-label="ASS 译文颜色"></span>
       </div>
-      <p>${c === 'both' ? '双语存成「文件名.双语」，SRT 和 VTT 每条写两行。' : c === 'tr' ? `只要译文存成「文件名.${TR_LANG[trLang()]}」。` : '只导出原文，和没翻译时一样。'}</p>
+      <p>${c === 'both' ? '双语存成「文件名.双语」，SRT 和 VTT 每条写两行。' : c === 'tr' ? `只要译文存成「文件名.${TR_LANG[trLang()] || '译文'}」。` : '只导出原文，和没翻译时一样。'}</p>
     </div>`;
 }
 
@@ -527,11 +527,13 @@ const stc = (st) => 'st-' + (TAGS[st] ? st : 'raw');
 /* ---------- 译文 ---------- */
 const TR_TAGS = { ok: '已翻译', ask: '译文存疑', user: '已修改', keep: '原样保留', stale: '需要重翻', none: '未翻译' };
 const TR_LANG = { zh: '中文', ja: '日语' };
+const TR_TARGET = { mutual: '中日互译', ...TR_LANG };  // mutual：日语句子翻成中文、中文句子翻成日语
 const TR_VIEWS = { orig: '原文', both: '双语', tr: '译文' };
 const hasTr = () => !!S.job && S.job.segments.some((s) => 'tr' in s);
 const trState = (s) => (!('tr' in s) ? 'none' : s.tr_stale ? 'stale' : (s.tr_st || 'ok'));
-const trLang = () => (S.job && (S.job.tr_lang || S.job.tr_target)) || 'zh';
-const trAttr = () => langAttr(trLang());
+const trLang = () => (S.job && (S.job.tr_lang || S.job.tr_target)) || 'mutual';
+/* 译文是什么语言：中日互译时看这条原文，有假名（或识别成日语）就是翻成中文 */
+const trAttr = (s) => (trLang() !== 'mutual' ? langAttr(trLang()) : (s && (/[\u3040-\u30ff]/.test(s.text || '') || s.lang === 'ja')) ? 'zh-CN' : 'ja');
 /* 校对页看哪几行：原文 / 双语 / 译文。还没有译文时只有原文 */
 function trView() {
   if (!hasTr()) return 'orig';
@@ -704,7 +706,7 @@ function drawTrMenu() {
   const pop = $('#trpop');
   if (!pop || !S.job) return;
   const j = S.job;
-  const target = S.trTarget || j.tr_lang || j.tr_target || 'zh';
+  const target = S.trTarget || j.tr_lang || j.tr_target || 'mutual';
   const eng = S.trEngine || (S.cfg && S.cfg.tr_engine) || 'proof';
   const gs = trGroups();
   const stale = gs.filter((g) => g.some((s) => s.tr_stale)).length;
@@ -713,15 +715,15 @@ function drawTrMenu() {
   const n = $('#trn');
   n.hidden = !stale;
   n.textContent = stale;
-  $('#trsum').title = stale ? `${stale} 句原文改过了，需要重翻` : '把字幕翻成中文或日语，校对页对照修改，导出双语字幕';
+  $('#trsum').title = stale ? `${stale} 句原文改过了，需要重翻` : '把字幕翻成中文或日语（或中日互译），校对页对照修改，导出双语字幕';
   const busy = S.trRunning ? 'disabled' : '';
   pop.innerHTML = `
-    <div class="lab"><span>翻成</span><div class="seg small" role="group" aria-label="目标语言">${Object.entries(TR_LANG).map(([k, l]) => `<button type="button" class="${target === k ? 'on' : ''}" aria-pressed="${target === k}" data-trt="${k}">${l}</button>`).join('')}</div></div>
+    <div class="lab"><span>翻成</span><div class="seg small" role="group" aria-label="目标语言">${Object.entries(TR_TARGET).map(([k, l]) => `<button type="button" class="${target === k ? 'on' : ''}" aria-pressed="${target === k}" data-trt="${k}">${l}</button>`).join('')}</div></div>
     <label class="lab"><span>翻译方式</span><select class="field" id="treng">${['proof'].concat((S.cfg.choices || []).map((x) => x.id)).map((k) => `<option value="${k}" ${k === trSel(eng) ? 'selected' : ''}>${esc(trEngineName(k))}</option>`).join('')}</select></label>
     <p>${esc(trDesc(eng))}${trNeedsKey(eng) ? ' <a class="ilink" href="#settings">去设置</a>' : ''}</p>
-    <p>已经是${TR_LANG[target]}的句子原样保留，不送去翻译。</p>
+    <p>${target === 'mutual' ? '日语的句子翻成中文，中文的句子翻成日语，每条都是双语。用复制给 Agent 时要分两次粘贴（先中文后日语）。' : `已经是${TR_LANG[target]}的句子原样保留，不送去翻译。`}</p>
     ${switching
-    ? `<button class="btn sm solid" type="button" data-tro="all" ${busy}>全部改翻成${TR_LANG[target]}</button>`
+    ? `<button class="btn sm solid" type="button" data-tro="all" ${busy}>${target === 'mutual' ? '全部改成中日互译' : `全部改翻成${TR_LANG[target]}`}</button>`
     : `<button class="btn sm solid" type="button" data-tro="new" ${busy || (hasTr() && !fresh && !stale) ? 'disabled' : ''}>${hasTr() ? (fresh + stale ? `翻译 ${fresh + stale} 句（没翻过的和需要重翻的）` : '都翻译过了') : `翻译全部 ${gs.length} 句`}</button>
       ${stale ? `<button class="btn sm" type="button" data-tro="stale" ${busy}>只重翻需要重翻的 ${stale} 句</button>` : ''}
       ${hasTr() ? `<button class="btn sm ghost" type="button" data-tro="all" ${busy}>全部重新翻译</button>` : ''}`}`;
@@ -744,7 +746,7 @@ function bindTrMenu() {
 
 async function startTr({ only = 'new', ids = null } = {}) {
   const j = S.job;
-  const target = S.trTarget || j.tr_lang || j.tr_target || 'zh';
+  const target = S.trTarget || j.tr_lang || j.tr_target || 'mutual';
   const r = await api().translate_start(j.id, target, only, ids, S.trEngine || S.cfg.tr_engine || 'proof');
   if (r.error) return toast(r.error);
   if ($('#trm')) $('#trm').open = false;
@@ -885,13 +887,13 @@ function trLine(s) {
   const st = trState(s);
   const head = trHeadOf(s);
   if (head !== s) {  // 整句译文写在这句的第一条上
-    return `<span class="trl tr-cont" lang="${trAttr()}"><span class="trx faint">↑ 和第 ${head.id} 条合用一句译文</span>${st === 'stale' ? trChip('stale') : ''}</span>`;
+    return `<span class="trl tr-cont" lang="${trAttr(s)}"><span class="trx faint">↑ 和第 ${head.id} 条合用一句译文</span>${st === 'stale' ? trChip('stale') : ''}</span>`;
   }
   if (st === 'keep' && trView() === 'tr') return `<span class="trl tr-keep" lang="${langAttr(s.lang)}"><span class="trx">${esc(s.text)}</span>${trChip('keep')}</span>`;  // 只看译文时，原样保留的句子显示原文
   if (st === 'keep') return `<span class="trl tr-keep"><span class="trx faint">已经是${TR_LANG[trLang()]}，不用翻译，原样保留</span></span>`;
   const empty = st === 'none' ? '还没有翻译' : '';
   const ph = empty ? ` data-ph="${empty}"` : '';
-  return `<span class="trl tr-${st}" lang="${trAttr()}"><span class="trx" contenteditable="plaintext-only" spellcheck="false" role="textbox" aria-label="第 ${s.id} 条的译文"${ph} data-tr="${s.id}" data-was="${esc(s.tr || '')}">${esc(s.tr || '')}</span>${st === 'ok' ? '' : trChip(st)}</span>`;
+  return `<span class="trl tr-${st}" lang="${trAttr(s)}"><span class="trx" contenteditable="plaintext-only" spellcheck="false" role="textbox" aria-label="第 ${s.id} 条的译文"${ph} data-tr="${s.id}" data-was="${esc(s.tr || '')}">${esc(s.tr || '')}</span>${st === 'ok' ? '' : trChip(st)}</span>`;
 }
 
 function rowHtml(s) {
@@ -1017,7 +1019,7 @@ function drawSub() {
   o.lang = s ? langAttr(s.lang) : '';
   const tr = s && v !== 'orig' && s.tr_st !== 'keep' ? trOf(s) : '';
   t.textContent = tr;
-  t.lang = trAttr();
+  t.lang = trAttr(s);
   o.hidden = v === 'tr' && !!tr;
   t.hidden = !tr;
   box.classList.toggle('tr-top', (S.job.tr_top || 'orig') === 'tr');
@@ -1042,7 +1044,7 @@ function drawCmpTr() {
   const s = current();
   if (!s || !hasTr()) { box.innerHTML = ''; return; }
   const head = trHeadOf(s), st = trState(head === s ? s : head);
-  const label = `译文（${TR_LANG[trLang()]}）`;
+  const label = `译文（${TR_TARGET[trLang()]}）`;
   if (head !== s) {
     box.innerHTML = `<div class="ctr"><div class="ctr-h"><span>${label}</span>${trChip(st)}</div><p class="ctr-note">这句译文没能按条分开，整句写在 <button class="ilink" type="button" id="trgo">第 ${head.id} 条</button>，导出时这句的每条都带上整句译文。</p></div>`;
     $('#trgo').onclick = () => select(head.id, true);
@@ -1053,7 +1055,7 @@ function drawCmpTr() {
   box.innerHTML = `<div class="ctr tr-${st}"><div class="ctr-h"><span>${label}</span>${trChip(st)}${by && st !== 'none' ? `<span class="faint small">${esc(by)}</span>` : ''}<button class="btn sm ghost" type="button" id="trone" ${S.trRunning ? 'disabled' : ''}>${st === 'none' ? '翻译这一句' : '重翻这一句'}</button></div>
     ${why ? `<p class="why tr">${esc(why)}</p>` : ''}
     ${st === 'keep' ? `<p class="ctr-note">这句已经是${TR_LANG[trLang()]}，导出双语时只出一行。要改成别的写法，直接在下面填。</p>` : ''}
-    <textarea class="field trf" id="trfinal" rows="2" lang="${trAttr()}" placeholder="还没有翻译，可以直接填写">${esc(st === 'keep' ? '' : s.tr || '')}</textarea></div>`;
+    <textarea class="field trf" id="trfinal" rows="2" lang="${trAttr(s)}" placeholder="还没有翻译，可以直接填写">${esc(st === 'keep' ? '' : s.tr || '')}</textarea></div>`;
   $('#trfinal').onchange = (e) => saveTr(s.id, e.target.value.trim());
   $('#trone').onclick = () => startTr({ ids: [s.id] });
 }

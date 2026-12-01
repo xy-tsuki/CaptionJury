@@ -7,7 +7,7 @@
 - tr_st：ok 已翻译、ask 存疑、keep 已经是目标语言不翻、user 用户改过。
 - tr_src：翻译时整句原文的指纹（去掉标点后的文字），原文变了就知道要重翻（stale）。
 - tr_why：存疑的原因。
-任务上记 tr_lang（目标语言 zh / ja）。
+任务上记 tr_lang（目标语言 zh / ja，或 mutual 中日互译：日语句子翻成中文、中文句子翻成日语）。
 
 翻译方式有两类：
 - 校对 AI（接口或复制给 Agent）：沿用大纲、词库和源文件名，按句给出译文，并按原文拆出的条数分段；
@@ -27,6 +27,8 @@ import httpx
 from . import deepseek, subtitles, words
 
 LANG_NAME = {"zh": "中文", "ja": "日语"}
+MUTUAL = "mutual"  # 中日互译：每句翻成另一种语言，所有字幕都是双语
+TARGETS = {MUTUAL: "中日互译", **LANG_NAME}
 KANA = re.compile(r"[぀-ヿ]")
 _KEEP = re.compile(r"[\W_]+")
 ENDS = "。！？!?．…"
@@ -111,8 +113,15 @@ def lang_of(group):
 
 
 def default_target(job):
-    """任务没选过目标语言时的默认值：中文视频翻成日语，日语和混说的翻成中文。"""
-    return job.get("tr_lang") or ("ja" if job.get("lang") == "zh" else "zh")
+    """任务没选过目标语言时的默认值：中日互译。"""
+    return job.get("tr_lang") or MUTUAL
+
+
+def target_of(group, target):
+    """这句实际翻成什么：中日互译时日语翻成中文、其余翻成日语。"""
+    if target != MUTUAL:
+        return target
+    return "zh" if lang_of(group) == "ja" else "ja"
 
 
 def annotate(segs):
@@ -862,7 +871,7 @@ def pick(segs, target, only="new", ids=None):
         elif only == "stale":
             hit = stale(g)
         else:
-            hit = stale(g) or not has_tr(g) or (g[0].get("tr_st") == "keep" and lang_of(g) != target)
+            hit = stale(g) or not has_tr(g) or (g[0].get("tr_st") == "keep" and lang_of(g) != target_of(g, target))
         if hit and plain(full_text(g)):
             out.append(i)
     return out
@@ -875,7 +884,22 @@ def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, repor
     engine 是 "proof"（chat 是 deepseek.Chat 或 Agent）或免费接口的实例（Google / Baidu）。
     cache 是 (读, 写) 两个函数：读() 返回上次存的 dict（没有时 None），写(dict) 整个存回去。AI 翻译按句沿用上次的结果，
     每翻完一批就存；fresh=True（「全部重新翻译」）时不沿用，照样存。report(已完成, 总数) 报进度。
+    target 是 MUTUAL 时按句子语言分成翻成中文、翻成日语两份，各跑一遍。
     """
+    if target == MUTUAL:
+        gs = groups(job["segments"])
+        stats, off = {"done": 0, "keep": 0, "ask": 0, "failed": 0}, 0
+        for t in ("zh", "ja"):
+            part = [i for i in todo if target_of(gs[i], MUTUAL) == t]
+            if not part:
+                continue
+            rep = (lambda d, n, o=off: report(o + d, len(todo))) if report else None
+            got = run(job, cfg, t, engine, part, chat, cache, check, rep, by, batch, fresh)
+            for k in stats:
+                stats[k] += got[k]
+            off += len(part)
+        job["tr_lang"] = MUTUAL
+        return stats
     job["tr_lang"] = target
     gs = groups(job["segments"])
     keep, send = [], []
@@ -917,13 +941,14 @@ def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, repor
         left = [r for r in payload["rows"] if r["id"] not in got]
         if left and chat is not None:
             on_batch({})
-            nm = store.get("names") or {}
+            slot = "names" if target == "zh" else "names_" + target
+            nm = store.get(slot) or {}
             if chat.batch and len(left) > batch:  # 要分好几批时，先统一定好专有名词的译法
                 texts = [t for t in lines.values() if t]
                 nk = fingerprint("tr-names", 1, texts, {k: base.get(k) for k in ("target", "title", "outline", "glossary")},
                                  cfg.get("proof_provider"), cfg.get("proof_model"))
                 if nm.get("key") != nk:
-                    nm = store["names"] = {"key": nk, "target": target, "items": names(chat, base, texts)}
+                    nm = store[slot] = {"key": nk, "target": target, "items": names(chat, base, texts)}
                     save({})
             elif nm.get("target") != target:  # 只翻几句时沿用上次定好的，没有就不定了
                 nm = {}

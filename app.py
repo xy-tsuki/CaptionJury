@@ -484,8 +484,8 @@ class Api:
     # ---------- 翻译 ----------
     def translate_start(self, jid, target, only="new", ids=None, engine=None):
         """开始翻译。only：new 没翻过的和需要重翻的、stale 只要需要重翻的、all 全部重翻；ids 时只翻这几条所在的句子。"""
-        if target not in translate.LANG_NAME:
-            return {"error": "只能翻成中文或日语"}
+        if target not in translate.TARGETS:
+            return {"error": "只能翻成中文、日语或中日互译"}
         why = self._tr.start(jid, target, only, ids, engine)
         return {"error": why} if why else {}
 
