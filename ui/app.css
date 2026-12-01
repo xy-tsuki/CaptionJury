@@ -243,6 +243,7 @@ mark:empty{display:none}
 .ico.play{color:var(--fg)}
 .ico svg.fill{fill:currentColor;stroke:none}
 .trans .tc{font-size:14px;margin-left:auto;color:var(--fg)}
+.trans .undo{margin-left:8px}
 .trans .of{font-size:12px;color:var(--fg3);margin-left:8px}
 .cmp{flex:none;max-height:52%;overflow:auto;padding:14px 20px 16px;display:flex;flex-direction:column}
 .e-left.audio .cmp{flex:1;max-height:none}
@@ -268,6 +269,8 @@ mark:empty{display:none}
 .tim-r>span{font-size:12px;color:var(--fg2);width:30px}
 .tim-r input{width:118px;height:30px;padding:0 8px;font-size:12px}
 .tim-acts{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;align-items:center}
+.edit-acts{margin-top:6px}
+.edit-acts .danger{margin-left:auto}
 .tim-acts .dur{font-size:12px;color:var(--fg3);margin-right:auto}
 .e-right{display:flex;flex-direction:column;min-height:0;min-width:0}
 .e-bar{flex:none;display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;padding:9px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
@@ -381,6 +384,7 @@ mark:empty{display:none}
 
 /* 「最终字幕」旁边的更新译文按钮：原文改过时用提醒色 */
 .final-h{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px}
+.final-h .fh-r{display:flex;align-items:center;gap:6px}
 .final-h>span:first-child{font-size:12px;color:var(--fg2)}
 .trupd{height:28px;padding:0 10px;font-size:12px;color:var(--trfg);border-color:var(--trline)}
 .trupd svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.4}
@@ -400,18 +404,20 @@ mark:empty{display:none}
 
 /* 时间轴：上面一条是整段录音的总览，下面是当前位置的波形和字幕块 */
 .wave{flex:none;border-top:1px solid var(--line);padding:8px 16px 10px;display:flex;flex-direction:column;gap:6px;background:var(--panel)}
-.ov{position:relative;height:12px;background:var(--sunk);cursor:pointer}
+.ov{position:relative;height:12px;background:var(--sunk);cursor:pointer;touch-action:none}
 .ov i{position:absolute;top:2px;bottom:2px;min-width:1px;background:var(--c);opacity:.9}
 .ov .st-ok,.ov .st-raw{opacity:.0}
+.ov .ph{position:absolute;top:-2px;bottom:-2px;width:2px;margin-left:-1px;background:var(--bad);pointer-events:none}
 .ov .vw{position:absolute;top:0;bottom:0;border:1px solid var(--fg);pointer-events:none}
 .w-t{height:16px;display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--fg3)}
-.wave canvas{width:100%;height:52px;display:block}
+.wave canvas{width:100%;height:52px;display:block;cursor:pointer;touch-action:none}
 .w-s{position:relative;height:24px;overflow:hidden}
 .blk{position:absolute;top:0;bottom:0;background:var(--cs);border:1px solid var(--c);border-top-width:3px;padding:0 4px;cursor:pointer;overflow:hidden;font-size:11px;color:var(--fg2);text-align:left;transition:background .12s}
 .blk:hover{background:var(--panel)}
 .blk .eg{position:absolute;top:0;bottom:0;width:6px;cursor:ew-resize;touch-action:none}
 .blk .eg.l{left:-1px}
 .blk .eg.r{right:-1px}
+.blk.drag{z-index:2;transition:none}
 .blk.sel{background:var(--ink);border-color:var(--ink);color:var(--inkfg)}
 .head{position:absolute;top:0;bottom:0;width:1px;background:var(--bad);pointer-events:none}
 
