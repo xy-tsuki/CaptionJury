@@ -1381,7 +1381,7 @@ async function renderSettings() {
           <label class="lab"><span>文件转写的校对用</span><select class="field" id="peng">${engOpts(c.choices.filter((x) => x.kind !== 'mt'), c.proof_engine)}</select></label>
           ${agentMode() ? '<p class="desc">复制给 Agent：适合订阅了 Claude、ChatGPT、Gemini 等、但没有 API 密钥的情况。跑到 AI 精度优化时转写会暂停，进度页给出提示词：复制给 Agent，等它回复完，把回复整段粘贴回来。每个文件要复制粘贴两次（先写大纲，再逐句校对），也可以跳过其中一步。实时转写等不及粘贴，用不了这种方式。</p>' : ''}
           <h3>服务商接口</h3>
-          <div class="apis">${c.apis.map(apiCard).join('')}</div>
+          <div class="apis">${c.apis.map(apiCard).join('')}${S.apiDraft ? apiDraftCard() : ''}</div>
           <div><button class="btn" type="button" id="apiadd">＋ 添加接口</button> <span class="faint small">填接口地址会自动认出是哪家；同一家服务商的几个接口（比如两个模型）共用一个密钥。</span></div>
           <h3>免费大模型</h3>
           <p class="desc">硅基流动、智谱都有免费的小模型，注册拿 API 密钥，中国大陆能直接用。不认识游戏名、店名这类专有名词，适合要求不高、量大的地方。</p>
@@ -1477,11 +1477,20 @@ async function renderSettings() {
   const goto = async (id) => { await renderSettings(); $('#' + id).scrollIntoView(); };
   $('#peng').onchange = async (e) => { await api().save_config({ proof_engine: e.target.value }); goto('api'); };
   $('#treng').onchange = async (e) => { await api().save_config({ tr_engine: e.target.value }); S.trEngine = null; goto('trs'); };
-  $('#apiadd').onclick = async () => {
-    const r = await api().api_save({ provider: 'deepseek', name: '', url: '', model: '' });
-    if (r.error) return toast(r.error);
-    S.apiOpen = r.id; goto('api');
-  };
+  // 添加接口：先出一张没选服务商的草稿卡片，选了服务商（或填了地址）才真正存下来。
+  // 以前一点就存一条 DeepSeek：已有 DeepSeek 时多出一栏，容易误删共用的密钥。
+  $('#apiadd').onclick = () => { S.apiDraft = true; S.apiOpen = null; goto('api'); };
+  if ($('#apidraft')) {
+    const card = $('#apidraft');
+    const create = async (patch) => {
+      const r = await api().api_save(Object.assign({ name: '', url: '', model: '' }, patch));
+      if (r.error) return toast(r.error);
+      S.apiDraft = false; S.apiOpen = r.id; goto('api');
+    };
+    $('[data-dprov]', card).onchange = (e) => { if (e.target.value) create({ provider: e.target.value }); };
+    $('[data-durl]', card).onchange = (e) => { if (e.target.value.trim()) create({ provider: '', url: e.target.value.trim() }); };
+    $('[data-dcancel]', card).onclick = () => { S.apiDraft = false; goto('api'); };
+  }
   $$('[data-apiedit]').forEach((b) => { b.onclick = () => { S.apiOpen = S.apiOpen === b.dataset.apiedit ? null : b.dataset.apiedit; goto('api'); }; });
   $$('.apicard[data-aid]').forEach((card) => {
     const id = card.dataset.aid;
@@ -1502,7 +1511,15 @@ async function renderSettings() {
       if (r.error) return toast(r.error);
       toast('密钥已加密保存'); goto('api');
     });
-    on('[data-akeydel]', async () => { await api().api_key_delete(id); toast('密钥已删除'); goto('api'); });
+    on('[data-akeydel]', async () => {
+      // 密钥按服务商存，同一家的几个接口共用；很多服务商的密钥只在创建时显示一次，删了要重新去申请
+      const a = (S.cfg.apis || []).find((x) => x.id === id) || {};
+      const prov = ((S.cfg.providers || []).find((p) => p.key === a.provider) || {}).label || '这家服务商';
+      const msg = (a.shared > 1 ? `${prov} 的 ${a.shared} 个接口共用这一个密钥，删掉后它们都会用不了。\n` : '')
+        + '很多服务商的密钥只在创建时显示一次，删掉后要重新去网站申请。确定删除密钥吗？';
+      if (!confirm(msg)) return;
+      await api().api_key_delete(id); toast('密钥已删除'); goto('api');
+    });
     on('[data-adel]', async () => {
       const r = await api().api_delete(id);
       if (r.error) return toast(r.error);
@@ -1562,6 +1579,18 @@ function apiCard(a) {
       <input class="field mono" data-akeyin type="password" autocomplete="off" style="flex:1;min-width:220px" placeholder="${a.has_key ? '已保存，粘贴新密钥可替换' : '粘贴 API 密钥'}" aria-label="API 密钥">
       <button class="btn" type="button" data-akey>保存</button>${a.has_key ? '<button class="btn ghost danger" type="button" data-akeydel>删除密钥</button>' : ''}</div></div>
     <div><button class="btn ghost danger sm" type="button" data-adel>删除这个接口</button></div>
+  </div>`;
+}
+
+/* 「添加接口」后的草稿卡片：服务商默认不选，选了或填了地址才存下来 */
+function apiDraftCard() {
+  const c = S.cfg;
+  return `<div class="mcard apicard" id="apidraft">
+    <div class="apihead"><b>新接口</b><span class="state no"><i></i>还没选服务商</span><button class="btn sm ghost" type="button" data-dcancel>取消</button></div>
+    <div class="two">
+      <label class="lab"><span>服务商</span><select class="field" data-dprov><option value="" selected disabled>请选择服务商…</option>${c.providers.map((p) => `<option value="${p.key}">${esc(p.label)}${p.has_key ? '（已有密钥）' : ''}</option>`).join('')}</select></label>
+      <label class="lab"><span>或者直接填接口地址（会自动认出服务商）</span><input class="field mono" data-durl placeholder="https://…/v1"></label>
+    </div>
   </div>`;
 }
 

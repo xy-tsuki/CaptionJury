@@ -705,7 +705,10 @@ class Api:
         cfg["free_llm"] = [{"key": k, "label": deepseek.PROVIDERS[k][0], "model": m, "has_key": store.has_key(k)}
                            for k, m in translate.FREE_LLM.items()]
         # 设置页「校对 AI」的接口列表，以及各处选择框能选的（接口、免费大模型、免费翻译接口、Agent）
-        cfg["apis"] = [dict(a, has_key=store.has_key(engines.key_name(a)), label=engines.api_label(a)) for a in cfg["apis"]]
+        # shared：和它共用同一个密钥文件的接口有几个（含自己），删密钥前提醒会一起失效
+        names = [engines.key_name(a) for a in cfg["apis"]]
+        cfg["apis"] = [dict(a, has_key=store.has_key(engines.key_name(a)), label=engines.api_label(a),
+                            shared=names.count(engines.key_name(a))) for a in cfg["apis"]]
         cfg["choices"] = engines.choices(cfg, mt=True, agent=True)
         cfg["has_ms_key"] = store.has_key(engines.MS_KEY)
         return cfg
