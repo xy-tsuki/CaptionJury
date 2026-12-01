@@ -5,6 +5,7 @@
 
 结束后把录音存成文件、文字稿存成普通任务，可以进校对页修改，也可以从历史里重新转写跑完整流程。
 """
+import difflib
 import io
 import json
 import os
@@ -20,7 +21,7 @@ from pathlib import Path
 
 import httpx
 
-from . import deepseek, lines, live_ai, models, runtime, sentences, store, subtitles
+from . import deepseek, lines, live_ai, models, runtime, sentences, store, subtitles, translate
 from .live_audio import RATE, Capture, Segmenter, devices  # noqa: F401  devices 给 app.live_devices 用
 from .pipeline import _echoes, _hint
 
@@ -164,6 +165,7 @@ def to_job(items, lang, duration, source, terms=(), device="", line_max="wide"):
     words = {i: it.get("words") or [] for i, it in enumerate(items)}
     segs = sentences.build(sentences.stitch(slices, texts, words), lang)
     segs = [s for s in segs if s["text"]]
+    tr_lang = attach_tr(segs, items)
     for n, s in enumerate(segs, 1):
         s["id"] = n
         s["ct"] = [round(t[0], 2) if t else None for t in s.pop("times", None) or []]
@@ -178,10 +180,75 @@ def to_job(items, lang, duration, source, terms=(), device="", line_max="wide"):
         "segments": segs, "warnings": [], "speakers": {}, "speaker_tags": False, "no_punct": False,
         "line_max": line_max, "device": device, "written": [],
     }
+    if tr_lang:
+        job["tr_lang"] = tr_lang
     if not any(words.values()):
         job["warnings"].append("实时转写没有逐字时间，字幕时间是按字数估算的；需要准确时间可以在历史里重新转写")
     lines.ensure(job)
     return job
+
+
+
+def attach_tr(segs, items):
+    """把实时翻译的译文写进重新断好的句子（还没拆条，一句一组），字段和校对页的翻译一样（translate.set_result）。
+
+    各段的字按文字对到句子上（difflib），一段落在一句里就整段译文给这句；一段跨了几句，按字数比例在译文的标点处
+    分开（translate.split_parts），分不开就整段给占字最多的那句，标成存疑。没来得及按定稿重翻的（tr_tmp）、
+    原文后来改了的、有一部分没翻的也标存疑。返回目标语言；没有译文或目标语言不是中日时返回 None（校对页只做中日互译）。
+    """
+    langs = {it.get("tr_lang") for it in items if it.get("tr")}
+    if len(langs) != 1 or not langs <= set(translate.LANG_NAME):
+        return None
+    lang = langs.pop()
+    owner, sent_of = [], []
+    for i, it in enumerate(items):
+        owner += [i] * len(translate.plain(it["text"]))
+    for j, s in enumerate(segs):
+        sent_of += [j] * len(translate.plain(s["text"]))
+    a = "".join(translate.plain(it["text"]) for it in items)
+    b = "".join(translate.plain(s["text"]) for s in segs)
+    cover = [{} for _ in items]  # 第 i 段的字落在哪几句上：{句: 字数}
+    for m in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks():
+        for k in range(m.size):
+            i, j = owner[m.a + k], sent_of[m.b + k]
+            cover[i][j] = cover[i].get(j, 0) + 1
+    parts = [[] for _ in segs]
+    why = [[] for _ in segs]
+    bys = [[] for _ in segs]
+    for i, it in enumerate(items):
+        js = sorted(cover[i])
+        if not js:
+            continue
+        tr = (it.get("tr") or "").strip()
+        bad = ""
+        if it.get("tr_lang") != lang or not tr and translate.plain(it.get("tr_src") or "") != translate.plain(it["text"]):
+            tr, bad = "", "有一段实时没翻到"
+        elif it.get("tr_tmp") or translate.plain(it.get("tr_src") or "") != translate.plain(it["text"]):
+            bad = "实时转写结束前没来得及按改过的原文重翻"
+        pieces = [tr]
+        if len(js) > 1:
+            pieces = translate.split_parts(tr, [cover[i][j] for j in js]) if tr else [""] * len(js)
+            if pieces is None:
+                most = max(js, key=lambda j: cover[i][j])
+                pieces = [tr if j == most else "" for j in js]
+                bad = bad or "实时翻译时这句和前后句连在一起翻，分不开"
+        for j, p in zip(js, pieces):
+            parts[j].append(p.strip())
+            if bad:
+                why[j].append(bad)
+            if tr:
+                bys[j].append(it.get("tr_by") or "ai")
+    for j, s in enumerate(segs):
+        full = "".join(parts[j])
+        group = [s]
+        if not translate.plain(full):
+            if parts[j] and translate.lang_of(group) == lang and not why[j]:
+                translate.keep_original(group)  # 本来就是目标语言，实时没出译文
+            continue
+        reasons = list(dict.fromkeys(why[j]))
+        by = max(set(bys[j]), key=bys[j].count) if bys[j] else "ai"
+        translate.set_result(group, full, by, status="ask" if reasons else "ok", why="；".join(reasons))
+    return lang
 
 
 # 第二遍识别（定稿）：短段上下文太少，日语同音词、句尾常错（2026-11-30 实测 3–8 秒一段写错的

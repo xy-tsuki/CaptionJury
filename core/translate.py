@@ -401,7 +401,7 @@ class StdClient:
 class Google:
     """谷歌翻译的网页接口（translate.googleapis.com，client=gtx）：不用密钥，但不是官方接口，可能限流，中国大陆一般连不上。"""
     name, by, chunk = "谷歌翻译", "google", 1800
-    CODES = {"zh": "zh-CN", "ja": "ja"}
+    CODES = {"zh": "zh-CN", "ja": "ja", "en": "en", "auto": "auto"}  # en 和自动识别源语言是实时翻译用的
 
     def __init__(self, client=None):
         self.client = client or StdClient()
@@ -435,7 +435,7 @@ class Baidu:
     """百度翻译开放平台的通用文本翻译：要 APP ID 和密钥，个人认证后每月有免费额度，中国大陆能直接用。"""
     name, by, chunk = "百度翻译", "baidu", 1800
     URL = "https://fanyi-api.baidu.com/api/trans/vip/translate"
-    CODES = {"zh": "zh", "ja": "jp"}
+    CODES = {"zh": "zh", "ja": "jp", "en": "en", "auto": "auto"}
     GAP = 1.05  # 标准版每秒只能请求一次
 
     def __init__(self, appid, secret, client=None):

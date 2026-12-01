@@ -110,6 +110,23 @@ assert all(s["status"] == "raw" for s in job["segments"])
 assert job["live"] and job["state"] == "done" and job["written"] == [] and job["terms"] == ["测试"]
 assert job["warnings"] and "按字数" in job["warnings"][0]
 assert job["split"] == "wide"  # lines.ensure 已经按每条字数拆好
+assert "tr_lang" not in job and not any("tr" in s for s in job["segments"])  # 没开翻译
+
+# 实时译文跟着进任务：字段和校对页的翻译一样，一段跨两句时按标点分开，没按定稿重翻的标存疑
+from core import translate  # noqa: E402
+items = [
+    {"a": 0.0, "b": 3.0, "text": "おはよう。元気？", "words": [], "tr": "早上好。你好吗？", "tr_src": "おはよう。元気？", "tr_lang": "zh", "tr_by": "ai"},
+    {"a": 3.5, "b": 6.0, "text": "今日は雨です。", "words": [], "tr": "今天下雨。", "tr_src": "今日は雨でした。", "tr_lang": "zh", "tr_by": "google", "tr_tmp": True},
+    {"a": 6.5, "b": 8.0, "text": "好的好的。", "words": [], "tr": "", "tr_src": "好的好的。", "tr_lang": "zh", "tr_by": "ai"},
+]
+job = live.to_job(items, "mix", 8.0, "x.wav")
+gs = translate.groups(job["segments"])
+got = [(translate.full_text(g), translate.full_tr(g), g[0]["tr_st"], g[0]["tr_by"]) for g in gs]
+assert job["tr_lang"] == "zh", job.get("tr_lang")
+assert got == [("おはよう。", "早上好。", "ok", "ai"), ("元気？", "你好吗？", "ok", "ai"),
+               ("今日は雨です。", "今天下雨。", "ask", "google"), ("好的好的。", "好的好的。", "keep", "keep")], got
+assert "没来得及" in gs[2][0]["tr_why"] and all(not translate.stale(g) for g in gs)
+assert live.attach_tr([{"text": "x"}], [{"text": "x", "tr": "y", "tr_lang": "en"}]) is None  # 校对页只做中日互译
 
 # 有逐字时间时用它，不加按字数估算的提醒
 items = [{"a": 0.0, "b": 2.0, "text": "你好。", "words": [{"text": "你", "t0": 30, "t1": 50}, {"text": "好", "t0": 60, "t1": 90}]}]
