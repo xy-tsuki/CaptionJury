@@ -258,7 +258,9 @@ SUM_SYS = """你在给一场正在进行的会议（或直播、课程、讲座�
   （例：讲天气反常却写成「以上気象」，按读音和上下文应为「異常気象」）；推断不出就不写这一点，
   不要按字面硬解释，也不要写成另一件说得通的事。terms 是词库，写法以它为准。
 - names 是前几版定下的人名、地名、术语的写法（原文 → 写法），照用，不要换译名；
-- previous 是上一版纪要（文字稿太长时只给最近一段，这时在上一版的基础上补充，不要删掉上一版的内容；previous 为空就从头写）。
+- previous 是上一版纪要（文字稿太长时只给最近一段，这时在上一版的基础上补充，不要删掉上一版的内容；previous 为空就从头写）；
+- frozen 是更早的话题（文字稿里已经不给了），程序会原样放在你写的话题前面：不要再写这些话题，只写 previous 和 transcript
+  里的话题；但一级标题和结尾要概括整场，包括 frozen。
 写成多层级的 Markdown 大纲：
 # 一句话标题（概括这场在讲什么）
 ## 话题标题 [分:秒]（按时间顺序，话题的开始时间照抄文字稿里的时间）
@@ -314,6 +316,60 @@ def check_map(reply):
     if not lines[0].startswith("# "):
         lines.insert(0, "# 导图")
     return "\n".join(lines)[:MAP_MAX]
+
+
+_TOPIC = re.compile(r"^##\s.*\[(\d+):(\d{2})\]")
+
+
+def md_parts(md):
+    """把大纲拆成 (开头, [(话题开始秒数, 整节文字)], 结尾)：开头是 # 标题那几行，话题是带 [分:秒] 的 ## 节，
+    第一个话题之后不带时间的 ## 节（决定、待办、结论）连同后面的都算结尾。"""
+    head, topics, tail, cur = [], [], [], None
+    for ln in (md or "").splitlines():
+        m = _TOPIC.match(ln)
+        if m and not tail:
+            cur = [int(m[1]) * 60 + int(m[2]), [ln]]
+            topics.append(cur)
+        elif ln.startswith("## ") and (topics or tail):
+            tail.append(ln)
+            cur = None
+        elif tail:
+            tail.append(ln)
+        elif cur:
+            cur[1].append(ln)
+        else:
+            head.append(ln)
+    return "\n".join(head).strip(), [(t, "\n".join(x).strip()) for t, x in topics], "\n".join(tail).strip()
+
+
+def freeze(prev, start):
+    """文字稿只给 start 秒之后时，上一版纪要里开始得更早的话题定稿：返回 (定稿的话题, 交给 AI 接着写的上一版)。
+    最后一个早于 start 的话题可能还没讲完，留给 AI；以前定稿的话题原样在里面（start 只会往后走）。"""
+    head, topics, tail = md_parts(prev)
+    old = [x for x in topics if x[0] < start][:-1]
+    rest = topics[len(old):]
+    return old, "\n\n".join(x for x in [head] + [b for _, b in rest] + [tail] if x)
+
+
+def join_frozen(md, frozen, limit=None):
+    """把定稿的话题放回 AI 写的大纲：标题和结尾用 AI 的，AI 又写了一遍的早期话题去掉。
+    超过 limit 字时定稿的话题只留标题和前两条要点，还超就只留标题。"""
+    if not frozen:
+        return md
+    limit = limit or SUM_MD_MAX
+    head, topics, tail = md_parts(md)
+    last = frozen[-1][0]
+    topics = [x for x in topics if x[0] > last]
+
+    def build(fr):
+        return "\n\n".join(x for x in [head] + fr + [b for _, b in topics] + [tail] if x)
+
+    out = build([b for _, b in frozen])
+    if len(out) > limit:
+        out = build(["\n".join([ln for ln in b.splitlines() if ln.startswith("- ") or ln.startswith("##")][:3]) for _, b in frozen])
+    if len(out) > limit:
+        out = build([b.splitlines()[0] for _, b in frozen])
+    return out
 
 
 def check_names(reply):
@@ -789,7 +845,8 @@ class LiveAI:
         文字稿太长时只给最近一段，连同上一版纪要，让它在上一版上补充。"""
         lang = TR_LANGS.get(self.conf["tr"], "简体中文")
         rows = [f"[{_mmss(x['a'])}] {x['text']}" for x in items]
-        prev = ""
+        prev, frozen = "", []
+        old = self.s.state["summary"] or {}
         if sum(len(r) + 1 for r in rows) > SUM_CHARS:
             keep, n = [], 0
             for r in reversed(rows):
@@ -798,13 +855,14 @@ class LiveAI:
                     break
                 keep.append(r)
             rows = keep[::-1]
-            prev = (self.s.state["summary"] or {}).get("md", "")
-        old = self.s.state["summary"] or {}
+            # 移出文字稿的早期话题由程序原样保留：光靠提示词“不要删”保不住，1:49 的讲座实测到第 8 版时
+            # 前 29 分钟的话题整节没了（2026-12-02）
+            frozen, prev = freeze(old.get("md", ""), int(items[len(items) - len(rows)]["a"]))
         text = "\n".join(rows)
         # 顺序：词库、文字稿（只往后加）在前，会变的 names、上一版纪要和导图在后，前面的部分能命中缓存。
         # 上一版导图每次都给（以前只在文字稿太长时给）：让它沿用一级分支，不然导图每两分钟换一次结构（2026-12-02 讲座实测）
-        payload = {"terms": self.s.terms[:40], "transcript": text, "names": old.get("names") or {}, "previous": prev,
-                   "previous_map": old.get("map") or ""}
+        payload = {"terms": self.s.terms[:40], "transcript": text, "names": old.get("names") or {},
+                   "frozen": "\n\n".join(b for _, b in frozen), "previous": prev, "previous_map": old.get("map") or ""}
         try:
             reply = self._ask("sum", "sum", SUM_SYS.format(lang=lang, budget=SUM_BUDGET), payload)
         except deepseek.Truncated:  # 原样重发还是一样长：要求写短一点再要一次
@@ -813,6 +871,7 @@ class LiveAI:
         md = check_md(reply)
         if md is None:
             raise ValueError("回复格式不对，过一会儿再试")
+        md = join_frozen(md, frozen)
         upto = items[-1]["b"]
         self.sum_upto = upto
         # 导图这一版不合格时沿用上一版，不让导图忽有忽无
