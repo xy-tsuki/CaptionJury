@@ -35,7 +35,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - `core/progress.py`：按历史运行时间估算进度和剩余时间。
 - `core/subtitles.py`：把句子排成字幕条并写出各种格式，包括双语（`render` / `units`）和只要译文。
 - `core/words.py`：分词。`bounds(text)` 返回词的分界（有假名用 TinySegmenter，否则 jieba），库不能用时返回 None，断行退回按字形猜的规则；启动时 `warm()` 在后台读 jieba 词典。
-- `core/lines.py`：校对页按每条字数把长句拆成一条条，换字数时拼回再拆（译文跟着拼回、重新分段）。
+- `core/lines.py`：校对页按每条字数把长句拆成一条条，换字数时拼回再拆（译文跟着拼回、重新分段）；校对页手动合并两条（`join`）、把一条拆成两条（`cut`）。
 - `core/translate.py`：翻译（中译日、日译中）。哪些句子要翻（`pick`）、需要重翻的判断（`stale`）、译文分段（`split_parts` / `place`）、免费接口（`Google`、`Baidu`）和术语占位符（`protect` / `restore`）、校对 AI 翻译的提示词和校验（`SYSTEM`、`ai`、`check_items`），以及翻一个任务的 `run`。后台线程和 Agent 粘贴在 `app.Translator`。
 - `core/live.py`：实时转写（issue #8）。`AsrServer` 起 `crispasr --server` 常驻进程；`Session` 管录音 → 切段 → 识别 → 显示，结束后 `to_job` 存成普通任务。`core/live_audio.py`：按音量的人声检测和切段（`Segmenter`，不依赖录音库）、音源列表和多音源录音混音（`Capture`）。`core/live_ai.py`：实时的 AI 层（`LiveAI`：即时译文、定稿（修正 + 翻译）、纪要）。
 - `core/winpos.py`：悬浮窗按物理像素摆放（混合缩放的多屏下不经过 pywebview 的坐标换算），`place` 是可单测的纯函数。
@@ -50,7 +50,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - 构建安装包：`powershell -ExecutionPolicy Bypass -File packaging\build.ps1`，输出 `build\installer\CaptionJury-Setup-<版本>.exe`。需要 Python 3.11 和 Inno Setup 6.5 以上；本机没有 Inno Setup 时加 `-SkipInstaller` 只出 `build\dist\CaptionJury\CaptionJury.exe`（目录结构和安装后一样，可以直接运行）。
 - 发版：改 `core/version.py` → 合并到 main → 推送 `vX.Y.Z` tag，`.github/workflows/release.yml` 会构建安装包并发 Release。在 Actions 页面手动运行同一个流程只构建、不发版，安装包在构建产物里，用来发版前试装。
 - 语法检查：`PY -m compileall -q app.py core tests`
-- 单元测试（不需要模型和网络）：`PY tests/speakers_unit.py`、`PY tests/deepseek_unit.py`、`PY tests/backups_unit.py`、`PY tests/download_unit.py`、`PY tests/extras_unit.py`、`PY tests/align_unit.py`、`PY tests/runtime_unit.py`、`PY tests/resume_unit.py`、`PY tests/migrate_unit.py`、`PY tests/translate_unit.py`、`PY tests/translate_app_unit.py`、`PY tests/live_unit.py`、`PY tests/winpos_unit.py`、`PY tests/live_ai_unit.py`、`PY tests/rename_unit.py`、`PY tests/engines_unit.py`（`translate_unit` 和 `translate_app_unit` 是翻译和双语导出，假的翻译接口；`translate_app_unit` 自己用临时数据目录）
+- 单元测试（不需要模型和网络）：`PY tests/speakers_unit.py`、`PY tests/deepseek_unit.py`、`PY tests/backups_unit.py`、`PY tests/download_unit.py`、`PY tests/extras_unit.py`、`PY tests/align_unit.py`、`PY tests/runtime_unit.py`、`PY tests/resume_unit.py`、`PY tests/migrate_unit.py`、`PY tests/translate_unit.py`、`PY tests/translate_app_unit.py`、`PY tests/live_unit.py`、`PY tests/winpos_unit.py`、`PY tests/live_ai_unit.py`、`PY tests/rename_unit.py`、`PY tests/engines_unit.py`、`PY tests/regroup_unit.py`（`translate_unit` 和 `translate_app_unit` 是翻译和双语导出，假的翻译接口；`translate_app_unit` 自己用临时数据目录）
 - 字错率：`PY tests/cer.py 参考稿_VID_1001.txt 结果.srt [job.json ...] [-v]`
 - 按读音的字错率（写法不同、读音相同不算错，日语内容用这个）：`PY tests/cer_kana.py 参考稿.txt 结果.srt job.json [-- 参考稿2.txt 结果2 ...] [-v]`，多段时给出加权合计。需要另装 `pykakasi`（不进 requirements.txt）。宣传和比较用的精度数字以它为准。
 - 需要本机模型的检查（不进 CI）：
@@ -89,7 +89,12 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
   - `app.Translator` 在后台线程里翻任务的一份副本，翻完重新读最新的任务，只把几条编号和原文都没变的句子写回去，所以翻译期间用户在校对页的修改不会被盖掉。进度通过 `Api.status()["translate"]` 轮询。
   - 校对页「最终字幕」旁边：原文改过、译文跟不上时出现「原文改了 · 更新译文」按钮（还没翻的是「翻译这一句」），改完原文也会弹提示；点了只重翻这一句（`startTr({ids})`）。
   - 导出：`job["tr_export"]`（orig / both / tr）、`tr_top`（译文在上）、ASS 译文字号 `tr_size` 和颜色 `tr_color`。双语文件名是「视频名.双语.srt」，只要译文是「视频名.中文.srt」，原文的文件名不变。
-- **改出入点**：校对页底部时间条上，每个方块左右边缘可以拖动；和相邻一条首尾相连时，交界处一起移动。松手才调 `set_times`，服务器把时间夹在前后两条之间。
+- **改出入点**：校对页底部时间条上，每个方块左右边缘可以拖动；和相邻一条首尾相连时，交界处一起移动（先改让出位置的那条：拖入点往右、拖出点往左是这条变短，先改这条）。拖动时暂停着的视频跟着跳到那一帧，松手才调 `set_times`，服务器把时间夹在前后两条之间。时间条的起点 `S.w0` 只在选中的条目或播放位置跑出去时才挪（以前跟着选中的条目走，拖完、点一下方块整条就跳）。
+- **校对页的进度条**（issue #9）：底部总览条（整段录音）和波形都能点击、拖动跳转（`scrubber`），拖动时只跳播放位置、时间条不翻页，松手选中那里的条目（落在空隙里选最近的一条）；总览条上有一条红线标播放位置。点视频本身播放 / 暂停。
+- **校对页边播边改**：播放时跟着换句会把左边重画成下一句，所以光标在输入框里（`editing()`：最终字幕、译文、时间码、说话人名、列表里的译文、查找替换）时不换句；保存文字、采用写法、标为已确认、改时间、删除都用画面上那一条（drawCmp 里的 `s`），不用 `current()`。
+- **撤销**：原文、采用写法、标为已确认、译文、出入点、删除、查找替换、说话人、合并和拆分都能撤销（播放栏的「撤销」按钮，或光标不在输入框里时按 Ctrl+Z；在输入框里交给浏览器自己的撤销）。前端改之前记下那几条原来的字段（`snap` / `pushUndo`），撤销时 `Api.restore_fields` 改回去（字段见 `UNDO_FIELDS`，说话人改名连名单一起换回），再重新读任务。最多 100 步，换任务、换每条字数（会重新拆、重新编号）时清空。
+- **改说话人**：没开说话人区分的任务也能给条目标说话人（选「新说话人」后接着能改名），改成已有的名字会把两人合并。
+- **改断句**：「并入上一条」「和下一条合并」「在光标处拆开」（`Api.merge_segments` / `split_segment`，逻辑在 `lines.join` / `cut`）。同一句拆出来的几条（`src` 相同）是一组、一组就是一句话：合并跨两组时两句并成一句，同一组里的两条合成一条（太长导出时照样再拆）；拆开一条时这句话在那里断成两句（拆开处的标点留在前一条，时间用那个字的 `ct`，`qwen`、`ct` 和各模型写法按 `sentences.cut_at` 跟着切）。各组第一条的 `full` 重新算（合并时用原来两组的 `full` 接起来）。译文：按条分好的接起来或在标点处按字数切开（切不开硬切），整句挂在第一条上的重新分；拆开过的标成译文存疑；原来需要重翻的改完照样需要重翻；没翻过的那句并进来时也标存疑。改完整个任务按位置重新编号，撤销时（`Api.replace_segments`）连编号一起换回去，所以撤销栈里更早的几步对得上。正在翻译时不能改断句（后台翻译按编号写回）。
 - **导出切条**：每句保留每个字的开始时间（`ct`，和 `qwen` 逐字对应，任务结束时由 `times` 转来）；导出时按 `job["line_max"]`（横屏 18 字、竖屏 12 字、不限 28 字，`subtitles.LINE_MAX`；带假名的句子按 1.5 倍算，`char_limit` / `JA_RATIO`；`custom` 自定义时中文、日语分开设 `line_zh` / `line_ja`，`line_max(job)` 返回两个数，`split_key` 带上这两个数，改了就重拆；ASS 里日语那行用 `s` 标签小一号，`JA_SCALE`）拆长句，拆开处的时间用那个字的开始时间，改过的文字靠 difflib 对回 `qwen`，对不上或旧任务没有 `ct` 时按字数分摊。断点优先句末标点、逗号，其次词的分界（`subtitles._score`）：切在分词器说的词中间重扣分；中文以 jieba 为准，日语在 TinySegmenter 的分界上照样用按字形猜的规则（它把词尾、助动词也切开，口语里平假名连着的地方也常切错，两个平假名之间只轻扣），另外不切括号里、英文单词和数字中间，不把「ます」「ない」这类活用的后半截、「的、了」放在条首；再看停顿。几个切点一起挑（`split_line` / `_best_cuts`，动态规划）：条数先取最少，挤得太紧时可以多一两条（每多一条扣 `EXTRA_PIECE`），各条长短别差太多，最后剩一小截扣分。分词器不能用时全按字形猜。译文硬切（`translate.force_parts`）共用同一套打分。
 - **运行库自动选择**（issue #4）：`gpu_backend` 是 `auto` 或 `models.RUNTIMES` 里的某一个，`gpu_device` 是 `auto`（总显存最大且不少于 `MIN_VRAM_MB` 的那块）或显卡编号。自动模式的顺序：NVIDIA 驱动 580 以上 CUDA 13 → 528 以上 CUDA 12.6 → Vulkan → CPU（不支持 AVX2 时只有 CPU Legacy），驱动版本只用来筛选，真正能不能用看 `--diagnostics` 有没有枚举到 GPU（CUDA 初始化失败时 CrispASR 不报错、直接在 CPU 上跑，所以必须先诊断）。任务开始时选一次（`Queue._pick_runtime`），每次调 crispasr 都经过 `Queue._crispasr`：stderr 里是初始化失败、显存不足，或退出码是缺 DLL、指令集不支持时，自动模式换下一个运行库从头重跑这一步；手动模式直接报错，写明原因和已安装的其他运行库。实际设备记在 `job["device"]`（如 `CUDA 12.6 · RTX A6000（CUDA 13 初始化失败）`）和 `job["runtime"]`，进度页显示。速度统计按运行库分开存（`speed_rt`），中途换过运行库的那次不记。没有 `gpu_device` 的旧设置读取时改成自动。
 - **断点续跑**：每一步跑完后在输出旁写 `<输出>.key`，内容是输入的指纹（crispasr 命令、切块文件内容、模型文件大小；抽音频看源文件的路径、大小、修改时间；AI 大纲和校对看交给 AI 的数据）。接着跑时指纹一样就沿用（`_reusable`），否则先删 key 再重跑，所以跑到一半的输出不会被沿用。AI 的结果存在 `ai_outline.json` / `ai_proof.json`。任务开始时就存 job.json，带 `state`（running / done / stopped / failed）和 `params`（再跑一遍要的参数和排在后面的文件 `rest`）；`Api.resume_job` 用同一个目录接着跑。沿用的步骤在进度条上显示「沿用上次结果」，不进速度统计。历史页的「重新转写」只是把源文件和当时的设置放进新建页，新建一个任务从头跑。
