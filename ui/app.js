@@ -526,6 +526,15 @@ async function bindAgent(a) {
 const TAGS = { ok: '一致', keep: '已确认', fix: '已修正', ask: '存疑', raw: '初稿' };
 const stc = (st) => 'st-' + (TAGS[st] ? st : 'raw');
 
+/* 任务用 AI 的花费：历史页条目一栏；悬停看 token 数 */
+const tok = (n) => (n >= 10000 ? (n / 10000).toFixed(1) + ' 万' : String(n));
+function usageChip(u) {
+  if (!u || !u.calls) return '';
+  const money = u.unknown && !u.yuan ? '' : `约 ¥${u.yuan < 0.01 ? u.yuan.toFixed(3) : u.yuan.toFixed(2)}${u.unknown ? '+' : ''}`;
+  const tip = `AI 请求 ${u.calls} 次：输入 ${tok(u.in)} token（${tok(u.hit)} 命中缓存）、输出 ${tok(u.out)} token${u.unknown ? '；有的模型不知道价格，没算进去' : ''}。按设置里的价格估算，以服务商账单为准。`;
+  return `<span class="dim small" title="${esc(tip)}">AI ${money || `${u.calls} 次`}</span>`;
+}
+
 /* ---------- 译文 ---------- */
 const TR_TAGS = { ok: '已翻译', ask: '译文存疑', user: '已修改', keep: '原样保留', stale: '需要重翻', none: '未翻译' };
 const TR_LANG = { zh: '中文', ja: '日语' };
@@ -1271,7 +1280,7 @@ function drawHistory() {
       <span class="h-when mono small dim">${when(j.created)}</span>
       <span class="h-dur mono small dim">${hms(j.duration)}</span>
       <div class="h-chips">${chips(j)}</div>
-      <div class="h-count">${j.done || j.id === live ? `<span>${j.count} 条</span>` : `<span class="undone" title="${esc(j.error || '')}">${{ stopped: '已取消，没有做完', failed: '出错，没有做完', running: '中途被关掉，没有做完' }[j.state] || '没有做完'}</span>`}${j.ask ? `<span class="a st-ask"><i class="dot"></i>存疑 ${j.ask}</span>` : ''}${j.fix ? `<span class="f st-fix"><i class="dot"></i>已修正 ${j.fix}</span>` : ''}</div>
+      <div class="h-count">${j.done || j.id === live ? `<span>${j.count} 条</span>` : `<span class="undone" title="${esc(j.error || '')}">${{ stopped: '已取消，没有做完', failed: '出错，没有做完', running: '中途被关掉，没有做完' }[j.state] || '没有做完'}</span>`}${j.ask ? `<span class="a st-ask"><i class="dot"></i>存疑 ${j.ask}</span>` : ''}${j.fix ? `<span class="f st-fix"><i class="dot"></i>已修正 ${j.fix}</span>` : ''}${usageChip(j.usage)}</div>
       <div class="h-acts">${acts(j)}</div>
     </div>`).join('')
     + (rows.length ? '' : '<p class="none-hit" style="padding:28px 32px">没有文件名包含这个词的记录。</p>');

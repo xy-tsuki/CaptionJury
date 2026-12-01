@@ -315,6 +315,7 @@ def list_jobs():
             # 没做完的任务：running（跑着或程序被关掉）、stopped（用户取消）、failed（出错）；有 params 的才能接着跑
             "state": j.get("state", "done" if "written" in j else "failed"), "error": j.get("error", ""),
             "params": j.get("params"), "diarize": bool(j.get("speakers")) or bool((j.get("params") or {}).get("diarize")),
+            "usage": (j.get("usage") or {}).get("total"),  # 这个任务用 AI 的合计（转写、实时和之后的翻译，usage.Meter）
         })
     return sorted(out, key=lambda x: x["created"], reverse=True)
 
