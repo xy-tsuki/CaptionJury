@@ -125,13 +125,16 @@ assert cut("我觉得这个方案其实还不错但是价格有点贵", 14) == [
 assert cut("シノギありがとうございます。", 8) == ["シノギ", "ありがとうございます。"]
 # 有分词器时不切在词中间（以前会切出「麦当|劳」「ファームウェアエ|ンジニア」「Gene On|tology」）
 from core import words  # noqa: E402
-assert words.bounds("为什么他们去麦当劳") and 8 not in words.bounds("为什么他们去麦当劳")
-assert cut("为什么他们去麦当劳连手套都没有？") == ["为什么他们去麦当劳", "连手套都没有？"]
-assert "ファームウェアエンジニアリング" in "|".join(cut("ということでね、ファームウェアエンジニアリングというねタイトルで", 12))
-assert not any(x.endswith("Gene On") for x in cut("まあ Gene Ontology という解析なんですけど、", 8))
-assert cut("はい。じゃあ行きましょうか。はい。", 8) == ["はい。", "じゃあ行きましょうか。", "はい。"]
-# 条数尽量少：28 个字、每条 12 字时切 3 条，不因为一刀一刀地切而多出一条
-assert len(cut("いつもなんかキモいとかさつまんないとか私に言ってきてさ", 8)) == 3
+if words.bounds("为什么他们去麦当劳") is None:  # 没装 jieba / TinySegmenter（requirements.txt）时跳过这几条
+    print("跳过分词器的测试：jieba 或 tinysegmenter 没装")
+else:
+    assert 8 not in words.bounds("为什么他们去麦当劳")
+    assert cut("为什么他们去麦当劳连手套都没有？") == ["为什么他们去麦当劳", "连手套都没有？"]
+    assert "ファームウェアエンジニアリング" in "|".join(cut("ということでね、ファームウェアエンジニアリングというねタイトルで", 12))
+    assert not any(x.endswith("Gene On") for x in cut("まあ Gene Ontology という解析なんですけど、", 8))
+    assert cut("はい。じゃあ行きましょうか。はい。", 8) == ["はい。", "じゃあ行きましょうか。", "はい。"]
+    # 条数尽量少：28 个字、每条 12 字时切 3 条，不因为一刀一刀地切而多出一条
+    assert len(cut("いつもなんかキモいとかさつまんないとか私に言ってきてさ", 8)) == 3
 # 分词器不能用时退回按字形猜的规则，照样能切
 words._broken, saved = True, words._tiny
 words._tiny = None

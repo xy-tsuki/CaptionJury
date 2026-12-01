@@ -164,7 +164,7 @@ def _best_cuts(n, k, max_chars, score):
     avg = n / k
 
     def size(m, last=False):  # 长短不用很平均，只是别差太多；特别短的一条（「でも」）、最后剩下的一小截（「思う。」）扣分多
-        return abs(m - avg) / avg * 1.5 + (4 if m <= avg * (0.5 if last else 0.35) else 0)
+        return abs(m - avg) / avg * 1.5 + ((7 if last else 4) if m <= avg * (0.5 if last else 0.35) else 0)
     best = {0: (0.0, None)}  # 切点 -> (代价, 上一个切点)
     trail = []
     for _ in range(k - 1):
