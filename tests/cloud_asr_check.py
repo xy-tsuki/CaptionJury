@@ -1,6 +1,6 @@
 """实测云端转写模型（Gemini、OpenAI）在一段录音上的效果和花费，和本机的 Qwen 对比。会把录音发给这两家，每次先问用户。
 
-    PY tests/cloud_asr_check.py <任务编号> <输出目录> [gemini-3.5-transcribe gemini-3.8-flash gpt-4o-transcribe ...]
+    PY tests/cloud_asr_check.py <任务编号> <输出目录> [gemini-3.5-transcribe gemini-3.5-transcribe:smart gemini-3.8-flash gpt-4o-transcribe ...]
 
 - 用设置里「校对 AI」加的接口：服务商是 Google Gemini、OpenAI 的那两个（密钥经 DPAPI 读出，不打印）。
 - 把任务的 audio.wav 在 2 分钟左右最安静的地方切开，一块一块发，结果写成 <输出目录>/<模型>.srt（每块一条），
@@ -32,8 +32,14 @@ PER_MIN = {"gpt-4o-transcribe": 0.006, "gpt-4o-mini-transcribe": 0.003}
 PER_TOK = {"gemini-3.5-transcribe": (2.0, 12.0), "gemini-3.5-flash-lite": (0.3, 2.5), "gemini-3.1-flash-lite": (0.5, 1.5),
            "gemini-3-flash-preview": (1.0, 3.0), "gemini-3.8-flash": (0.75, 3.75), "gemini-3.1-pro-preview": (2.0, 12.0),
            "gemini-4-hydrogen": (1.5, 7.5), "gemini-4-neon": (3.0, 15.0)}
-PROMPT = ("请逐字转写这段音频（日语直播，中间可能夹着中文）。照说的话原样写，不翻译、不总结、不加时间、不加说话人，"
-          "日语用正常的汉字假名写法，加上标点。只输出转写的文字。\n题目：{title}\n可能出现的词：{terms}")
+# 第一版要求「照说的话原样写」，Gemini 把「うん」「あの」「え」这些语气词全写上了，还会换成意思相近的说法；
+# 字幕习惯不写语气词（参考稿也没有），所以第二版明确去掉语气词、不许改写
+PROMPT = ("把这段音频转写成字幕文字（日语直播，中间可能夹着中文）。要求：\n"
+          "1. 用说话人的原话，一个词一个词照写，不改写、不润色、不换成意思相近的说法，不翻译、不总结；\n"
+          "2. 不写语气词和附和：单独出现的「うん」「あ」「え」「えっと」「あの」「まあ」「ね」「へえ」「はい」这类不写；\n"
+          "3. 听不清的地方不要猜着补写，也不要写重复的内容；\n"
+          "4. 日语用正常的汉字假名写法，加上标点；不加时间、不加说话人。只输出转写的文字。\n"
+          "题目：{title}\n可能出现的词：{terms}")
 
 
 def cut_points(frames, sr):
@@ -98,11 +104,16 @@ def gemini(client, api, key, model, audio, prompt):
     return d["choices"][0]["message"]["content"].strip(), u.get("prompt_tokens", 0), max(out, u.get("completion_tokens", 0))
 
 
-def transcribe(client, api, key, model, audio, prompt, terms=()):
+def transcribe(client, api, key, model, audio, prompt, terms=(), smart=False):
     """gemini-3.5-transcribe 走 Interactions 接口（不认 OpenAI 兼容格式），音频内联 base64；词库放 custom_vocabulary，不指定语言（中日混说自动识别）。"""
     body = {"model": model, "input": [{"type": "audio", "data": base64.b64encode(audio).decode(), "mime_type": "audio/wav"}]}
+    conf = {}
     if terms:
-        body["generation_config"] = {"transcription_config": {"custom_vocabulary": list(terms)[:100]}}
+        conf["custom_vocabulary"] = list(terms)[:100]
+    if smart:  # smart 模式：官方说会整理成通顺的文字（去掉口误、语气词）；verbatim（默认）逐字照写
+        conf["mode"] = "smart"
+    if conf:
+        body["generation_config"] = {"transcription_config": conf}
     r = post(client, "https://generativelanguage.googleapis.com/v1beta/interactions", headers={"x-goog-api-key": key}, json=body)
     if r.status_code != 200:
         raise RuntimeError(f"{model} 返回 {r.status_code}：{r.text[:300]}")
@@ -147,6 +158,8 @@ def main():
     prompt = PROMPT.format(title=Path(job["name"]).stem, terms="、".join((job.get("terms") or [])[:40]) or "（无）")
     with httpx.Client(timeout=300) as client:
         for model in models:
+            # 「模型:smart」表示 Transcribe 用 smart 模式；结果文件名里的冒号换成横线
+            spec, model, smart = model, model.split(":")[0], model.endswith(":smart")
             prov = "openai" if model.startswith("gpt") else "gemini"
             api, key = api_of(cfg, prov)
             if not api:
@@ -155,14 +168,14 @@ def main():
             t0, tin, tout, cues = time.time(), 0, 0, []
             for n, (a, b, audio) in enumerate(pieces, 1):
                 if "transcribe" in model and prov == "gemini":
-                    text, i, o = transcribe(client, api, key, model, audio, prompt, job.get("terms") or ())
+                    text, i, o = transcribe(client, api, key, model, audio, prompt, job.get("terms") or (), smart)
                 else:
                     text, i, o = (openai if prov == "openai" else gemini)(client, api, key, model, audio, prompt)
                 print(f"  {model} 第 {n}/{len(pieces)} 块：{len(text)} 字", flush=True)
                 tin, tout = tin + i, tout + o
                 text = re.sub(r"\s*\n\s*", " ", text)  # 模型分段的空行会被当成字幕条的分界，读 SRT 时丢字：压成一行
                 cues.append(f"{n}\n{srt_time(a)} --> {srt_time(b)}\n{text}\n")
-            (out / f"{model}.srt").write_text("\n".join(cues), encoding="utf-8")
+            (out / f"{spec.replace(':', '-')}.srt").write_text("\n".join(cues), encoding="utf-8")
             mins = edges[-1] / 60
             if model in PER_MIN:
                 usd = PER_MIN[model] * mins
