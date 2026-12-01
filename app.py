@@ -445,6 +445,15 @@ class Api:
         store.delete_job(jid)
         return {}
 
+    def rename_job(self, jid, name):
+        c = self._queue.state.get("current") or {}
+        if self._queue.state["running"] and c.get("id") == jid:
+            return {"error": "这个任务正在运行，结束后才能改名"}
+        try:
+            return {"name": store.rename_job(jid, name)}
+        except (ValueError, OSError) as e:
+            return {"error": str(e)}
+
     def job(self, jid):
         j = store.load_job(jid)
         if lines.ensure(j):  # 旧任务，或者改了每条字数：按现在的字数拆好再给校对页

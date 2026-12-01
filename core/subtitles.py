@@ -453,6 +453,8 @@ def export(job, formats, content=None):
     content 是 orig / both / tr，不给时用任务里记的 tr_export（没有译文时总是原文）。
     """
     src = Path(job["source"])
+    if job.get("name"):  # 历史页改过名字时按新名字导出（实时转写的录音名是时间码），仍写在源文件旁边
+        src = src.with_name(Path(job["name"]).stem + src.suffix)
     content = content or job.get("tr_export") or "both"
     if not has_translation(job):
         content = "orig"

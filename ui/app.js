@@ -14,6 +14,7 @@ const I = {
   play: svg('<path d="M4.5 2.8L13 8l-8.5 5.2z"/>', 'fill'),
   pause: svg('<path d="M4.5 3h2.5v10H4.5zM9 3h2.5v10H9z"/>', 'fill'),
   folder: svg('<path d="M1.8 3.5h4.4l1.4 1.6h6.6v7.4H1.8z"/>'),
+  pen: svg('<path d="M10.5 2.5l3 3-8 8H2.5v-3z"/>'),
   trash: svg('<path d="M2.5 4.5h11M6 4.5V2.8h4v1.7M4 4.5l.7 8.7h6.6l.7-8.7"/>'),
   find: svg('<circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L14 14"/>'),
   down: svg('<path d="M8 2.5V11M4.5 7.5L8 11l3.5-3.5M2.5 13.5h11"/>'),
@@ -1248,7 +1249,7 @@ function drawHistory() {
   };
   $('#hlist').innerHTML = `<div class="h-row h-head"><span>文件</span><span>识别时间</span><span>时长</span><span>处理</span><span>条目</span><span></span></div>`
     + rows.map((j) => `<div class="h-row${S.job && S.job.id === j.id ? ' cur' : ''}">
-      <div class="h-name"><b title="${esc(j.name)}">${esc(j.name)}</b><span title="${esc(j.source)}">${esc(j.source)}</span></div>
+      <div class="h-name"><div class="h-title"><b title="${esc(j.name)}">${esc(j.name)}</b>${j.id === live ? '' : `<button class="btn sm ghost h-ren" type="button" data-ren="${j.id}" title="改名（导出字幕的文件名也跟着变）" aria-label="改名">${I.pen}</button>`}</div><span title="${esc(j.source)}">${esc(j.source)}</span></div>
       <span class="h-when mono small dim">${when(j.created)}</span>
       <span class="h-dur mono small dim">${hms(j.duration)}</span>
       <div class="h-chips">${chips(j)}</div>
@@ -1278,6 +1279,37 @@ function drawHistory() {
       S.files = got;
       location.hash = '#new';
       toast('已放进新建页，确认设置后点开始');
+    };
+  });
+  // 改名：名字变成输入框，回车或点别处保存，Esc 取消；扩展名不用改
+  $$('[data-ren]').forEach((b) => {
+    b.onclick = () => {
+      const j = S.history.find((x) => x.id === b.dataset.ren);
+      const box = b.closest('.h-title');
+      const dot = j.name.lastIndexOf('.');
+      const stem = dot > 0 ? j.name.slice(0, dot) : j.name;
+      box.innerHTML = `<input class="field h-renin" value="${esc(stem)}" aria-label="新名字">`;
+      const inp = box.querySelector('input');
+      inp.focus();
+      inp.select();
+      let done = false;
+      const finish = async (save) => {
+        if (done) return;
+        done = true;
+        const v = inp.value.trim();
+        if (save && v && v !== stem) {
+          const r = await api().rename_job(j.id, v);
+          if (r.error) toast(r.error);
+          else {
+            j.name = r.name;
+            if (S.job && S.job.id === j.id) S.job.name = r.name;
+            toast('已改名，之后导出的字幕用新名字');
+          }
+        }
+        drawHistory();
+      };
+      inp.onkeydown = (e) => { if (e.key === 'Enter') finish(true); else if (e.key === 'Escape') finish(false); };
+      inp.onblur = () => finish(true);
     };
   });
   // 删除要点两次：第一次按钮变红提示，4 秒内再点才删

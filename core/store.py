@@ -207,6 +207,25 @@ def load_job(jid):
     return json.loads((JOBS / jid / "job.json").read_text(encoding="utf-8"))
 
 
+BAD_NAME = set('<>:"/\\|?*')
+
+
+def rename_job(jid, name):
+    """改任务名（历史页显示的名字，导出字幕的文件名和交给 AI 的标题也跟着用它），不动源文件和录音。
+
+    扩展名沿用原来的；去掉文件名里不能用的字符。导出过的路径清掉，下次按新名字导出。返回新名字。
+    """
+    j = load_job(jid)
+    stem = "".join(c for c in str(name or "") if c not in BAD_NAME and c >= " ").strip().rstrip(".")
+    if not stem:
+        raise ValueError("名字不能为空")
+    suffix = os.path.splitext(j.get("name") or "")[1]
+    j["name"] = stem + suffix
+    j.pop("exports", None)
+    save_job(j)
+    return j["name"]
+
+
 def list_jobs():
     """历史记录：每个任务的概要，新的在前。"""
     _ensure()
