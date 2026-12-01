@@ -313,9 +313,7 @@ mark:empty{display:none}
 .row .tx{display:flex;flex-direction:column;gap:3px;min-width:0}
 .row .ot{display:block}
 .trl{display:flex;align-items:flex-start;gap:8px;padding:1px 0 1px 9px;border-left:2px solid var(--trline);font-size:13px;line-height:1.6;color:var(--trfg)}
-.trx{flex:1;min-width:0;outline:none;padding:1px 4px;margin-left:-4px;cursor:text;white-space:pre-wrap;word-break:break-word;transition:background .12s,box-shadow .12s}
-.trx[contenteditable]:hover{background:rgba(255,255,255,.55)}
-.trx[contenteditable]:focus{background:var(--panel);box-shadow:0 0 0 1px var(--tr)}
+.trx{flex:1;min-width:0;outline:none;padding:1px 4px;margin-left:-4px;white-space:pre-wrap;word-break:break-word;transition:background .12s,box-shadow .12s}
 .trx:empty::before{content:attr(data-ph);color:var(--fg3)}
 .trx.faint{cursor:default;font-size:12px}
 .trl.tr-ask{border-left-color:var(--ask)}

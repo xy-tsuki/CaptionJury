@@ -919,7 +919,7 @@ async function refreshCuts() {
 
 const fltHit = (s) => S.flt === 'all' || s.status === S.flt || (S.flt.startsWith('tr-') && trState(trHeadOf(s)) === S.flt.slice(3));
 
-/* 列表里每条原文下面的译文行：可以直接改，回车或点别处保存 */
+/* 列表里每条原文下面的译文行：和原文一样只显示，点这一条在左边改 */
 function trLine(s) {
   const st = trState(s);
   const head = trHeadOf(s);
@@ -930,7 +930,7 @@ function trLine(s) {
   if (st === 'keep') return `<span class="trl tr-keep"><span class="trx faint">已经是${TR_LANG[trLang()]}，不用翻译，原样保留</span></span>`;
   const empty = st === 'none' ? '还没有翻译' : '';
   const ph = empty ? ` data-ph="${empty}"` : '';
-  return `<span class="trl tr-${st}" lang="${trAttr(s)}"><span class="trx" contenteditable="plaintext-only" spellcheck="false" role="textbox" aria-label="第 ${s.id} 条的译文"${ph} data-tr="${s.id}" data-was="${esc(s.tr || '')}">${esc(s.tr || '')}</span>${st === 'ok' ? '' : trChip(st)}</span>`;
+  return `<span class="trl tr-${st}" lang="${trAttr(s)}"><span class="trx"${ph}>${esc(s.tr || '')}</span>${st === 'ok' ? '' : trChip(st)}</span>`;
 }
 
 function rowHtml(s) {
@@ -947,22 +947,8 @@ function drawList() {
   const rows = S.job.segments.filter(fltHit);
   $('#list').innerHTML = rows.map(rowHtml).join('') || '<p class="none-hit">这一类已经清空了。</p>';
   $$('.row').forEach((r) => {
-    r.onclick = (e) => { if (!e.target.closest('.trx[contenteditable]')) select(+r.dataset.id, true); };
-    r.onkeydown = (e) => { if (e.target === r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); select(+r.dataset.id, true); } };
-  });
-  bindTrEdits();
-}
-
-/* 列表里直接改译文：点进去时只切换选中，不重画列表（重画会丢掉光标） */
-function bindTrEdits() {
-  $$('#list .trx[contenteditable]').forEach((x) => {
-    const id = +x.dataset.tr;
-    x.onfocus = () => { if (S.sel !== id) select(id, false); };
-    x.onkeydown = (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); x.blur(); }
-      if (e.key === 'Escape') { x.textContent = x.dataset.was || ''; x.blur(); }
-    };
-    x.onblur = () => { const t = x.textContent.trim(); if (t !== (x.dataset.was || '').trim()) saveTr(id, t); };
+    r.onclick = () => select(+r.dataset.id, true);
+    r.onkeydown = (e) => { if (e.target === r && e.key === 'Enter') { e.preventDefault(); select(+r.dataset.id, true); } };  // 空格键是播放 / 暂停
   });
 }
 
@@ -980,20 +966,29 @@ async function saveTr(id, text) {
   for (const f of out) {
     const s = S.job.segments.find((x) => x.id === f.id);
     const el = s && $(`.row[data-id="${s.id}"] .trl`);
-    if (el && !el.contains(document.activeElement)) el.outerHTML = trLine(s);
+    if (el) el.outerHTML = trLine(s);
   }
   $$('.row').forEach((r) => r.classList.toggle('stale', !!(S.job.segments.find((x) => x.id === +r.dataset.id) || {}).tr_stale));
-  bindTrEdits();
   drawFilters(); drawCmpTr(); drawSub(); drawTrMenu();
 }
 
 function current() { return S.job.segments.find((s) => s.id === S.sel) || S.job.segments[0]; }
 
-/* 光标在校对页的输入框里（原文、译文、时间码、说话人名、列表里的译文、查找替换）：播放时不换句 */
+/* 光标在输入框里（最终字幕、译文、说话人名、查找替换、字数……）：播放时不换句，空格键、Ctrl+Z 交给输入框 */
 function editing() {
   const a = document.activeElement;
-  return !!(a && a.closest && a.closest('#cmp textarea, #cmp input, #list [contenteditable], #frbar input, #linezh, #lineja'));
+  return !!(a && a.matches && (a.matches('input:not([type=checkbox]):not([type=radio]):not([type=button]), textarea, select') || a.isContentEditable));
 }
+
+/* 空格键：光标不在输入框里时，在校对页播放 / 暂停（按钮、列表条目获得焦点时也是，不触发它们的点击） */
+window.addEventListener('keydown', (e) => {
+  if (e.code !== 'Space' || e.ctrlKey || e.altKey || e.metaKey || e.repeat || editing()) return;
+  const m = $('#media');
+  if (!m || !$('#play')) return;
+  e.preventDefault();
+  S.stopAt = null;
+  m.paused ? m.play() : m.pause();
+}, true);
 
 /* ---------- 撤销 ----------
    每次修改前记下这几条原来的字段，撤销时让服务器改回去，再重新读任务。最多记 UNDO_MAX 步，换任务清空。
@@ -1035,8 +1030,7 @@ async function undo() {
 /* 校对页里光标不在输入框时，Ctrl+Z 撤销上一步修改；在输入框里交给输入框自己的撤销 */
 window.addEventListener('keydown', (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z' || !$('#undo')) return;
-  const a = document.activeElement;
-  if (a && (a.matches('input, textarea, select') || a.isContentEditable)) return;
+  if (editing()) return;
   e.preventDefault();
   undo();
 });
