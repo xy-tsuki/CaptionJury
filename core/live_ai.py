@@ -56,6 +56,9 @@ SUM_FIRST = 30.0  # 第一版纪要攒这么多秒就出
 SUM_SEC = 120.0  # 之后每多这么多秒的新内容重写一次
 SUM_CHARS = 12000  # 文字稿超过这么多字时只给最近一段，连同上一版纪要
 SUM_MD_MAX = 8000  # 纪要最长多少字
+# 让 AI 把纪要控制在这么多字以内：90 分钟的讲座照样写得下，回复不会长到被截断；被截断时压到 SUM_TIGHT 字再要一次
+SUM_BUDGET = 2500
+SUM_TIGHT = 1500
 MAP_MAX = 4000  # 导图最长多少字
 RETRY_AFTER = {"tr": 5.0, "fix": 20.0, "sum": 20.0}  # 请求失败后隔这么久再试
 LANE_NAME = {"tr": "翻译", "fix": "定稿", "sum": "纪要"}
@@ -101,9 +104,9 @@ def make_chat(cfg, eid):
     """按 engines 编号建接口连接；缺东西时抛 RuntimeError，写明怎么补。"""
     if not eid:
         raise RuntimeError("还没有选用哪个 AI")
-    chat = engines.make_chat(cfg, eid, 60)
-    chat.max_tokens = 4096  # 纪要较长；免费模型单次最多 4096
-    return chat
+    # 不再统一压到 4096：带思考的模型思考也算输出，纪要一次就要五千多个 token，4096 必然截断（2026-12-02 讲座实测，
+    # 结束时那版纪要因此丢了）。免费模型的 4096 上限由 engines.make_chat 设。
+    return engines.make_chat(cfg, eid, 60)
 
 
 # ---------- 翻译接口 ----------
@@ -259,6 +262,7 @@ previous 是上一版纪要（文字稿太长时只给最近一段，这时在�
   - 细节或例子（需要时再分一层，最多三层）
 最后两节固定为“## 决定”和“## 待办”（待办写清谁、做什么、什么时候），没有就写“- 暂无”。
 要求：按意思归纳，不要逐句复述；同一件事只写一次；话题 3–10 个，每个 2–6 条要点；不确定的识别内容不要编造。
+篇幅：大纲全文不超过 {budget} 字；内容多时把早期的话题压缩成一两条要点，不要整节删掉。
 
 另写一份思维导图 map。它不是大纲换个样子：大纲按时间记“说了什么”，导图按概念理清“这些东西之间是什么关系”，帮人一眼看懂整体结构。
 - 第一行 “# 中心主题”：整场围绕的核心对象或问题，2–10 个字的关键词，不是一句话。
@@ -780,7 +784,11 @@ class LiveAI:
         payload = {"terms": self.s.terms[:40], "transcript": text, "previous": prev}
         if prev:
             payload["previous_map"] = old.get("map") or ""
-        reply = self._ask("sum", "sum", SUM_SYS.format(lang=lang), payload)
+        try:
+            reply = self._ask("sum", "sum", SUM_SYS.format(lang=lang, budget=SUM_BUDGET), payload)
+        except deepseek.Truncated:  # 原样重发还是一样长：要求写短一点再要一次
+            payload["limit"] = f"上一次回复太长被截断了：这次大纲全文压缩到 {SUM_TIGHT} 字以内，导图只留三层"
+            reply = self._ask("sum", "sum", SUM_SYS.format(lang=lang, budget=SUM_TIGHT), payload)
         md = check_md(reply)
         if md is None:
             raise ValueError("回复格式不对，过一会儿再试")

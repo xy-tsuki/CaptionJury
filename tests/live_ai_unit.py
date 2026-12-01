@@ -11,7 +11,7 @@ os.environ["CAPTIONJURY_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.stdout.reconfigure(encoding="utf-8")
 
-from core import live_ai  # noqa: E402
+from core import deepseek, live_ai  # noqa: E402
 from core.live_ai import LiveAI, accept_fix, check_map, check_md, summary_md  # noqa: E402
 live_ai.MT_GAP = 0  # 测试里不用隔开请求
 live_ai.FIN_SEC, live_ai.FIX_WAIT = 8.0, 15.0  # 下面的定稿用例按这两个数写的
@@ -342,6 +342,40 @@ assert chat.calls[-1][1]["transcript"].startswith("[01:00]") and "开场" not in
 assert chat.calls[-1][1]["previous_map"].startswith("# 中心2")  # 带上一版导图
 assert sess.state["summary"]["md"].startswith("# 第3版") and sess.state["summary"]["map"].startswith("# 中心2")  # 导图不合格，沿用上一版
 live_ai.SUM_CHARS = keep
+
+# 纪要被截断（带思考的模型思考也算输出）：不原样重发，要求压缩字数再要一次；第二次也截断就报错，保留上一版
+class Long(FakeChat):
+    def __init__(self, cut):
+        super().__init__()
+        self.cut = cut
+
+    def ask(self, system, payload):
+        if self.cut:
+            self.cut -= 1
+            self.calls.append(("sum", dict(payload)))
+            raise deepseek.Truncated("DeepSeek 的输出被截断")
+        return super().ask(system, payload)
+
+
+sess, ai, chat, mt = make({"summary": True, "acc": API}, chat=Long(1))
+sess.add(0, 40, "开场")
+assert ai.step_sum() and sess.state["summary"]["md"] and len(chat.calls) == 2
+assert "limit" not in chat.calls[0][1] and str(live_ai.SUM_TIGHT) in chat.calls[1][1]["limit"]
+sess, ai, chat, mt = make({"summary": True, "acc": API}, chat=Long(2))
+sess.add(0, 40, "开场")
+try:
+    ai.step_sum()
+    raise AssertionError("两次都截断应该报错")
+except deepseek.Truncated:
+    pass
+assert sess.state["summary"] is None and len(chat.calls) == 2
+n = []
+try:
+    deepseek._retry(lambda: n.append(1) or (_ for _ in ()).throw(deepseek.Truncated("截断")))
+except deepseek.Truncated:
+    pass
+assert n == [1]  # 截断不重试
+assert "{budget}" not in live_ai.SUM_SYS.format(lang="中文", budget=2500) and "2500 字" in live_ai.SUM_SYS.format(lang="中文", budget=2500)
 
 # 各用途用哪个服务：纪要可以单独选，空的跟定稿，再空跟快的那层（快的那层是翻译接口时没有）
 sess, ai, chat, mt = make({"summary": True, "fast": "google", "acc": FREE, "sum_eng": API})
