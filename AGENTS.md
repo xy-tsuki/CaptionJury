@@ -32,7 +32,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - `core/engines.py`：可选的 AI 和翻译服务（「引擎」）。编号 `api:<id>`（设置里加的接口，`cfg["apis"]`）、`free:<服务商>`（免费大模型）、`agent`、`google` / `microsoft` / `baidu`；`choices` 给各处下拉框，`make_chat` / `make_mt` 建客户端，`apply_proof` 把 `proof_engine` 展开成旧的 `proof_mode` / `proof_provider` 等字段，`migrate` 把旧设置换成接口列表。
 - `core/usage.py`：AI 用量和估算费用。`Meter` 挂在 `Chat` 上（`chat.meter` / `chat.purpose`）按服务商、模型、用途记 token（含命中缓存的），`summary` 存进 `job["usage"]`，`merge` 合并转写和之后翻译的；价格 `PRICES`（元 / 百万 token，设置 `prices` 可改）。
 - `core/deepseek.py`：校对 AI 的全部逻辑（文件名是历史原因）。服务商清单 `PROVIDERS`、接口客户端 `Chat`、大纲和术语提取、分批并发校对、对输出的结构校验和内容校验，以及 Agent 方式用的 `prompt_text` / `parse_reply` / `check_shape`。
-- `core/progress.py`：按历史运行时间估算进度和剩余时间。进度条里 AI 大纲和校对一共固定占一成（`AI_SHARE`，AI 耗时看网络，按时间算会让进度条在 AI 之前只到一半），剩余时间仍按真实的预计耗时算。
+- `core/progress.py`：按历史运行时间估算进度和剩余时间。进度条里 AI 大纲和校对一共固定占一成（`AI_SHARE`，AI 耗时看网络，按时间算会让进度条在 AI 之前只到一半），剩余时间仍按真实的预计耗时算。等用户粘贴 Agent 回复时和暂停一样停住计时（`Queue._hold`），AI 大纲和校对之间的 Qwen 复核不算 AI 的时间（`Tracker.hold`）；以前这两段都算进了 AI，学到的 AI 速度偏大，所以读取时不超过 `AI_RATE_MAX`。
 - `core/subtitles.py`：把句子排成字幕条并写出各种格式，包括双语（`render` / `units`）和只要译文。
 - `core/words.py`：分词。`bounds(text)` 返回词的分界（有假名用 TinySegmenter，否则 jieba），库不能用时返回 None，断行退回按字形猜的规则；启动时 `warm()` 在后台读 jieba 词典。
 - `core/lines.py`：校对页按每条字数把长句拆成一条条，换字数时拼回再拆（译文跟着拼回、重新分段）；校对页手动合并两条（`join`）、把一条拆成两条（`cut`）。

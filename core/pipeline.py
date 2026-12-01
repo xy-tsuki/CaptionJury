@@ -153,13 +153,26 @@ class Queue:
         self.tracker = None
         self.paused_for = 0.0
         self.paused_at = None
+        self.holds = set()  # 计时停住的原因：用户点了暂停（pause）、等用户粘贴 Agent 的回复（agent）
         self.agent_prompt = None  # 正在等用户粘贴时，交给 Agent 的提示词
         self.agent_box = queue.Queue()  # 用户粘贴的回复（已解析的 JSON 和原文），None 表示跳过
 
     def _clock(self):
-        """Seconds of working time: stands still while paused."""
+        """干活的时间（秒）：暂停和等用户粘贴时停住，所以不算进已用时间、剩余时间和速度统计。"""
         now = time.time()
         return now - self.paused_for - ((now - self.paused_at) if self.paused_at else 0)
+
+    def _hold(self, why, on):
+        """停住或接着走计时；几个原因叠在一起时，最后一个解除才接着走。"""
+        if on:
+            if not self.holds and not self.paused_at:
+                self.paused_at = time.time()
+            self.holds.add(why)
+        else:
+            self.holds.discard(why)
+            if not self.holds and self.paused_at:
+                self.paused_for += time.time() - self.paused_at
+                self.paused_at = None
 
     # ---------- control ----------
     def start(self, files, lang, opt, formats, diarize=False, compare=False, terms=(), resume=None, light=False):
@@ -169,6 +182,7 @@ class Queue:
         self.cancel = False
         self.paused = False
         self.paused_for, self.paused_at = 0.0, None
+        self.holds = set()
         self.state = {
             "running": True, "error": None, "finished": None, "current": None,
             "queue": [Path(f).name for f in files], "index": 0, "total": len(files), "done": [], "queue_pct": 0,
@@ -179,11 +193,7 @@ class Queue:
         self.thread.start()
 
     def set_paused(self, paused):
-        if paused and not self.paused_at:
-            self.paused_at = time.time()
-        elif not paused and self.paused_at:
-            self.paused_for += time.time() - self.paused_at
-            self.paused_at = None
+        self._hold("pause", paused)
         self.paused = paused
         p = self.proc
         if p and p.poll() is None:
@@ -677,6 +687,7 @@ class Queue:
         cur["agent"] = {"k": uuid.uuid4().hex[:8], "step": step}
         self.tracker.sim = None
         self.tracker.set("deepseek", 40 if step == "proof" else 2, "等待粘贴结果")
+        self._hold("agent", True)  # 等粘贴的时间常常很长（用户不会一直盯着），不算进用时和速度
         try:
             while True:
                 self._check()
@@ -689,6 +700,7 @@ class Queue:
                     raise Skipped()
                 return got
         finally:
+            self._hold("agent", False)
             cur.pop("agent", None)
             self.agent_prompt = None
 
@@ -736,6 +748,7 @@ class Queue:
         except Skipped:  # 跳过大纲：校对照常做，只是没有大纲和术语提示
             job["outline"] = ""
             t.set("deepseek", 40, "等待校对")
+            t.hold("deepseek")
             return []
         except Cancelled:
             raise
@@ -748,6 +761,7 @@ class Queue:
         self._check()
         t.sim = None
         t.set("deepseek", 40, "等待校对")
+        t.hold("deepseek")  # 接下来 Qwen 复核，那段时间不算 AI 的
         return terms
 
     def _second_pass(self, cfg, d, lang, segs, terms):

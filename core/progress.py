@@ -4,6 +4,7 @@ import math
 # Seconds of fixed start-up per step, then seconds per second of audio. Rates are refined after every run.
 STARTUP = {"extract": 0.3, "vad": 1.0, "qwen": 6.0, "qwen2": 6.0, "mimo": 12.0, "whisper": 3.0, "deepseek": 1.0, "moss": 5.0}
 RATES = {"extract": 0.005, "vad": 0.004, "qwen": 0.22, "qwen2": 0.22, "mimo": 0.75, "whisper": 0.12, "deepseek": 0.15, "moss": 0.12}
+AI_RATE_MAX = 0.5  # AI 速度的上限（秒 / 秒音频）：以前把等粘贴、Qwen 复核的时间算进了 AI，学到过 1.1
 LEARN_MIN_AUDIO = 30.0  # short files are dominated by start-up, so they teach nothing about rates
 AI_SHARE = 0.1  # AI 大纲和校对在进度条里一共占一成（不按耗时算）
 SPEECH_GUESS = 0.8  # share of a file assumed to be speech until detection has run
@@ -12,8 +13,10 @@ SPEECH_GUESS = 0.8  # share of a file assumed to be speech until detection has r
 class Tracker:
     def __init__(self, keys, duration, cur, rates, clock):
         self.keys, self.cur, self.rates, self.clock = keys, cur, dict(RATES, **rates), clock
+        self.rates["deepseek"] = min(self.rates["deepseek"], AI_RATE_MAX)
         self.t0 = clock()
-        self.started = {}
+        self.since = {}  # 每一步这一段开始干活的时间
+        self.busy = {}  # 每一步之前几段干活的时间合计（AI 大纲和校对中间隔着 Qwen 复核）
         self.sim = None
         self.reused = set()  # 断点续跑时沿用上次结果的步骤：显示“沿用上次结果”，不拿来估算速度
         guess = duration * SPEECH_GUESS
@@ -33,11 +36,16 @@ class Tracker:
         return next(x for x in self.cur["lanes"] if x["key"] == key)
 
     def set(self, key, pct, label=None):
-        self.started.setdefault(key, self.clock())
+        self.since.setdefault(key, self.clock())
         lane = self._lane(key)
         lane["pct"] = max(lane["pct"], pct)
         lane["state"] = label or f"{int(lane['pct'])}%"
         self._refresh()
+
+    def hold(self, key):
+        """这一步先停下（之后还会接着做），中间的时间不算它的。"""
+        if key in self.since:
+            self.busy[key] = self.busy.get(key, 0.0) + self.clock() - self.since.pop(key)
 
     def creep(self, key, target, seconds, label=None):
         """Eases towards target over about `seconds`, never reaching it, until a real update arrives."""
@@ -57,7 +65,8 @@ class Tracker:
         self.sim = None
         lane = self._lane(key)
         lane["pct"], lane["state"] = 100, label
-        taken = self.clock() - self.started.get(key, self.clock())
+        self.hold(key)
+        taken = self.busy.get(key, 0.0)
         if learn and self.audio[key] >= LEARN_MIN_AUDIO:
             observed = max(0.0, taken - STARTUP[key]) / self.audio[key]
             self.rates[key] = self.rates[key] * 0.5 + observed * 0.5
