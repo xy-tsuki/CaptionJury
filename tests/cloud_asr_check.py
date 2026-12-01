@@ -12,6 +12,7 @@ import audioop
 import base64
 import io
 import json
+import re
 import sys
 import time
 import wave
@@ -58,6 +59,19 @@ def wav_bytes(frames, sr):
     return b.getvalue()
 
 
+def post(client, *args, **kw):
+    """被限流（429）时按提示的秒数等一会儿再发，最多 6 次。"""
+    for _ in range(6):
+        r = client.post(*args, **kw)
+        if r.status_code != 429:
+            return r
+        m = re.search(r"retry in (\d+(?:\.\d+)?)s", r.text)
+        wait = float(m.group(1)) + 2 if m else 30
+        print(f"  被限流，等 {wait:.0f} 秒", flush=True)
+        time.sleep(wait)
+    return r
+
+
 def api_of(cfg, provider):
     for a in cfg.get("apis", []):
         if a.get("provider") == provider:
@@ -69,20 +83,43 @@ def api_of(cfg, provider):
 
 def gemini(client, api, key, model, audio, prompt):
     url = (api.get("url") or "https://generativelanguage.googleapis.com/v1beta/openai").rstrip("/") + "/chat/completions"
-    body = {"model": model, "temperature": 0, "messages": [{"role": "user", "content": [
+    body = {"model": model, "temperature": 0, "reasoning_effort": "low", "messages": [{"role": "user", "content": [
         {"type": "text", "text": prompt},
         {"type": "input_audio", "input_audio": {"data": base64.b64encode(audio).decode(), "format": "wav"}}]}]}
-    r = client.post(url, headers={"Authorization": f"Bearer {key}"}, json=body)
+    r = post(client, url, headers={"Authorization": f"Bearer {key}"}, json=body)
+    if r.status_code == 400 and "reasoning" in r.text:  # 有的模型不认思考档位
+        body.pop("reasoning_effort")
+        r = post(client, url, headers={"Authorization": f"Bearer {key}"}, json=body)
     if r.status_code != 200:
         raise RuntimeError(f"{model} 返回 {r.status_code}：{r.text[:300]}")
     d = r.json()
     u = d.get("usage") or {}
-    return d["choices"][0]["message"]["content"].strip(), u.get("prompt_tokens", 0), u.get("completion_tokens", 0)
+    out = (u.get("total_tokens") or 0) - (u.get("prompt_tokens") or 0)  # 含思考 token
+    return d["choices"][0]["message"]["content"].strip(), u.get("prompt_tokens", 0), max(out, u.get("completion_tokens", 0))
+
+
+def transcribe(client, api, key, model, audio, prompt, terms=()):
+    """gemini-3.5-transcribe 走 Interactions 接口（不认 OpenAI 兼容格式），音频内联 base64；词库放 custom_vocabulary，不指定语言（中日混说自动识别）。"""
+    body = {"model": model, "input": [{"type": "audio", "data": base64.b64encode(audio).decode(), "mime_type": "audio/wav"}]}
+    if terms:
+        body["generation_config"] = {"transcription_config": {"custom_vocabulary": list(terms)[:100]}}
+    r = post(client, "https://generativelanguage.googleapis.com/v1beta/interactions", headers={"x-goog-api-key": key}, json=body)
+    if r.status_code != 200:
+        raise RuntimeError(f"{model} 返回 {r.status_code}：{r.text[:300]}")
+    d = r.json()
+    texts = [c.get("text", "") for st in d.get("steps", []) if st.get("type") == "model_output"
+             for c in st.get("content", []) if c.get("type") == "text"]
+    u = d.get("usage") or d.get("usage_metadata") or {}
+    tin = u.get("total_input_tokens") or u.get("input_tokens") or u.get("prompt_token_count") or 0
+    tout = u.get("total_output_tokens") or u.get("output_tokens") or u.get("candidates_token_count") or 0
+    if not texts:
+        raise RuntimeError(f"{model} 没有返回文字：{json.dumps(d, ensure_ascii=False)[:300]}")
+    return "".join(texts).strip(), tin, tout
 
 
 def openai(client, api, key, model, audio, prompt):
     url = (api.get("url") or "https://api.openai.com/v1").rstrip("/") + "/audio/transcriptions"
-    r = client.post(url, headers={"Authorization": f"Bearer {key}"}, files={"file": ("a.wav", audio, "audio/wav")},
+    r = post(client, url, headers={"Authorization": f"Bearer {key}"}, files={"file": ("a.wav", audio, "audio/wav")},
                     data={"model": model, "prompt": prompt, "response_format": "json", "temperature": "0"})
     if r.status_code != 200:
         raise RuntimeError(f"{model} 返回 {r.status_code}：{r.text[:300]}")
@@ -117,7 +154,11 @@ def main():
                 continue
             t0, tin, tout, cues = time.time(), 0, 0, []
             for n, (a, b, audio) in enumerate(pieces, 1):
-                text, i, o = (openai if prov == "openai" else gemini)(client, api, key, model, audio, prompt)
+                if "transcribe" in model and prov == "gemini":
+                    text, i, o = transcribe(client, api, key, model, audio, prompt, job.get("terms") or ())
+                else:
+                    text, i, o = (openai if prov == "openai" else gemini)(client, api, key, model, audio, prompt)
+                print(f"  {model} 第 {n}/{len(pieces)} 块：{len(text)} 字", flush=True)
                 tin, tout = tin + i, tout + o
                 cues.append(f"{n}\n{srt_time(a)} --> {srt_time(b)}\n{text}\n")
             (out / f"{model}.srt").write_text("\n".join(cues), encoding="utf-8")
@@ -125,6 +166,9 @@ def main():
             if model in PER_MIN:
                 usd = PER_MIN[model] * mins
             elif model in PER_TOK:
+                if not tin:  # 接口没回用量时按官方的估算：音频每秒 25 token，输出每分钟 175 token
+                    tin, tout = int(25 * edges[-1]), int(175 * mins)
+                    print(f"  {model} 没有返回用量，按估算算钱")
                 usd = (tin * PER_TOK[model][0] + tout * PER_TOK[model][1]) / 1e6
             else:
                 usd = None
