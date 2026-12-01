@@ -81,14 +81,6 @@ function toast(msg, action) {
   toastT = setTimeout(() => { t.hidden = true; }, action ? 8000 : 4200);
 }
 
-/* 解析时间码：00:01:02,345、1:02.3、62.3 都可以；格式不对返回 null */
-function parseTc(v) {
-  const parts = String(v).trim().replace(',', '.').split(':');
-  if (!parts[0] || parts.length > 3) return null;
-  const n = parts.map(Number);
-  return n.some((x) => !Number.isFinite(x) || x < 0) ? null : n.reduce((acc, x) => acc * 60 + x, 0);
-}
-
 /* 导出菜单：选格式，写到源文件旁边。校对页和历史页共用 */
 /* 有译文时导出菜单里多出的选项：导出原文、双语还是只要译文，译文在上还是在下，ASS 里译文的字号和颜色 */
 function exportTr(jid) {
@@ -1079,10 +1071,7 @@ function drawCmp() {
     ${rows ? `<div class="cands">${rows}</div>` : ''}
     <div class="final"><div class="final-h"><span>最终字幕</span><span class="fh-r"><span id="trupd"></span><button class="btn sm ghost" type="button" id="cutseg" title="在光标处把这一条拆成两条（这句话在这里断开）">${I.split}在光标处拆开</button></span></div><textarea class="field" id="final" rows="2" lang="${langAttr(s.lang)}" aria-label="最终字幕">${esc(s.text)}</textarea></div>
     <div id="cmptr"></div>
-    <div class="tim">
-      ${[['a', '入点'], ['b', '出点']].map(([k, l]) => `<div class="tim-r"><span>${l}</span><input class="field mono" data-tc="${k}" value="${hms(s[k], true)}" aria-label="${l}"><button class="btn sm" type="button" data-nudge="${k}" data-d="-0.1" aria-label="${l}提前 0.1 秒">−0.1</button><button class="btn sm" type="button" data-nudge="${k}" data-d="0.1" aria-label="${l}推后 0.1 秒">+0.1</button><button class="btn sm ghost" type="button" data-here="${k}" title="设为当前播放位置">设为播放位置</button></div>`).join('')}
-    </div>
-    <div class="tim-acts"><span class="dur mono">时长 ${(s.b - s.a).toFixed(2)} 秒</span><button class="btn sm" type="button" id="playseg">${I.play}播放这一条</button>${s.status !== 'keep' ? '<button class="btn sm" type="button" id="ok" title="文字没问题，不用改">标为已确认</button>' : ''}</div>
+    <div class="tim-acts"><span class="dur mono" title="出入点在底部时间条上拖方块的左右边缘来改">${hms(s.a, true)} → ${hms(s.b, true)} · ${(s.b - s.a).toFixed(2)} 秒</span><button class="btn sm" type="button" id="playseg">${I.play}播放这一条</button>${s.status !== 'keep' ? '<button class="btn sm" type="button" id="ok" title="文字没问题，不用改">标为已确认</button>' : ''}</div>
     <div class="tim-acts edit-acts"><button class="btn sm ghost" type="button" id="joinprev" ${first ? 'disabled' : ''} title="和上一条合成一条">${I.merge}并入上一条</button><button class="btn sm ghost" type="button" id="joinnext" ${last ? 'disabled' : ''} title="和下一条合成一条">${I.merge}和下一条合并</button><button class="btn sm ghost danger" type="button" id="del">${I.trash}删除这条</button></div>`;
   // 处理函数都用画面上的这一条 s，不用 current()：播放、点别的条目以后，保存时选中的可能已经换了
   $$('[data-adopt]').forEach((b) => { b.onclick = () => setText(b.dataset.adopt, s); });
@@ -1095,15 +1084,6 @@ function drawCmp() {
   $('#joinnext').onclick = () => mergeSeg(s, null);
   drawCmpTr();
   const m = $('#media');
-  $$('[data-tc]').forEach((i) => {
-    i.onchange = () => {
-      const t = parseTc(i.value);
-      if (t == null) { toast('时间格式不对，例如 00:01:02,345'); drawCmp(); return; }
-      setTimes(i.dataset.tc, t, s);
-    };
-  });
-  $$('[data-nudge]').forEach((b) => { b.onclick = () => setTimes(b.dataset.nudge, s[b.dataset.nudge] + Number(b.dataset.d), s); });
-  $$('[data-here]').forEach((b) => { b.onclick = () => setTimes(b.dataset.here, m.currentTime, s); });
   $('#playseg').onclick = () => { m.currentTime = s.a; S.stopAt = s.b; m.play(); };
   $('#del').onclick = () => deleteSeg(s);
   if ($('#ok')) $('#ok').onclick = () => confirmSeg(s);
