@@ -3,14 +3,20 @@
 # 在仓库根目录运行。
 from pathlib import Path
 
+import jieba
+
 ROOT = Path(SPECPATH).parent
+# jieba 只带主词典：分词用的 HMM 模型在 .py 文件里（会自动打包），词性标注、关键词提取的数据用不上（core/words.py）
+JIEBA_DICT = Path(jieba.__file__).parent / "dict.txt"
 
 a = Analysis(
     [str(ROOT / "app.py")],
     pathex=[str(ROOT)],
-    datas=[(str(ROOT / "ui"), "ui")],
-    excludes=["tkinter", "unittest", "pydoc", "test"],
+    datas=[(str(ROOT / "ui"), "ui"), (str(JIEBA_DICT), "jieba")],  # 自带规则漏了也照样有词典
+    excludes=["tkinter", "unittest", "pydoc", "test", "jieba.lac_small", "jieba.analyse", "jieba.posseg"],
 )
+# PyInstaller 自带的 jieba 规则会把词性标注、关键词提取、paddle 模式的数据（约 25 MB）全带上，只留主词典
+a.datas = [d for d in a.datas if not d[0].replace("\\", "/").startswith("jieba/") or d[0].replace("\\", "/") == "jieba/dict.txt"]
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,

@@ -188,4 +188,40 @@ assert deepseek._row(x)["only_others"] is True and deepseek._row(x)["primary"] =
 assert deepseek.structure_error({"ids": [3], "text": ""}, {3: x}, set()) is None
 assert deepseek.structure_error({"ids": [1], "text": ""}, {1: g2[0]}, set())
 assert "only_others" in deepseek.PROOF_SYSTEM and "调整分界" in deepseek.PROOF_SYSTEM
+# 思考档位：DeepSeek 一律关思考；OpenAI 默认 low、"off" 用 none（不认 none 的退回 low），并改用 max_completion_tokens；别家不加
+class _R:
+    def __init__(self, code=200, text=""):
+        self.status_code, self.text = code, text
+    def json(self):
+        return {"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}], "usage": {}}
+for prov, think, want, absent in (
+        ("deepseek", "low", {"thinking": {"type": "disabled"}, "max_tokens": deepseek.MAX_OUTPUT_TOKENS}, ("reasoning_effort",)),
+        ("deepseek", "off", {"thinking": {"type": "disabled"}}, ()),
+        ("openai", "low", {"reasoning_effort": "low", "max_completion_tokens": deepseek.MAX_OUTPUT_TOKENS}, ("thinking", "max_tokens", "temperature")),
+        ("openai", "off", {"reasoning_effort": "none"}, ()),
+        ("gemini", "off", {}, ("thinking", "reasoning_effort"))):
+    c = deepseek.Chat({"proof_provider": prov, "proof_model": "gpt-6-luna" if prov == "openai" else "m"}, "k")
+    sent = []
+    c.client.post = lambda path, json=None, **k: (sent.append(json), _R())[1]
+    c.think = think
+    c._post([{"role": "user", "content": "x"}])
+    assert all(sent[0].get(k) == v for k, v in want.items()) and not any(k in sent[0] for k in absent), (prov, think, sent[0])
+assert deepseek.Chat({"proof_provider": "deepseek", "proof_model": "m"}, "k").think == "low"  # 默认就关 DeepSeek 的思考
+# 不认 none 的模型（GPT-6.2 Sol）：被拒后改用 low，并记住
+c = deepseek.Chat({"proof_provider": "openai", "proof_model": "gpt-6.2-sol"}, "k")
+c.think, sent = "off", []
+c.client.post = lambda path, json=None, **k: (sent.append(json), _R(400, "The API rejects reasoning effort none") if json["reasoning_effort"] == "none" else _R())[1]
+c._post([{"role": "user", "content": "x"}])
+c._post([{"role": "user", "content": "x"}])
+assert [x["reasoning_effort"] for x in sent] == ["none", "low", "low"], sent
+# 设置里给接口定了档位：照用（DeepSeek medium/high 开思考，OpenAI、Gemini 发对应的 reasoning_effort）
+for prov, think, want in (("deepseek", "high", {"thinking": {"type": "enabled"}}), ("deepseek", "low", {"thinking": {"type": "disabled"}}),
+                          ("openai", "medium", {"reasoning_effort": "medium"}), ("openai", "off", {"reasoning_effort": "none"}),
+                          ("gemini", "high", {"reasoning_effort": "high"})):
+    c = deepseek.Chat({"proof_provider": prov, "proof_model": "m", "proof_think": think}, "k")
+    assert c.think_fixed and c.think == think
+    sent = []
+    c.client.post = lambda path, json=None, **k: (sent.append(json), _R())[1]
+    c._post([{"role": "user", "content": "x"}])
+    assert all(sent[0].get(k) == v for k, v in want.items()), (prov, think, sent[0])
 print("all passed")

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>实时字幕</title>
+<style>
+/* 置顶悬浮字幕：窗口本身透明，背景不透明度和字号由实时页调节（设置里的 live.style）。
+   上面是定下来的句子（不再变，译文跟在下面），最下面一行灰色是正在说的话（会变，只占一行，放不下时显示末尾）。
+   每一块的高度都固定下来，内容变化时不会把别的行顶来顶去（2026-12-02 用户实测：一行没看完就变，没法看）。 */
+:root{--size:30px;--trs:.8;--bg:rgba(20,22,26,.6)}
+html,body{margin:0;height:100%;background:transparent;overflow:hidden;user-select:none;cursor:move}
+.cap{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:6px;padding:10px 18px;box-sizing:border-box;background:var(--bg);border-radius:6px;overflow:hidden;
+  font-family:Inter,"Noto Sans SC","Microsoft YaHei UI","Yu Gothic UI",system-ui,sans-serif;color:#fff;text-align:center;text-shadow:0 1px 3px rgba(0,0,0,.85)}
+/* 每条（原文 + 译文）是一块；块和行都不许被压扁（flex:none），放不下时由脚本整块拿掉最旧的，不会把字裁掉一半 */
+.blk{flex:none;display:flex;flex-direction:column;align-items:center;gap:2px;max-width:100%}
+.l{flex:none;font-size:var(--size);line-height:1.4;max-width:100%;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+/* 旧的几句只是颜色淡一点，字号不变：换字号会让整块重新排版、跳一下 */
+.blk.old .l{color:rgba(255,255,255,.78)}
+.tr{flex:none;font-size:calc(var(--size) * var(--trs));line-height:1.4;color:#cfe3ff;max-width:100%;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.blk.old .tr{color:rgba(207,227,255,.72)}
+.tr.wait{visibility:hidden}
+.open{flex:none;width:100%;font-size:calc(var(--size) * .82);line-height:1.4;height:1.4em;white-space:nowrap;overflow:hidden;color:rgba(255,255,255,.55);font-style:italic}
+.grip{position:absolute;right:0;bottom:0;width:18px;height:18px;cursor:nwse-resize;opacity:0;transition:opacity .2s;
+  background:linear-gradient(135deg,transparent 50%,rgba(255,255,255,.55) 50%,rgba(255,255,255,.55) 60%,transparent 60%,transparent 72%,rgba(255,255,255,.55) 72%,rgba(255,255,255,.55) 82%,transparent 82%)}
+body:hover .grip{opacity:1}
+.hint{font-size:14px;color:rgba(255,255,255,.7)}
+.x{position:absolute;top:6px;right:8px;width:24px;height:24px;border:0;border-radius:4px;background:rgba(0,0,0,.4);color:#fff;font-size:16px;line-height:24px;cursor:pointer;opacity:0;transition:opacity .2s}
+body:hover .x{opacity:1}
+</style>
+</head>
+<body>
+<div class="cap" id="cap"><span class="hint">实时字幕会显示在这里，可以拖到任意位置</span></div>
+<button class="x" id="close" type="button" title="关掉悬浮窗" aria-label="关掉悬浮窗">×</button>
+<div class="grip" id="grip" title="拖动改大小" aria-hidden="true"></div>
+<script>
+'use strict';
+const cap = document.getElementById('cap');
+const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const ctx = document.createElement('canvas').getContext('2d');
+// 正在说的那行只占一行：放不下时从开头去掉字，留下最新的部分
+function tail(text, px) {
+  ctx.font = `italic ${px}px ${getComputedStyle(cap).fontFamily}`;
+  const max = cap.clientWidth - 40;
+  if (ctx.measureText(text).width <= max) return text;
+  let lo = 0, hi = text.length;  // 二分找最少要去掉几个字
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (ctx.measureText('…' + text.slice(mid)).width <= max) hi = mid; else lo = mid + 1;
+  }
+  return '…' + text.slice(lo);
+}
+let last = '';
+async function tick() {
+  try {
+    const s = await window.pywebview.api.live_caption();
+    const size = s.style.size;
+    document.documentElement.style.setProperty('--size', size + 'px');
+    document.documentElement.style.setProperty('--trs', s.style.tr_scale || 0.8);
+    document.documentElement.style.setProperty('--bg', `rgba(20,22,26,${s.style.opacity})`);
+    // 显示几句看窗口有多高：先把最近几句都排上，放不下的由 fit() 从最旧的拿掉（以前在实时页选 1–3 句）
+    const shown = s.items;
+    const showTr = s.style.tr !== false;
+    const live = s.phase === 'live' || s.phase === 'saving';
+    let html = shown.map((x, i) => {
+      const tr = showTr && (x.tr || x.trp) ? `<div class="tr${x.tr ? '' : ' wait'}">${x.tr ? esc(x.tr) : '…'}</div>` : '';
+      return `<div class="blk${i < shown.length - 1 ? ' old' : ''}"><div class="l">${esc(x.text)}</div>${tr}</div>`;
+    }).join('');
+    if (live && (html || s.open)) html += `<div class="open">${esc(tail(s.open || '', size * 0.82))}</div>`;
+    html = html || `<span class="hint">${s.phase === 'loading' ? '正在加载模型…' : s.phase === 'live' ? '正在听…' : '实时字幕会显示在这里，可以拖到任意位置'}</span>`;
+    if (html !== last) { cap.innerHTML = html; last = html; fit(); }
+  } catch (e) { /* 窗口刚打开时接口还没就绪 */ }
+  setTimeout(tick, 250);
+}
+// 放不下时从最旧的一块拿掉；只剩最新一块还放不下（字号大、换了行），把窗口拉高到刚好放下（只拉高，不缩小）
+let grown = 0;
+function fit() {
+  // 内容靠底排，溢出的部分在上面，scrollHeight 量不到：看最上面一个元素的顶边有没有超出上边距
+  const blks = () => cap.querySelectorAll('.blk');
+  const over = () => { const f = cap.firstElementChild; return f ? cap.getBoundingClientRect().top + 8 - f.getBoundingClientRect().top : 0; };
+  while (over() > 1 && blks().length > 1) blks()[0].remove();
+  const need = Math.ceil(over());
+  if (need > 1 && !dragging() && Date.now() - grown > 1000) {
+    grown = Date.now();
+    window.pywebview.api.live_overlay_size(window.innerWidth, Math.min(screen.availHeight * 0.6, window.innerHeight + need + 4))
+      .then(() => window.pywebview.api.live_overlay_size_done());  // 改完大小重新变透明
+  }
+}
+window.addEventListener('resize', () => { last = ''; });  // 改了大小重画一遍，按新高度重新挑能放下的几块
+document.getElementById('close').onclick = () => window.pywebview.api.live_overlay(false);
+// 拖动和改大小：按下鼠标时调一次 Api.live_overlay_grab，程序自己跟着光标挪窗口（core/winpos.drag），松手后才返回。
+// 以前每动一下鼠标都调一次接口，拖起来一顿一顿的；交给系统拖（WM_NCLBUTTONDOWN）又完全拖不动（2026-12-03 用户反馈）
+let held = false;
+window.dragging = () => held;
+const grab = async (e, kind) => {
+  if (e.button !== 0) return;
+  e.preventDefault(); e.stopPropagation();
+  held = true;
+  try { await window.pywebview.api.live_overlay_grab(kind); } finally { held = false; last = ''; }
+};
+cap.addEventListener('mousedown', (e) => grab(e, 'move'));
+document.getElementById('grip').addEventListener('mousedown', (e) => grab(e, 'size'));
+window.addEventListener('pywebviewready', tick);
+</script>
+</body>
+</html>

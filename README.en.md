@@ -113,7 +113,7 @@ All in all, this is still a project that's being tested and refined, and it's so
 4. **History**: open past results, export, continue, re-transcribe, or delete records (only the app's saved results; source files and exported subtitles are untouched).
 5. **Downloads**: watch model and runtime downloads and pause, resume or cancel them.
 
-Choose how AI refinement works under Settings → Proofreading AI:
+Choose how AI refinement works under Settings → API 接口 (API endpoints):
 
 - **Provider API**: presets for DeepSeek, OpenAI, Qwen (Tongyi Qianwen), Kimi, Zhipu, SiliconFlow, OpenRouter, Gemini and Claude, or any OpenAI-compatible endpoint. API keys are encrypted with Windows DPAPI and can only be decrypted by the current Windows account.
 - **Copy to agent**: for when you have no API key but subscribe to Claude, ChatGPT, Gemini, etc. Transcription pauses at this step; copy the prompt from the progress page to your assistant and paste its whole reply back.

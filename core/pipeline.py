@@ -14,7 +14,7 @@ import uuid
 import wave
 from pathlib import Path
 
-from . import chunks, deepseek, lines, models, progress, runtime, sentences, speakers, store, subtitles
+from . import chunks, deepseek, lines, models, progress, runtime, sentences, speakers, store, subtitles, usage
 
 NO_WINDOW = 0x08000000
 PUNCT = re.compile(r"[\s\W_]+", re.UNICODE)
@@ -27,7 +27,10 @@ ON_GPU = re.compile(r"preferred GPU backend|backend=(CUDA|Vulkan)|on gpu|using (
 NAMES = {
     "extract": "提取音频", "vad": "语音检测", "qwen": "Qwen3-ASR", "qwen2": "Qwen3-ASR 复核", "mimo": "MiMo-V2.5-ASR",
     "whisper": "Whisper large-v3", "deepseek": "AI 校对", "moss": "MOSS 说话人",
+    "scribe": "Scribe v3（云端）", "bailian": "百炼 qwen3-asr-flash（云端）", "gemini": "Gemini 3.8 Flash（云端）",
+    "grok": "Grok Transcribe 2.0（云端）",
 }
+CLOUD_PAR = 4  # 云端转写同时发几段
 
 
 class Cancelled(Exception):
@@ -153,13 +156,26 @@ class Queue:
         self.tracker = None
         self.paused_for = 0.0
         self.paused_at = None
+        self.holds = set()  # 计时停住的原因：用户点了暂停（pause）、等用户粘贴 Agent 的回复（agent）
         self.agent_prompt = None  # 正在等用户粘贴时，交给 Agent 的提示词
         self.agent_box = queue.Queue()  # 用户粘贴的回复（已解析的 JSON 和原文），None 表示跳过
 
     def _clock(self):
-        """Seconds of working time: stands still while paused."""
+        """干活的时间（秒）：暂停和等用户粘贴时停住，所以不算进已用时间、剩余时间和速度统计。"""
         now = time.time()
         return now - self.paused_for - ((now - self.paused_at) if self.paused_at else 0)
+
+    def _hold(self, why, on):
+        """停住或接着走计时；几个原因叠在一起时，最后一个解除才接着走。"""
+        if on:
+            if not self.holds and not self.paused_at:
+                self.paused_at = time.time()
+            self.holds.add(why)
+        else:
+            self.holds.discard(why)
+            if not self.holds and self.paused_at:
+                self.paused_for += time.time() - self.paused_at
+                self.paused_at = None
 
     # ---------- control ----------
     def start(self, files, lang, opt, formats, diarize=False, compare=False, terms=(), resume=None, light=False):
@@ -169,6 +185,7 @@ class Queue:
         self.cancel = False
         self.paused = False
         self.paused_for, self.paused_at = 0.0, None
+        self.holds = set()
         self.state = {
             "running": True, "error": None, "finished": None, "current": None,
             "queue": [Path(f).name for f in files], "index": 0, "total": len(files), "done": [], "queue_pct": 0,
@@ -179,11 +196,7 @@ class Queue:
         self.thread.start()
 
     def set_paused(self, paused):
-        if paused and not self.paused_at:
-            self.paused_at = time.time()
-        elif not paused and self.paused_at:
-            self.paused_for += time.time() - self.paused_at
-            self.paused_at = None
+        self._hold("pause", paused)
         self.paused = paused
         p = self.proc
         if p and p.poll() is None:
@@ -272,7 +285,7 @@ class Queue:
                        "terms": list(terms), "rest": list(rest), "light": light},
             "light": light,
             "lang": lang, "opt": opt, "compare": compare, "terms": list(terms), "duration": 0, "segments": [], "warnings": [], "speakers": {}, "speaker_tags": False, "no_punct": False,
-            "line_max": cfg.get("line_max", "wide"),
+            "line_max": cfg.get("line_max", "wide"), "line_zh": cfg.get("line_zh"), "line_ja": cfg.get("line_ja"),
         }
         self.state["current"] = {"id": jid, "name": src.name, "lang": lang, "opt": opt, "compare": compare, "diarize": diarize, "pct": 0, "elapsed": 0, "remaining": None, "duration": duration, "lanes": [], "stream": [], "stream_name": ""}
         keys = ["extract", "vad"] + (["moss"] if diarize else []) + ["qwen"]
@@ -288,6 +301,8 @@ class Queue:
             keys.append("qwen2")
             keys.append("deepseek")
         self.job = job
+        # AI 用量：接着跑时接着上次的记（沿用的步骤不发请求，不会重复算）
+        self.meter = usage.Meter(store.load_job(resume).get("usage") if resume else None, cfg.get("prices"))
         store.save_job(job)  # 先存一份：程序中途被关掉，历史页也能看到它、接着跑
         self._pick_runtime(cfg, job)
         rates = cfg.get("speed_rt", {}).get(self.rt["key"] + ("_light" if light else "")) or (cfg["speed"] if self.rt["gpu"] and not light else {})
@@ -330,11 +345,41 @@ class Queue:
                 gs = [g for g in gs if any(s["lang"] in langs for s in g)]
                 plans[name] = (gs, _group_slices(gs, job["duration"]), langs)
                 self.tracker.set_audio(name, sum(b - a for a, b, _ in plans[name][1]))
+            # 云端转写不占显卡：先在后台线程里发出去，和本机备用模型同时跑，最后再一起挂到句子上
+            cloud_res, threads = {}, []
+
+            def run_cloud(name, gslices):
+                try:
+                    cloud_res[name] = self._cloud(cfg, name, d, gslices, job)
+                except BaseException as e:  # noqa: BLE001  取消（Cancelled）也要带回主线程
+                    cloud_res[name] = e
+            for name, (gs, gslices, langs) in plans.items():
+                if gs and models.MODELS[name].get("cloud"):
+                    th = threading.Thread(target=run_cloud, args=(name, gslices), daemon=True)
+                    th.start()
+                    threads.append(th)
             for name, (gs, gslices, langs) in plans.items():
                 if not gs:
                     self.tracker.finish(name, "无此语言", learn=False)
                     continue
+                if models.MODELS[name].get("cloud"):
+                    continue
                 res, _ = self._asr(cfg, name, d, gslices, langs[0] if len(langs) == 1 else "auto")
+                for i, g in enumerate(gs):
+                    found = sentences.attach_backup(g, "".join(s["qwen"] for s in g), res.get(i, "").strip(), langs, name)
+                    self._keep_extras(segs, found, name)
+            for th in threads:
+                th.join()
+            for name, (gs, gslices, langs) in plans.items():
+                if name not in cloud_res:
+                    continue
+                res = cloud_res[name]
+                if isinstance(res, Cancelled):
+                    raise res
+                if isinstance(res, BaseException):  # 云端出意外不让整个任务失败
+                    job["warnings"].append(f"{models.MODELS[name]['short']} 云端转写失败：{str(res)[:160]}")
+                    self.tracker.finish(name, "失败", learn=False)
+                    continue
                 for i, g in enumerate(gs):
                     found = sentences.attach_backup(g, "".join(s["qwen"] for s in g), res.get(i, "").strip(), langs, name)
                     self._keep_extras(segs, found, name)
@@ -363,6 +408,8 @@ class Queue:
             s["ct"] = [round(t[0], 2) if t else None for t in s.pop("times", None) or []]
             s.pop("spoken_end", None)
         lines.ensure(job)  # 校对页按导出的每条字数拆好
+        if self.meter.rows:
+            job["usage"] = self.meter.summary()
         store.save_job(job)  # 先存一份，导出出错也不丢结果
         job["written"] = subtitles.export(job, formats)
         moved = [p for p in job["written"] if Path(p).parent != Path(job["source"]).parent]
@@ -621,6 +668,82 @@ class Queue:
         self.tracker.finish(key)
         return texts, words
 
+    def _cloud(self, cfg, name, d, slices, job):
+        """云端转写：每个句组切一段 wav 发给云端，几段同时发。返回 {句组序号: 文字}。
+
+        结果按每段的起止时间存在 out_<name>.json，接着跑时同样的段不再发（不重复花钱）。
+        出错的段留空并写进警告，不让整个任务失败；全部失败（多半是密钥或网络）时只警告一次。
+        """
+        import io
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        from . import cloud_asr
+        cache_file = d / f"out_{name}.json"
+        try:
+            cache = json.loads(cache_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cache = {}
+        terms = deepseek.glossary(cfg)
+        title = Path(job["name"]).stem
+        prov, model, _ = cloud_asr.SERVICES[models.MODELS[name]["cloud"]]
+        with wave.open(str(d / "audio.wav")) as w:
+            sr, frames = w.getframerate(), w.readframes(w.getnframes())
+        done, total = 0, sum(b - a for a, b, _ in slices) or 1
+        texts, errors = {}, []
+        todo = []
+        for i, (a, b, _) in enumerate(slices):
+            k = f"{a:.2f}-{b:.2f}"
+            if k in cache:
+                texts[i] = cache[k]
+                done += b - a
+            else:
+                todo.append((i, a, b, k))
+        t = self.tracker
+        t.set(name, 1, "上传中")
+        lock = threading.Lock()
+
+        def one(a, b):
+            seg = frames[int(a * sr) * 2:int(b * sr) * 2]
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as o:
+                o.setnchannels(1)
+                o.setsampwidth(2)
+                o.setframerate(sr)
+                o.writeframes(seg)
+            last = None
+            for _ in range(2):  # 网络抖动重试一次
+                try:
+                    with cloud_asr.client() as c:
+                        return cloud_asr.transcribe(c, cfg, models.MODELS[name]["cloud"], buf.getvalue(), terms, title)
+                except Exception as e:  # noqa: BLE001  网络、接口出的错都只影响这一段
+                    last = e
+            raise last
+
+        with ThreadPoolExecutor(CLOUD_PAR) as ex:
+            futs = {ex.submit(one, a, b): (i, a, b, k) for i, a, b, k in todo}
+            for f in as_completed(futs):
+                self._check()
+                i, a, b, k = futs[f]
+                try:
+                    text, use = f.result()
+                    texts[i] = text
+                    with lock:
+                        cache[k] = text
+                        cache_file.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+                    self.meter.add_audio(prov, model, "asr", b - a, use)
+                except Exception as e:  # noqa: BLE001
+                    errors.append(str(e)[:160])
+                done += b - a
+                t.set(name, min(99, 100 * done / total))
+        label = models.MODELS[name]["short"]
+        if errors and len(errors) == len(todo):
+            job["warnings"].append(f"{label} 云端转写失败，这次没有它的结果：{errors[0]}")
+            t.finish(name, "失败", learn=False)
+        else:
+            if errors:
+                job["warnings"].append(f"{label} 云端转写有 {len(errors)} 段失败，那几句没有它的写法：{errors[0]}")
+            t.finish(name, learn=len(todo) == len(slices))  # 有沿用的段时不拿来估速度
+        return texts
+
     def _apply_edit(self, group, item):
         """Returns the sentences that replace group, keeping the originals if the edit cannot be trusted."""
         text = str(item.get("text", "")).strip()
@@ -662,7 +785,7 @@ class Queue:
         key = store.get_key()
         if not key:
             raise RuntimeError(f"没有保存 {deepseek.label(cfg)} 的密钥，请先在设置里填写")
-        return deepseek.Chat(cfg, key)
+        return usage.attach(deepseek.Chat(cfg, key), self.meter, step)
 
     def _wait_agent(self, step, prompt):
         """暂停在这一步，等用户把 Agent 的回复粘贴回来（app 里校验过格式）。"""
@@ -673,6 +796,7 @@ class Queue:
         cur["agent"] = {"k": uuid.uuid4().hex[:8], "step": step}
         self.tracker.sim = None
         self.tracker.set("deepseek", 40 if step == "proof" else 2, "等待粘贴结果")
+        self._hold("agent", True)  # 等粘贴的时间常常很长（用户不会一直盯着），不算进用时和速度
         try:
             while True:
                 self._check()
@@ -685,6 +809,7 @@ class Queue:
                     raise Skipped()
                 return got
         finally:
+            self._hold("agent", False)
             cur.pop("agent", None)
             self.agent_prompt = None
 
@@ -732,6 +857,7 @@ class Queue:
         except Skipped:  # 跳过大纲：校对照常做，只是没有大纲和术语提示
             job["outline"] = ""
             t.set("deepseek", 40, "等待校对")
+            t.hold("deepseek")
             return []
         except Cancelled:
             raise
@@ -744,6 +870,7 @@ class Queue:
         self._check()
         t.sim = None
         t.set("deepseek", 40, "等待校对")
+        t.hold("deepseek")  # 接下来 Qwen 复核，那段时间不算 AI 的
         return terms
 
     def _second_pass(self, cfg, d, lang, segs, terms):
