@@ -30,6 +30,7 @@ ENGINES = {
 CHUNK = RATE // 10 * 2  # 每次推 0.1 秒（3200 字节）
 RECONNECT = 5  # 连续重连失败这么多次就报错
 FINISH_WAIT = 15  # 结束时最多等这么多秒拿最后一句
+SCRIBE_PAUSE = 0.5  # Scribe 停顿多少秒算一句说完（服务端断句）
 
 
 def ready(name):
@@ -68,7 +69,7 @@ class Stream:
     def _url(self):
         if self.name == "scribe":
             q = [("model_id", "scribe_v2_realtime"), ("audio_format", "pcm_16000"), ("commit_strategy", "vad"),
-                 ("include_timestamps", "true"), ("vad_silence_threshold_secs", "0.5")]
+                 ("include_timestamps", "true"), ("vad_silence_threshold_secs", str(SCRIBE_PAUSE))]
             if self.lang in ("zh", "ja"):  # 中日混说不指定，自动识别
                 q.append(("language_code", self.lang))
             q += [("keyterms", t) for t in self.terms[:100] if len(t) <= 50]
