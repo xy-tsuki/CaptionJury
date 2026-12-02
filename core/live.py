@@ -21,7 +21,7 @@ from pathlib import Path
 
 import httpx
 
-from . import deepseek, lines, live_ai, models, runtime, sentences, store, subtitles, translate
+from . import deepseek, lines, live_ai, live_cloud, models, runtime, sentences, store, subtitles, translate
 from .live_audio import RATE, Capture, Segmenter, devices  # noqa: F401  devices 给 app.live_devices 用
 from .pipeline import _echoes, _hint
 
@@ -285,6 +285,24 @@ def revise(text, a, b):
     return out
 
 
+def split_timed(text, a, b, words):
+    """云端定稿按句末标点拆成一条条（同 revise）；逐字时间和文字一个字一个字对得上时，每条用自己的字的时间。"""
+    out = revise(text, a, b)
+    chars = [(c, w["t0"], w["t1"]) for w in words or [] for c in w["text"]]
+    flat = text.replace(" ", "")
+    if not chars or "".join(c for c, _, _ in chars) != flat:
+        return out
+    i = 0
+    for x in out:
+        t = x["text"].replace(" ", "")
+        part = chars[i:i + len(t)]
+        if part and flat[i:i + len(t)] == t:
+            x.update(a=round(part[0][1] / 100, 2), b=round(part[-1][2] / 100, 2),
+                     words=[{"text": c, "t0": t0, "t1": t1} for c, t0, t1 in part])
+        i += len(t)
+    return out
+
+
 def p2_due(span, idle, busy):
     """该不该做第二遍：span 是暂定段覆盖的秒数，idle 是停下来多久了，busy 是还有没有段在排队。"""
     if span >= P2_MAX:
@@ -316,6 +334,9 @@ class Session:
         self.ai = None
         self.terms = []
         self.utt = None
+        self.engine = "local"  # 识别引擎：local 本机 Qwen，或 live_cloud.ENGINES 里的云端
+        self.stream = None
+        self.n = 0  # 已录的样本数
 
     def bump(self):
         """条目内容变了（第二遍替换、AI 修正或翻译），界面整份重取。识别线程和 AI 线程都会调。"""
@@ -328,14 +349,25 @@ class Session:
             self.ai.set_conf(conf)
 
     # ---------- 开始 ----------
-    def start(self, sources, lang, terms=(), align=False):
+    def gpu_busy(self):
+        """正在用本机显卡（本机识别时和文件转写、测速互斥；云端识别不占显卡）。"""
+        return self.busy() and self.engine == "local"
+
+    def start(self, sources, lang, terms=(), align=False, engine="local"):
         if self.state["phase"] in ("loading", "live", "saving"):
             raise RuntimeError("实时转写已经在运行")
         if not sources:
             raise RuntimeError("请至少选一个音源")
         cfg = store.load_config()
-        if not models.installed(cfg, "qwen"):
+        if engine not in live_cloud.ENGINES:
+            engine = "local"
+        if engine == "local" and not models.installed(cfg, "qwen"):
             raise RuntimeError("找不到 Qwen3-ASR 1.7B 模型，请在设置里检查路径")
+        if engine != "local" and not live_cloud.ready(engine):
+            raise RuntimeError(f"没有保存 {live_cloud.ENGINES[engine]['short']} 的密钥，请先在 设置 → 云端转写 里填好")
+        self.engine = engine
+        self.stream = None
+        self.n = 0
         self.cfg = cfg
         self.lang = lang
         self.asr_lang = {"zh": "zh", "ja": "ja", "mix": "zh"}[lang]  # 和流水线一样：mix 用 zh，两种语言照说的写
@@ -360,12 +392,18 @@ class Session:
 
     def _boot(self):
         try:
-            srv = AsrServer(self.cfg, "qwen", self.asr_lang, self.context, self.align)
-            self.servers["qwen"] = srv
-            srv.start(self.stopping.is_set)
+            if self.engine == "local":
+                srv = AsrServer(self.cfg, "qwen", self.asr_lang, self.context, self.align)
+                self.servers["qwen"] = srv
+                srv.start(self.stopping.is_set)
+                self.state["device"] = runtime.describe(srv.rt)
+            else:
+                self.stream = live_cloud.Stream(self.cfg, self.engine, self.lang, self.terms,
+                                                self._on_partial, self._on_final, self._on_cloud_error)
+                self.stream.start()
+                self.state["device"] = live_cloud.describe(self.engine)
             if self.stopping.is_set():
                 raise RuntimeError("已取消")
-            self.state["device"] = runtime.describe(srv.rt)
             REC_DIR.mkdir(parents=True, exist_ok=True)
             stamp = time.strftime("%Y-%m-%d %H%M%S")
             self.rec_path = REC_DIR / f"实时 {stamp}.wav"
@@ -379,7 +417,8 @@ class Session:
             self.peaks = []
             self.t_start = time.time()
             self.worker = threading.Thread(target=self._work, daemon=True)
-            self.worker.start()
+            if self.engine == "local":
+                self.worker.start()
             self.cap = Capture(self.sources, self._on_pcm, self._on_error)
             self.cap.start()
             self.state["phase"] = "live"
@@ -422,11 +461,16 @@ class Session:
     # ---------- 录音线程 ----------
     def _on_pcm(self, pcm):
         self.rec.writeframes(pcm)
+        self.n += len(pcm) // 2
         a = memoryview(pcm).cast("h")
         for i in range(0, len(a), 800):  # 每秒 20 个波形峰值，给校对页
             part = a[i:i + 800]
             self.peaks.append(min(100, max(max(part), -min(part)) * 100 // 16000))
         self.state["level"] = self.peaks[-1] if self.peaks else 0
+        if self.stream:  # 云端识别：原样推上去，断句和识别都在服务端
+            self.stream.feed(pcm)
+            self.state["elapsed"] = self.n / RATE
+            return
         with self.lock:
             self.buf += pcm
             # 先把切下的段放进队列再裁剪缓冲，不然段的音频可能在排队前就被丢掉
@@ -438,7 +482,7 @@ class Session:
                     self.draft_job = (s0, s1)
                     self.q.put(None)  # 叫醒识别线程
             self._trim()
-        self.state["elapsed"] = self.seg.n / RATE
+        self.state["elapsed"] = self.n / RATE
 
     def _trim(self):
         """丢掉不会再用到的录音：最早一个排队的段、正在说的段（含前面留的余量）之前的部分。"""
@@ -521,6 +565,41 @@ class Session:
             self.state["lag"] = round(time.time() - t_cut, 2)
             self.last_seg = time.time()
             self._maybe_p2(srv)
+
+    # ---------- 云端识别的回调（在连接的接收线程里） ----------
+    def _on_partial(self, text, a):
+        d = self.state["draft"]
+        a = a if a is not None else (d or {}).get("a", self.n / RATE)
+        new = {"a": round(a, 2), "b": round(self.n / RATE, 2), "text": text}
+        if d and d.get("tr"):  # 草稿的译文先留着，翻好新的再换（悬浮窗不闪）
+            new.update(tr=d["tr"], tr_src=d.get("tr_src"))
+        self.state["draft"] = new
+
+    def _on_cloud_error(self, e):
+        """云端连接断了、重连也不行：不丢已经转写的，按正常结束存成任务，原因写进警告。"""
+        self.state["warnings"].append(f"云端识别中断，已自动结束：{e}")
+        if self.state["phase"] == "live":
+            threading.Thread(target=self.stop, daemon=True).start()
+
+    def _on_final(self, text, a, b, words):
+        """服务端说完一句：按句末标点拆开直接定稿（云端模型本身带上下文，不做第二遍）。"""
+        if sentences.is_filler(text):
+            return
+        d, self.state["draft"] = self.state["draft"], None
+        new = split_timed(text, a, b, words)
+        if d and d.get("tr") and len(new) == 1:  # 草稿已经译出来的先顶着，正式译文到了再换
+            new[0].update(tr=d["tr"], tr_src=None, tr_lang=self.ai.conf["tr"] if self.ai else None)
+        self.g += 1
+        items = self.state["items"]
+        for x in new:
+            self.k += 1
+            x.update(k=self.k, g=self.g, i=len(items))
+            items = items + [x]
+        self.state["items"] = items
+        self.state["cap"] = (self.state["cap"] + new)[-20:]
+        self.state["lag"] = round(max(0.0, self.n / RATE - b), 2)
+        if self.ai:
+            self.ai.wakes["tr"].set()
 
     def _cut_at(self, s0, s1):
         """连续说话太长、要另起一行时挑切点。这句里每个切点都记着当时识别到那里的文字（utt["hist"]），
@@ -613,12 +692,18 @@ class Session:
                 if self.cap:
                     self.cap.close()
                     self.cap = None
-            with self.lock:
-                for kind, s0, s1 in self.seg.flush():
-                    self.pending.append(s0)
-                    self.q.put((s0, s1, time.time()))
-            self.q.put("end")
-            self.worker.join(120)
+            if self.stream:  # 云端：把排着的录音推完，等最后一句回来
+                self.stream.finish()
+                if self.ai:
+                    e = live_cloud.ENGINES[self.engine]
+                    self.ai.meter.add_audio(e["key"], e["model"], "asr", self.stream.seconds(), {})
+            else:
+                with self.lock:
+                    for kind, s0, s1 in self.seg.flush():
+                        self.pending.append(s0)
+                        self.q.put((s0, s1, time.time()))
+                self.q.put("end")
+                self.worker.join(120)
             self.state["draft"] = None
             if self.ai:  # AI 把最后几句修正、翻译完，摘要更新到最后
                 self.ai.finish(90)
@@ -634,7 +719,7 @@ class Session:
             self._teardown()
 
     def _save(self):
-        duration = self.seg.n / RATE
+        duration = self.n / RATE
         job = to_job(sorted(self.state["items"], key=lambda x: x["a"]), self.lang, duration, self.rec_path,
                      self.terms, self.state["device"], self.cfg.get("line_max", "wide"))
         job.update(line_zh=self.cfg.get("line_zh"), line_ja=self.cfg.get("line_ja"))
@@ -665,6 +750,8 @@ class Session:
         if self.cap:
             self.cap.close()
             self.cap = None
+        if self.stream:
+            self.stream.close()
         for s in self.servers.values():
             s.stop()
         self.servers = {}

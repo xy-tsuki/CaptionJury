@@ -1,6 +1,6 @@
 """实时转写的手动检查（需要本机模型，不进 CI）：把一个音频文件按实时速度当成录音喂进去，跑完存成任务。
 
-用法：PY tests/live_check.py 音频 [zh|ja|mix] [倍速]
+用法：PY tests/live_check.py 音频 [zh|ja|mix] [倍速]；环境变量 ENGINE=scribe 或 bailian 改用云端识别。
 用临时数据目录，模型路径沿用本机设置（tests/local_models.py）。打印每段从切下到出字的延迟和最后的任务。
 """
 import os
@@ -54,7 +54,7 @@ SPEED = float(sys.argv[3]) if len(sys.argv) > 3 else 1.0
 live.Capture = FileCapture
 
 s = live.Session()
-s.start([0], LANG)
+s.start([0], LANG, engine=os.environ.get("ENGINE", "local"))  # ENGINE=scribe / bailian 走云端识别（临时数据目录里要有密钥）
 t0 = time.time()
 seen, rev, shown = 0, None, {}
 while s.state["phase"] in ("loading", "live", "saving"):

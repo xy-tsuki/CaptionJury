@@ -17,7 +17,7 @@ from webview.dom import DOMEventHandler
 
 import queue
 
-from core import bench, cloud_asr, deepseek, download, engines, lines, live, live_ai, models, pipeline, runtime, store, subtitles, translate, usage, winpos, words
+from core import bench, cloud_asr, deepseek, download, engines, lines, live, live_ai, live_cloud, models, pipeline, runtime, store, subtitles, translate, usage, winpos, words
 from core.version import VERSION
 
 # 打包成 exe 后，界面文件在 PyInstaller 解出的目录（sys._MEIPASS）里
@@ -301,8 +301,8 @@ class Api:
         cfg = store.load_config()
         if self._bench.state["running"]:
             return {"error": "正在测速，结束后再开始转写"}
-        if self._live.busy():
-            return {"error": "正在实时转写，结束后再开始转写"}
+        if self._live.gpu_busy():
+            return {"error": "正在用本机模型实时转写，结束后再开始转写（两边会抢显卡）"}
         if opt and cfg.get("proof_mode") != "agent" and not store.has_key():
             return {"error": f"AI 精度优化需要 {deepseek.label(cfg)} 的密钥，请先在设置里保存，或者改用复制给 Agent 的方式"}
         light = mode == "light"
@@ -910,7 +910,7 @@ class Api:
 
     def bench_start(self, model="qwen"):
         """设置页的「测试并选择最快后端」。转写时不能测，两边会抢显卡。"""
-        if self._queue.state["running"] or self._live.busy():
+        if self._queue.state["running"] or self._live.gpu_busy():
             return {"error": "有任务正在转写，结束后再测速"}
         return self._bench.start(model)
 
@@ -929,14 +929,15 @@ class Api:
         except Exception as e:  # 没装录音库、或者音频服务出错
             return {"mic": [], "loop": [], "error": f"读不到录音设备：{e}"}
 
-    def live_start(self, sources, lang, terms=""):
-        if self._queue.state["running"]:
-            return {"error": "有任务正在转写，结束后再开始实时转写（两边会抢显卡）"}
-        if self._bench.state["running"]:
+    def live_start(self, sources, lang, terms="", engine="local"):
+        """engine 是识别引擎：local（本机 Qwen，占显卡）或云端（live_cloud.ENGINES，不占显卡，可以和文件转写同时跑）。"""
+        if engine == "local" and self._queue.state["running"]:
+            return {"error": "有任务正在转写，结束后再开始实时转写（两边会抢显卡）；也可以改用云端识别"}
+        if engine == "local" and self._bench.state["running"]:
             return {"error": "正在测速，结束后再开始实时转写"}
-        store.save_config({"live": store.load_config().get("live", {}) | {"sources": sources, "lang": lang}})
+        store.save_config({"live": store.load_config().get("live", {}) | {"sources": sources, "lang": lang, "engine": engine}})
         try:
-            self._live.start([int(x) for x in sources], lang, deepseek.clean_terms(terms))
+            self._live.start([int(x) for x in sources], lang, deepseek.clean_terms(terms), engine=engine)
         except RuntimeError as e:
             return {"error": str(e)}
         return {}
@@ -965,7 +966,11 @@ class Api:
     def live_ai_get(self):
         """实时 AI 的设置，以及能选哪些服务（设置里加的接口、免费大模型、免费翻译接口）、密钥齐不齐。"""
         cfg = store.load_config()
-        return {"conf": live_ai.conf(cfg), "choices": engines.choices(cfg, mt=True), "langs": live_ai.TR_LANGS}
+        asr = [{"id": "local", "label": "本机 Qwen", "note": "免费，不联网", "ready": True}] + [
+            {"id": k, "label": e["short"], "note": "云端，" + e["price"], "ready": live_cloud.ready(k)}
+            for k, e in live_cloud.ENGINES.items()]
+        return {"conf": live_ai.conf(cfg), "choices": engines.choices(cfg, mt=True), "langs": live_ai.TR_LANGS,
+                "asr": asr, "engine": (cfg.get("live") or {}).get("engine", "local")}
 
     def live_ai_set(self, changes):
         cfg = store.load_config()
