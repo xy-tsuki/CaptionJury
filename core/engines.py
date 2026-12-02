@@ -1,7 +1,7 @@
 """用哪个 AI / 翻译服务：设置里加的几个服务商接口、免费大模型、免费翻译接口，统一用一个编号表示。
 
 编号：
-- "api:<id>"   设置页「校对 AI」里加的服务商接口（cfg["apis"]，可以加好几个，比如 DeepSeek 和 Gemini 各一个）
+- "api:<id>"   设置页「API 接口」里加的服务商接口（cfg["apis"]，可以加好几个，比如 DeepSeek 和 Gemini 各一个）
 - "free:<p>"   免费大模型（translate.FREE_LLM：硅基流动 GLM-4-9B、智谱 glm-4-flash），密钥按服务商存
 - "agent"      复制给 Agent（只有文件转写的校对和校对页翻译能用，实时等不及）
 - "google" / "microsoft" / "baidu"  免费翻译接口（只能翻译）
@@ -104,7 +104,7 @@ def make_chat(cfg, eid, timeout=60):
         raise RuntimeError("选的 AI 接口不存在了，请重新选一个")
     key = store.get_key(f["key"])
     if not key:
-        raise RuntimeError(f"还没有保存 {f['label']} 的密钥，去设置的「校对 AI」里填")
+        raise RuntimeError(f"还没有保存 {f['label']} 的密钥，去设置的「API 接口」里填")
     chat = deepseek.Chat(chat_cfg(cfg, eid), key, timeout)
     if f["free"]:
         chat.max_tokens = translate.LLM_MAX_TOKENS  # 免费模型单次最多输出 4096

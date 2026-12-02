@@ -1558,12 +1558,12 @@ async function renderSettings() {
   const group = (role) => ms.filter((m) => m.role === role).map(card).join('');
   view.innerHTML = `
   <main class="s-grid">
-    <nav class="s-nav" aria-label="设置分类"><a href="#settings" data-j="api">校对 AI</a><a href="#settings" data-j="trs">翻译</a><a href="#settings" data-j="models">本地模型</a><a href="#settings" data-j="runtime">运行环境</a><a href="#settings" data-j="terms">校对术语</a></nav>
+    <nav class="s-nav" aria-label="设置分类"><a href="#settings" data-j="api">API 接口</a><a href="#settings" data-j="trs">翻译</a><a href="#settings" data-j="models">本地模型</a><a href="#settings" data-j="runtime">运行环境</a><a href="#settings" data-j="terms">校对术语</a></nav>
     <div class="s-main" id="smain">
       <section class="sec" id="api">
-        <div><h2>校对 AI</h2><p class="desc">开启 AI 精度优化时用来写大纲和逐句校对。只发送识别出的文字，音视频不会上传。这里加的服务商接口和免费大模型，在实时页、校对页翻译的选择框里都能选：比如加一个便宜快的 DeepSeek 做日常校对和翻译，再加一个更强的 Gemini 留给要求高的地方。</p></div>
+        <div><h2>API 接口</h2><p class="desc">各家服务商的接口和密钥都存在这里：大模型接口和免费大模型用来做 AI 校对、翻译和实时的 AI（只发送文字），云端转写会上传音频。加过的接口在校对、实时页、校对页翻译的选择框里都能选：比如加一个便宜快的 DeepSeek 做日常校对和翻译，再加一个更强的 Gemini 留给要求高的地方。</p></div>
         <div class="stack">
-          <label class="lab"><span>文件转写的校对用</span><select class="field" id="peng">${engOpts(c.choices.filter((x) => x.kind !== 'mt'), c.proof_engine)}</select></label>
+          <label class="lab"><span>文件转写的 AI 校对用（开启 AI 精度优化时写大纲和逐句校对）</span><select class="field" id="peng">${engOpts(c.choices.filter((x) => x.kind !== 'mt'), c.proof_engine)}</select></label>
           ${agentMode() ? '<p class="desc">复制给 Agent：适合订阅了 Claude、ChatGPT、Gemini 等、但没有 API 密钥的情况。跑到 AI 精度优化时转写会暂停，进度页给出提示词：复制给 Agent，等它回复完，把回复整段粘贴回来。每个文件要复制粘贴两次（先写大纲，再逐句校对），也可以跳过其中一步。实时转写等不及粘贴，用不了这种方式。</p>' : ''}
           <div class="gd-h3"><h3>服务商接口</h3><button class="gd-help" type="button" data-guide="proof">怎么获取密钥？各地区推荐哪家</button></div>
           <div class="apis">${c.apis.map(apiCard).join('')}${S.apiDraft ? apiDraftCard() : ''}</div>
@@ -1573,6 +1573,7 @@ async function renderSettings() {
           ${c.free_llm.map((f) => `<div class="lab"><span>${esc(f.label)} · ${esc(f.model)} <button class="gd-help" type="button" data-guide="free:${f.key}">怎么获取密钥？</button></span><div class="key">
             <input class="field mono" type="password" autocomplete="off" style="flex:1;min-width:220px" data-freekey="${f.key}" placeholder="${f.has_key ? '已保存，粘贴新密钥可替换' : '粘贴 API 密钥'}" aria-label="${esc(f.label)} 的 API 密钥">
             <button class="btn" type="button" data-freesave="${f.key}">保存</button>${f.has_key ? `<button class="btn ghost danger" type="button" data-freedel="${f.key}">删除</button>` : ''}</div></div>`).join('')}
+          <div class="gd-h3" id="cloud"><h3>云端转写</h3><button class="gd-help" type="button" data-guide="cloud">怎么获取密钥？各地区推荐哪家</button></div><p class="desc">文件转写时当作备用模型用：开启多模型对照时，勾选的云端模型和本机模型一起识别，不占显卡。实时页也可以把它们选作识别引擎。音频会上传到对应的服务商，按音频时长或用量收费，花费记在历史页。和同一家服务商的接口共用一个密钥。</p>${ms.filter((m) => m.cloud).map(card).join('')}
           <p class="lock">${I.lock}<span>密钥都用 Windows DPAPI 加密保存，只有当前 Windows 账户能解开。</span></p>
         </div>
       </section>
@@ -1601,13 +1602,12 @@ async function renderSettings() {
         </div>
       </section>
       <section class="sec" id="models">
-        <div><h2>本地模型</h2><p class="desc">Qwen 是主识别模型。开启多模型对照时，勾选的备用模型各识别一遍，校对页逐句列出；同时开启 AI 精度优化，校对 AI 会按多数一致来校对。备用模型越多越准，也越慢。改了路径后重新打开这一页检查。</p></div>
+        <div><h2>本地模型</h2><p class="desc">Qwen 是主识别模型。开启多模型对照时，勾选的备用模型各识别一遍，校对页逐句列出；同时开启 AI 精度优化，校对 AI 会按多数一致来校对。备用模型越多越准，也越慢。改了路径后重新打开这一页检查。云端转写在「API 接口」里填密钥。</p></div>
         <div class="stack">
           <h3>必装</h3>${group('main')}
           <h3>区分说话人</h3>${group('diarize')}
           <h3>轻量模式</h3>${group('light')}
           <h3>备用模型</h3>${ms.filter((m) => m.role === 'backup' && !m.cloud).map(card).join('')}
-          <div class="gd-h3"><h3>云端转写</h3><button class="gd-help" type="button" data-guide="cloud">怎么获取密钥？各地区推荐哪家</button></div><p class="desc">当作备用模型用：开启多模型对照时，勾选的云端模型和本机模型一起识别，不占显卡。音频会上传到对应的服务商，按音频时长或用量收费，花费记在历史页。</p>${ms.filter((m) => m.cloud).map(card).join('')}
         </div>
       </section>
       <section class="sec" id="runtime">
@@ -1648,11 +1648,11 @@ async function renderSettings() {
   $$('[data-csave]').forEach((b) => { b.onclick = async () => {
     const r = await api().cloud_key(b.dataset.csave, $(`[data-ckey="${b.dataset.csave}"]`).value.trim());
     if (r.error) return toast(r.error);
-    toast('密钥已加密保存'); S.cfg = await api().config(); goto('models');
+    toast('密钥已加密保存'); S.cfg = await api().config(); goto('cloud');
   }; });
   $$('[data-cdel]').forEach((b) => { b.onclick = async () => {
     if (!confirm('这个密钥和同一家服务商的校对接口共用，删掉后那边也会用不了；很多服务商的密钥只显示一次。确定删除吗？')) return;
-    await api().cloud_key_delete(b.dataset.cdel); toast('已删除'); S.cfg = await api().config(); goto('models');
+    await api().cloud_key_delete(b.dataset.cdel); toast('已删除'); S.cfg = await api().config(); goto('cloud');
   }; });
   $$('[data-bk]').forEach((i) => { i.onchange = async () => { await api().set_backup(i.dataset.bk, i.dataset.lang, i.checked); S.cfg = await api().config(); }; });
   $('#bench').onclick = async () => {

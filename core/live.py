@@ -364,7 +364,7 @@ class Session:
         if engine == "local" and not models.installed(cfg, "qwen"):
             raise RuntimeError("找不到 Qwen3-ASR 1.7B 模型，请在设置里检查路径")
         if engine != "local" and not live_cloud.ready(engine):
-            raise RuntimeError(f"没有保存 {live_cloud.ENGINES[engine]['short']} 的密钥，请先在 设置 → 云端转写 里填好")
+            raise RuntimeError(f"没有保存 {live_cloud.ENGINES[engine]['short']} 的密钥，请先在 设置 → API 接口 → 云端转写 里填好")
         self.engine = engine
         self.stream = None
         self.n = 0

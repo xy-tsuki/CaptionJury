@@ -109,12 +109,12 @@ const GUIDES = {
 function guidePaste(id, ctx) {
   const g = GUIDES[id];
   const both = g.price.proof && g.price.cloud;
-  if (ctx === 'free' && ['siliconflow', 'zhipu'].includes(id)) return `设置 → 校对 AI → 「免费大模型」，在 ${esc(g.name)} 那一行的密钥框里粘贴，点「保存」。`;
+  if (ctx === 'free' && ['siliconflow', 'zhipu'].includes(id)) return `设置 → API 接口 → 「免费大模型」，在 ${esc(g.name)} 那一行的密钥框里粘贴，点「保存」。`;
   if (ctx === 'cloud') {
-    return '设置 → 本地模型 → 「云端转写」，在这家的卡片里粘贴密钥，点「保存」，再勾上「用于中文」「用于日语」。开启多模型对照时就会一起识别。'
-      + (both ? `这个密钥和校对 AI 的 ${esc(g.name)} 接口共用，填一处两边都能用。` : '');
+    return '设置 → API 接口 → 「云端转写」，在这家的卡片里粘贴密钥，点「保存」，再勾上「用于中文」「用于日语」。开启多模型对照时就会一起识别。'
+      + (both ? `这个密钥和同一页 ${esc(g.name)} 的服务商接口共用，填一处两边都能用。` : '');
   }
-  return `设置 → 校对 AI → 点「＋ 添加接口」，服务商选「${esc(g.name.replace('ElevenLabs Scribe v2', 'ElevenLabs'))}」，在「API 密钥」一栏粘贴，点「保存」，再点「获取模型列表」选模型${g.model ? `（推荐 ${esc(g.model)}）` : ''}。`
+  return `设置 → API 接口 → 点「＋ 添加接口」，服务商选「${esc(g.name.replace('ElevenLabs Scribe v2', 'ElevenLabs'))}」，在「API 密钥」一栏粘贴，点「保存」，再点「获取模型列表」选模型${g.model ? `（推荐 ${esc(g.model)}）` : ''}。`
     + (both ? '同一个密钥也能用于云端转写。' : '');
 }
 

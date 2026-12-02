@@ -38,7 +38,7 @@ DEFAULTS = {
     "proof_url": "https://api.deepseek.com",
     "proof_model": "deepseek-flash",
     "proof_key": "",  # 上面几项由 proof_engine 和 apis 推出来（engines.apply_proof），不要直接改
-    # 设置页「校对 AI」里加的服务商接口，可以好几个：[{id, name, provider, url, model}]；proof_engine 是校对用哪个
+    # 设置页「API 接口」里加的服务商接口，可以好几个：[{id, name, provider, url, model}]；proof_engine 是校对用哪个
     # （api:<id>、free:<服务商>、agent），见 core/engines.py
     "apis": [],
     "proof_engine": "",

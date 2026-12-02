@@ -91,7 +91,7 @@ function bindLive() {
   engNote();
   $$('[data-leng]').forEach((b) => {
     b.onclick = () => {
-      if (b.dataset.nokey) return toast(`还没填 ${b.textContent} 的密钥：设置 → 云端转写 里填好就能用`);
+      if (b.dataset.nokey) return toast(`还没填 ${b.textContent} 的密钥：设置 → API 接口 → 云端转写 里填好就能用`);
       LV.engine = b.dataset.leng;
       $$('[data-leng]').forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
       engNote(); drawGo();
