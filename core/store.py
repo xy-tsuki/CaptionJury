@@ -147,7 +147,9 @@ def load_config():
         # 有「自动」之前的设置：运行库是引导页按驱动版本替用户选的，改成自动；已有的运行库路径照旧保留
         if "gpu_device" not in saved:
             saved["gpu_backend"] = "auto"
-        engines.migrate(saved)  # 只有一个服务商接口时的旧设置：变成接口列表的第一个
+        if "apis" not in saved:  # 只有一个服务商接口时的旧设置：变成接口列表的第一个
+            engines.migrate(saved)
+            _migrate_custom_key(saved["apis"])
         cfg.update(saved)
     else:  # 还没有设置文件：默认一个 DeepSeek 接口
         fresh = {}
@@ -191,6 +193,16 @@ def _proof_changes(cfg, changes):
                 a.update(fields)
         changes["apis"] = apis
     return changes
+
+
+def _migrate_custom_key(apis):
+    """旧版自定义地址的密钥存在 keys\custom.key，接口列表里的自定义接口按编号存（keys\custom<编号>.key）。
+    升级时复制一份过去，不然原来能用的接口会显示没有密钥。DPAPI 加密的内容和文件名无关，直接复制就能解开。"""
+    old = HOME / "keys" / "custom.key"
+    for a in apis:
+        new = HOME / "keys" / f"custom{a['id']}.key"
+        if a.get("provider") == "custom" and old.exists() and not new.exists():
+            shutil.copyfile(old, new)
 
 
 def key_file(provider=None):

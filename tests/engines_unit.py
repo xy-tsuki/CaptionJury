@@ -18,6 +18,17 @@ c = store.load_config()
 assert c["apis"] == [{"id": "a1", "name": "", "provider": "moonshot", "url": "https://api.moonshot.cn/v1", "model": "kimi-k2"}], c["apis"]
 assert c["proof_engine"] == "agent" and c["proof_mode"] == "agent"
 
+# 旧版的自定义地址接口：密钥原来在 keys\custom.key，升级后复制成 a1 的（Codex 审查 P2）
+(store.HOME / "keys").mkdir(parents=True, exist_ok=True)
+(store.HOME / "keys" / "custom.key").write_bytes(b"blob")
+store.CONFIG.write_text(json.dumps({"proof_mode": "api", "proof_provider": "custom", "proof_url": "https://llm.example.com/v1",
+                                    "proof_model": "m"}), encoding="utf-8")
+c = store.load_config()
+assert c["apis"][0]["provider"] == "custom" and c["proof_key"] == "customa1", c
+assert store.has_key() and (store.HOME / "keys" / "customa1.key").read_bytes() == b"blob"
+store.CONFIG.write_text(json.dumps({"proof_mode": "agent", "proof_provider": "moonshot", "proof_url": "https://api.moonshot.cn/v1",
+                                    "proof_model": "kimi-k2"}), encoding="utf-8")
+
 # 按旧字段改（老代码、测试还这么写）：转成改 proof_engine 和接口
 store.save_config({"proof_mode": "api"})
 c = store.load_config()
