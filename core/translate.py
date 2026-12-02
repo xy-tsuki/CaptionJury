@@ -793,27 +793,35 @@ def _split_batch(chat, rows, out):
     return got
 
 
-def ai(chat, payload, lines=None, batch=AI_BATCH, on_batch=None):
+def ai(chat, payload, lines=None, batch=AI_BATCH, on_batch=None, check=None):
     """用校对 AI 翻译，返回 {编号: 条目}。走接口时分批并发，交给 Agent 时全文一次给完。
 
     lines 是全文 {编号: 原文}，用来给每批带上前后文。走接口时：一批失败只丢这一批，没拿到的再分小批、
     最后一句一句地翻；拆成几条的句子没给对分段的，再专门要一次分段（小模型常不按条数分）。
-    on_batch(这一批的结果) 每翻完一批调用一次。
+    on_batch(这一批的结果) 每翻完一批调用一次。check() 在每批发出前调用，用户取消时由它抛出异常：
+    还没发的批不再发（不再花钱），已经翻好的批在 on_batch 里存过了。
     """
     rows = payload["rows"]
     lines = lines or {}
     base = {k: v for k, v in payload.items() if k != "rows"}
     size = chat.batch and batch
-    out, _ = _pass(lambda c: _ai_batch(chat, base, c, lines), _cut(rows, size), on_batch)
+
+    def one(c):
+        if check:
+            check()
+        return _ai_batch(chat, base, c, lines)
+    out, _ = _pass(one, _cut(rows, size), on_batch)
     if not size:  # Agent：用户粘贴一次就够了，不再追问
         return out
     for small in (max(1, size // 4), 1):
         left = [r for r in rows if r["id"] not in out]
         if left and small < size:
             try:
-                out.update(_pass(lambda c: _ai_batch(chat, base, c, lines), _cut(left, small), on_batch)[0])
+                out.update(_pass(one, _cut(left, small), on_batch)[0])
             except BATCH_ERRORS:
                 pass
+    if check:
+        check()
     ai_parts(chat, rows, out)
     return out
 
@@ -943,6 +951,8 @@ def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, repor
             on_batch({})
             slot = "names" if target == "zh" else "names_" + target
             nm = store.get(slot) or {}
+            if check:
+                check()
             if chat.batch and len(left) > batch:  # 要分好几批时，先统一定好专有名词的译法
                 texts = [t for t in lines.values() if t]
                 nk = fingerprint("tr-names", 1, texts, {k: base.get(k) for k in ("target", "title", "outline", "glossary")},
@@ -953,7 +963,9 @@ def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, repor
             elif nm.get("target") != target:  # 只翻几句时沿用上次定好的，没有就不定了
                 nm = {}
             more = {"names": nm["items"]} if nm.get("items") else {}
-            got.update(ai(chat, dict(payload, rows=left, **more), lines, batch, on_batch))
+            got.update(ai(chat, dict(payload, rows=left, **more), lines, batch, on_batch, check))
+        if check:
+            check()
         if chat is not None and chat.batch and ai_parts(chat, payload["rows"], got):  # 沿用的结果没分好段的也补上
             save(got)
         for i in send:

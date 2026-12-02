@@ -519,3 +519,36 @@ assert T.target_of([seg(1, "很好吃", 0, 1, "zh")], "mutual") == "ja" and T.ta
 job_m["segments"][1].update(tr="很好吃", tr_st="keep", tr_by="keep", tr_src=T.fp("很好吃"))
 assert T.pick(job_m["segments"], "mutual") == [1] and T.pick(job_m["segments"], "zh") == []
 print("names ok")
+
+
+# 接口翻译时用户取消：还没发的批不再发（Codex 审查 P2）
+class Stop(Exception):
+    pass
+
+
+class CountChat(FakeChat):
+    batch = 1
+
+    def ask(self, system, payload, history=()):
+        self.asked.append(payload)
+        return {"items": [{"id": r["id"], "text": f"这是第{r['id']}句话"} for r in payload["segments"]]}, "raw"
+
+
+cc, flag = CountChat(), {"n": 0}
+
+
+def check():
+    flag["n"] += 1
+    if flag["n"] > 2:
+        raise Stop()
+
+
+job4 = {"name": "x.mp4", "lang": "ja", "segments": [seg(i, f"文{i}です", i * 2, i * 2 + 2, "ja") for i in range(1, 13)]}
+saved4 = Box()
+try:
+    T.run(job4, cfg, "zh", "proof", T.pick(job4["segments"], "zh"), chat=cc, cache=saved4.pair, check=check)
+    raise AssertionError("取消了还在翻")
+except Stop:
+    pass
+assert len(cc.asked) < 12, len(cc.asked)
+print("cancel ok")
