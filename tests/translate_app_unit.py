@@ -91,6 +91,14 @@ assert api.translate_start(jid, "zh", "stale").get("error") == "没有需要翻�
 out = api.set_translation(jid, 2, " 多谢。 ")
 assert out[0]["tr"] == "多谢。" and out[0]["tr_st"] == "user"
 
+# 翻译期间用户改了译文：写回时不盖掉（Codex 审查 P2）
+assert api.translate_start(jid, "zh", "all") == {}
+time.sleep(0.1)
+api.set_translation(jid, 2, "手改的。")
+st = wait(api)
+assert st["error"] is None, st
+assert api.job(jid)["segments"][1]["tr"] == "手改的。"
+
 # 取消
 assert api.translate_start(jid, "zh", "all") == {}
 api.translate_cancel()

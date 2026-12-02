@@ -197,6 +197,7 @@ class Translator:
 
     def _run(self, jid, target, todo, engine, cfg, fresh=False):
         job = store.load_job(jid)
+        before = self._tr_fields(job)  # 开始时各句的译文，写回时用来认出这期间用户改过的
         cfg["glossary"] = "\n".join(dict.fromkeys(deepseek.glossary(cfg) + list(job.get("terms") or [])))  # 这次转写的词库
         d = store.JOBS / jid
         cache_file = d / "ai_translate.json"
@@ -234,7 +235,7 @@ class Translator:
                 stats = translate.run(job, engines.chat_cfg(cfg, eid), target, "proof", todo, chat=chat, cache=(read, write),
                                       check=self.check, report=report, by="llm" if free else "ai",
                                       batch=translate.LLM_BATCH if free else translate.AI_BATCH, fresh=fresh)
-            self._merge(jid, job, target, meter.summary() if meter.rows else None)
+            self._merge(jid, job, target, meter.summary() if meter.rows else None, before)
             self.state["result"] = stats
         except _Stop:
             self.state["error"] = None
@@ -246,17 +247,30 @@ class Translator:
                 chat.client.close()
             self.state["running"] = False
 
-    @staticmethod
-    def _merge(jid, done, target, used=None):
-        """把译文写进最新的任务：按句子（几条的编号和原文都一样）对上才写。"""
-        fields = ("tr", "tr_by", "tr_st", "tr_src", "tr_why", "tr_whole")
+    TR_FIELDS = ("tr", "tr_by", "tr_st", "tr_src", "tr_why", "tr_whole")
+
+    @classmethod
+    def _tr_fields(cls, job):
+        """每句（几条的编号）→ 各条的译文字段。"""
+        return {tuple(s["id"] for s in g): [{k: s[k] for k in cls.TR_FIELDS if k in s} for s in g]
+                for g in translate.groups(job["segments"])}
+
+    @classmethod
+    def _merge(cls, jid, done, target, used=None, before=None):
+        """把译文写进最新的任务：按句子（几条的编号和原文都一样）对上才写。
+        before 是开始翻译时的译文：翻译期间用户在校对页改过译文的句子不写，免得盖掉手改的。"""
+        fields = cls.TR_FIELDS
         got = {}
         for g in translate.groups(done["segments"]):
             if translate.has_tr(g):
                 got[tuple(s["id"] for s in g)] = (translate.fp(translate.full_text(g)), [{k: s[k] for k in fields if k in s} for s in g])
         job = store.load_job(jid)
+        now = cls._tr_fields(job)
         for g in translate.groups(job["segments"]):
-            hit = got.get(tuple(s["id"] for s in g))
+            key = tuple(s["id"] for s in g)
+            hit = got.get(key)
+            if before is not None and now.get(key) != before.get(key):
+                continue
             if hit and hit[0] == translate.fp(translate.full_text(g)):
                 for s, f in zip(g, hit[1]):
                     for k in fields:
