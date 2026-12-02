@@ -170,6 +170,18 @@ assert len(items) == 1 and items[0]["st"] == "final" and items[0]["k"] == 1 and 
 assert items[0]["ov"] and "tr" not in items[0]
 assert sess.state["cap"] == items and sess.state["draft"] is None and sess.open_text() == ""
 assert sess.state["lag"] == 8.0
+# 碎片不单独成句：「だから」先留着（不进悬浮窗、不翻），接到下一句开头；停了 HOLD_MAX 秒没有下一句才单独定下来
+sess._on_final("だから", 23.0, 23.5, [])
+assert sess.held and not sess.held.get("ov") and len(sess.state["cap"]) == 1 and sess.open_text() == "だから"
+sess._on_final("明日は休みにしよう。", 23.6, 25.0, [])
+assert sess.held is None and sess.state["items"][-1]["text"] == "だから明日は休みにしよう。" and sess.state["items"][-1]["a"] == 23.0
+assert sess.state["cap"][-1] is sess.state["items"][-1] and len(sess.state["items"]) == 2
+sess._on_final("そう。じゃあね", 26.0, 27.0, [])  # 最后一截是碎片：前面的定下来，「じゃあね」留着
+assert [x["text"] for x in sess.state["items"]] == ["今日はいい天気ですね。", "だから明日は休みにしよう。", "そう。じゃあね"] or sess.held
+sess.n = int(40 * RATE)
+sess._flush_held()
+assert sess.held is None and all(x.get("ov") for x in sess.state["items"]), sess.state["items"]
+sess.state.update(items=[items[0]], cap=[items[0]])
 assert not sess.gpu_busy()
 
 print("live_cloud_unit: 全部通过")

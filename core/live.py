@@ -270,18 +270,37 @@ IDLE_COMMIT = 1.0
 _END_MARK = "。！？!?"
 _NONWORD = re.compile(r"[\W_]+")
 _SENT_END = re.compile(r"[^。！？!?]+[。！？!?]*")
+# 碎片不单独成句（2026-12-02 用户实测：句首句尾的语气词、一个「だから」也单独成一句，比转播间的字幕散得多）：
+# 去掉标点后不到 SHORT 个字、或者只有语气词的，句中的并进后一句（句首的语气词），最后一截先留着（held），
+# 等下一句定下来时接在它开头；停了 HOLD_MAX 秒还没有下一句才单独定下来。
+SHORT = 6
+HOLD_MAX = 3.0
+
+
+def short(text):
+    return len(_NONWORD.sub("", text or "")) < SHORT or sentences.is_filler(text or "")
 
 
 LINE_CHARS = 30  # 定稿每条最多这么多字：日语长段常常整段只有逗号没有句号，不拆的话一条几百字，悬浮窗只显示得下开头
 
 
-def revise(text, a, b):
-    """把第二遍识别的整段文字按句末标点拆成一条条，太长的再按逗号、词的分界拆，时间在 [a, b] 里按字数分摊。"""
-    parts = []
+def revise(text, a, b, keep_tail=False):
+    """把第二遍识别的整段文字按句末标点拆成一条条，太长的再按逗号、词的分界拆，时间在 [a, b] 里按字数分摊。
+    碎片（short）并进后一条；最后一截是碎片时并进前一条，keep_tail 时留着单独一条（交给调用的地方接到下一句开头）。"""
+    raw = []
     for p in _SENT_END.findall(text):
         p = p.strip()
         if p:
-            parts += [p[i:j] for i, j in subtitles.split_line(p, [None] * len(p), LINE_CHARS)]
+            raw += [p[i:j] for i, j in subtitles.split_line(p, [None] * len(p), LINE_CHARS)]
+    parts = []
+    for p in raw:
+        if parts and short(parts[-1]):
+            parts[-1] += p
+        else:
+            parts.append(p)
+    if len(parts) > 1 and short(parts[-1]) and not keep_tail:
+        last = parts.pop()
+        parts[-1] += last
     total = sum(len(p) for p in parts) or 1
     out, t = [], a
     for p in parts:
@@ -291,9 +310,9 @@ def revise(text, a, b):
     return out
 
 
-def split_timed(text, a, b, words):
+def split_timed(text, a, b, words, keep_tail=False):
     """云端定稿按句末标点拆成一条条（同 revise）；逐字时间和文字一个字一个字对得上时，每条用自己的字的时间。"""
-    out = revise(text, a, b)
+    out = revise(text, a, b, keep_tail)
     chars = [(c, w["t0"], w["t1"]) for w in words or [] for c in w["text"]]
     flat = text.replace(" ", "")
     if not chars or "".join(c for c, _, _ in chars) != flat:
@@ -361,7 +380,10 @@ class Session:
         self.revlock = threading.Lock()
         self.ai = None
         self.terms = []
+        self.info = ""  # 背景信息（谁的直播、标题、出场的人），交给 AI 层当前提，转写中也能改
         self.utt = None
+        self.held, self.held_at = None, 0.0
+        self.hlock = threading.RLock()
         self.engine = "local"  # 识别引擎：local 本机 Qwen，或 live_cloud.ENGINES 里的云端
         self.stream = None
         self.n = 0  # 已录的样本数
@@ -381,7 +403,7 @@ class Session:
         """正在用本机显卡（本机识别时和文件转写、测速互斥；云端识别不占显卡）。"""
         return self.busy() and self.engine == "local"
 
-    def start(self, sources, lang, terms=(), align=False, engine="local"):
+    def start(self, sources, lang, terms=(), align=False, engine="local", info=""):
         if self.state["phase"] in ("loading", "live", "saving"):
             raise RuntimeError("实时转写已经在运行")
         if not sources:
@@ -401,6 +423,7 @@ class Session:
         self.asr_lang = {"zh": "zh", "ja": "ja", "mix": "zh"}[lang]  # 和流水线一样：mix 用 zh，两种语言照说的写
         self.terms = list(dict.fromkeys(deepseek.glossary(cfg) + list(terms)))
         self.context = _hint(self.terms)
+        self.info = info or ""
         self.align = align
         self.sources = list(sources)
         self.stopping.clear()
@@ -409,6 +432,8 @@ class Session:
         self.pending = []  # 已切下、还没识别完的段的起点（样本），这些音频不能从缓冲里丢
         self.tent = None  # 还没定稿的暂定段覆盖的 [起点, 终点]（样本），第二遍要用这段音频
         self.utt = None  # 悬浮窗正在变长的这一句：{"it": 暂定条目, "s0": 句首样本}
+        self.held, self.held_at = None, 0.0  # 留着等下一句的碎片（见 SHORT）
+        self.hlock = threading.RLock()  # 云端时碎片由收结果的线程和录音线程两边动
         self.last_seg = 0.0  # 最近一段识别完的时刻，判断停下来多久了
         self.k = 0  # 定稿的编号（不随列表重排变），AI 修正、翻译按它对回
         self.g = 0  # 第二遍的组号
@@ -498,6 +523,8 @@ class Session:
         if self.stream:  # 云端识别：原样推上去，断句和识别都在服务端
             self.stream.feed(pcm)
             self.state["elapsed"] = self.n / RATE
+            if self.held:
+                self._flush_held()
             return
         with self.lock:
             self.buf += pcm
@@ -538,8 +565,9 @@ class Session:
                 continue
             if item == "end":
                 if self.utt:
-                    self._commit(self.utt["it"])
+                    self._commit(self.utt["it"], force=True)
                     self.utt = None
+                self._flush_held(now=True)
                 self._maybe_p2(srv, final=True)
                 return
             if item is None:  # 草稿：只在没有正式段排队时做
@@ -605,14 +633,37 @@ class Session:
             self.last_seg = time.time()
             self._maybe_p2(srv)
 
-    def _commit(self, it):
+    def _take_held(self, it):
+        """留着的碎片接到这句开头（文字稿里两条并成一条）。"""
+        h, self.held = self.held, None
+        items = self.state["items"]
+        if h is None or h is it or h not in items or h.get("ov"):
+            return
+        it.update(text=h["text"] + it["text"], a=h["a"], words=[])
+        items = [x for x in items if x is not h]
+        for n, x in enumerate(items):
+            x["i"] = n
+        self.state["items"] = items
+        self.bump()
+
+    def _hold(self, it):
+        self.held = it
+        self.held_at = self.n / RATE
+
+    def _commit(self, it, force=False):
         """这句定下来了：进悬浮窗的字幕流（只追加，之后不再变），叫翻译线来翻（只翻一次）。
         一次定下来的常是连着说的两三句（实测最长 70 多字），按句末标点拆成一条条（太长的再拆，同 revise），
-        在文字稿里也换成拆开的几条，每条各自翻译，悬浮窗一块一句。"""
+        在文字稿里也换成拆开的几条，每条各自翻译，悬浮窗一块一句。碎片先留着接到下一句开头（见 SHORT）；
+        force 时不再留（停了 HOLD_MAX 秒、或结束）。"""
         if it.get("ov") or not it.get("text"):
             return
-        parts = revise(it["text"], it["a"], it["b"])
-        if len(parts) > 1 and it in self.state["items"]:
+        self._take_held(it)
+        if not force and short(it["text"]):
+            self._hold(it)
+            return
+        parts = revise(it["text"], it["a"], it["b"], keep_tail=not force)
+        tail = parts.pop() if not force and len(parts) > 1 and short(parts[-1]["text"]) else None
+        if (len(parts) > 1 or tail) and it in self.state["items"]:
             i = self.state["items"].index(it)
             new = []
             for n, x in enumerate(parts):
@@ -623,7 +674,12 @@ class Session:
                     it.update(text=x["text"], b=x["b"], words=[])
                     x = it
                 new.append(x)
-            items = self.state["items"][:i] + new + self.state["items"][i + 1:]
+            rest = []
+            if tail:
+                self.k += 1
+                rest = [dict(tail, k=self.k, st="tent", g=it.get("g"))]
+                self._hold(rest[0])
+            items = self.state["items"][:i] + new + rest + self.state["items"][i + 1:]
             for n, x in enumerate(items):
                 x["i"] = n
             self.state["items"] = items
@@ -637,16 +693,29 @@ class Session:
             self.ai.wakes["tr"].set()
 
     def _idle_commit(self):
-        """停下来 IDLE_COMMIT 秒、没有排队的段：正在变长的这句定下来（之后再说就另起一行）。"""
+        """停下来 IDLE_COMMIT 秒、没有排队的段：正在变长的这句定下来（之后再说就另起一行）。
+        留着的碎片停了 HOLD_MAX 秒还没有下一句，单独定下来。"""
         u = self.utt
         if u and self.q.empty() and not self.pending and self.n / RATE - u["it"]["b"] >= IDLE_COMMIT:
             self._commit(u["it"])
             self.utt = None
+        self._flush_held()
+
+    def _flush_held(self, now=False):
+        with self.hlock:
+            self._flush_held_locked(now)
+
+    def _flush_held_locked(self, now):
+        h = self.held
+        if h and (now or (not self.utt and self.n / RATE - max(h["b"], self.held_at) >= HOLD_MAX)):
+            self._commit(h, force=True)
 
     def open_text(self):
         """悬浮窗最下面灰色的那行：还没定下来的这句加上正在说的草稿。"""
         u, d = self.utt, self.state["draft"]
-        parts = [u["it"]["text"]] if u and not u["it"].get("ov") else []
+        h = self.held
+        parts = [h["text"]] if h and not h.get("ov") and not (u and u["it"] is h) else []
+        parts += [u["it"]["text"]] if u and not u["it"].get("ov") else []
         if d and d.get("text"):
             parts.append(d["text"])
         return "".join(parts)
@@ -667,15 +736,30 @@ class Session:
         """服务端说完一句：按句末标点拆开直接定稿（云端模型本身带上下文，不做第二遍）。"""
         if sentences.is_filler(text):
             return
+        with self.hlock:
+            self._final_locked(text, a, b, words)
+
+    def _final_locked(self, text, a, b, words):
         self.state["draft"] = None
-        new = split_timed(text, a, b, words)
-        self.g += 1
+        h, self.held = self.held, None
         items = self.state["items"]
-        for x in new:
+        if h is not None and h in items and not h.get("ov"):  # 上一句留下的碎片接在开头（逐字时间对不上了，按字数分）
+            text, a, words = h["text"] + text, h["a"], None
+            items = [x for x in items if x is not h]
+        new = split_timed(text, a, b, words, keep_tail=True)
+        tail = new.pop() if short(new[-1]["text"]) else None
+        self.g += 1
+        for x in new + ([tail] if tail else []):
             self.k += 1
-            x.update(k=self.k, g=self.g, i=len(items), ov=True)  # 服务端说完的一句就是定下来的
+            x.update(k=self.k, g=self.g, ov=x is not tail)  # 服务端说完的一句就是定下来的（碎片除外）
             items = items + [x]
+        for n, x in enumerate(items):
+            x["i"] = n
         self.state["items"] = items
+        if tail:
+            tail["st"] = "tent"
+            self._hold(tail)
+        self.bump()
         self.state["cap"] = (self.state["cap"] + new)[-20:]
         self.state["lag"] = round(max(0.0, self.n / RATE - b), 2)
         if self.ai:
@@ -720,6 +804,16 @@ class Session:
             return
         items = self.state["items"]
         old = [x for x in items if x["st"] == "tent" and x["a"] >= s0 / RATE - 0.01]
+        if self.ai and self.ai.acc_on():
+            # 开了定稿 AI 时不做第二遍：AI 每来一句就结合上下文改上一句，比第二遍（晚 12–25 秒）快得多；
+            # 第二遍换掉条目会和 AI 正在改的那几句冲突。定下来的就地标成定稿，不换条目、不重新编号
+            for x in old:
+                if x.get("ov"):
+                    x["st"] = "final"
+            with self.lock:
+                self.tent = None
+            self.bump()
+            return
         keep = [x for x in items if x not in old]
         if len(old) <= 1:  # 只有一段：第二遍和第一遍听的是同一段音频，直接定稿
             text = None
@@ -782,6 +876,7 @@ class Session:
                 if self.ai:
                     e = live_cloud.ENGINES[self.engine]
                     self.ai.meter.add_audio(e["key"], e["model"], "asr", self.stream.seconds(), {})
+                self._flush_held(now=True)
             else:
                 with self.lock:
                     for kind, s0, s1 in self.seg.flush():

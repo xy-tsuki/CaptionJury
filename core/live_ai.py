@@ -9,7 +9,7 @@ free:<服务商>、免费翻译接口 google / microsoft / baidu）。
 用户的目标是每 5000 字的转写加翻译加校对总共 1 元左右，所以分成快、准两层：
 - 快（tr 线，fast）：暂定段和草稿的译文，给悬浮窗看。默认用免费的谷歌 / 微软 / 百度或免费大模型；
   选了付费接口时不翻草稿。不再单独发改原文的请求。
-- 准（fix 线，acc）：定稿攒够 FIN_SEC 秒（或最早一句等了 FIX_WAIT 秒、或结束时）交给 AI，一个请求同时改正原文
+- 准（fix 线，acc）：一句定下来后，等下一句也定下来（或等了 FIX_NEXT 秒、或结束时）交给 AI，一个请求同时改正原文
   （开了修正时）和翻译，替换快的那层的译文。请求里不变的部分放前面（提示词、词库、已经定好的上文，上文只往后加），
   DeepSeek 按前缀命中缓存，命中部分只收约五十分之一的钱。
 - 纪要（sum 线）：先攒 SUM_FIRST 秒出第一版，之后每 SUM_SEC 秒按整份文字稿重写一份多层级 Markdown 大纲
@@ -33,8 +33,10 @@ CONF = {"fix": False, "summary": False, "tr": "", "fast": "google", "acc": "", "
 TR_LANGS = {"zh": "简体中文", "ja": "日语", "en": "英语"}
 BAIDU_KEY = engines.BAIDU_KEY
 
-FIN_SEC = 20.0  # 定稿攒够这么多秒交给 AI 修正和翻译（越短，准的译文换上来越早，请求也越多）
-FIX_WAIT = 45.0  # 最早一句没处理的等了这么久（按录音时间）也交
+# 定稿：一句定下来（进了悬浮窗）以后，等下一句也定下来，就结合上下文改上一句、给准的译文（2026-12-02 用户实测：
+# 以前攒够 20 秒才交一批，改完早滚出悬浮窗了）。最新一句等了 FIX_NEXT 秒还没有下一句，也交。
+# 请求同时只有一个，上一个没回来时新定下来的几句攒着下次一起交。
+FIX_NEXT = 6.0
 FIX_MAX = 20  # 一次最多这么多句
 CTX_MAX = 6000  # 定稿请求带的上文超过这么多字时，只留最近 CTX_KEEP 字（换一次前缀，之后又能命中缓存）
 CTX_KEEP = 2500
@@ -65,6 +67,7 @@ LANE_NAME = {"tr": "翻译", "fix": "定稿", "sum": "纪要"}
 BEFORE = 2  # 只修正不翻译时带上前面几句作上下文
 TR_BEFORE = 8  # 快的那层用 AI 翻译时带前面几句的原文和译文
 TERMS_FIX = 60  # 最多带多少个词库词
+INFO_MAX = 600  # 背景信息最多给几个字
 
 _PUNCT = re.compile(r"[\s\W_]+", re.UNICODE)
 
@@ -190,7 +193,7 @@ def _mmss(t):
 
 # 提示词尽量短：免费小模型输入越长越慢；修正只要求输出改了的句子
 FIX_SYS = """给实时语音识别（Qwen3-ASR，中文/日语/混说）的字幕改错。
-输入：terms 词库（专有名词以它为准）；before 前文（不输出）；lines 要检查的句子；first_pass 同段第一遍识别（和 lines 不同处常是错处）。
+输入：info 背景信息（谁的直播、标题、出场的人，用来推断专有名词）；terms 词库（专有名词以它为准）；before 前文（不输出）；lines 要检查的句子；first_pass 同段第一遍识别（和 lines 不同处常是错处）。
 只改有把握的识别错误：同音近音字、专有名词、明显漏字多字、日语汉字假名写错。不润色、不改语气词、不改标点、不合并拆分。没把握就不改。
 只回复 JSON：{"items": [{"k": 编号, "text": "改后整句", "reason": "很短的原因"}]}，只列改了的，没有就 {"items": []}。"""
 
@@ -200,6 +203,7 @@ FIX_SYS = """给实时语音识别（Qwen3-ASR，中文/日语/混说）的字�
 # 输入是纯文本，不变的部分在前：词库、上文（只往后加）；每批变的 first_pass 和 lines 在最后，前面的部分能命中缓存。
 FIN_SYS = """你是直播、会议字幕的校对兼翻译。字幕来自语音识别（中文 / 日语 / 中日混说），常有同音错字、专有名词写错。
 输入是纯文本，分几段：
+- info：背景信息（谁的直播或会议、标题、出场的人等），用来推断话题和专有名词，不要输出。
 - terms：词库，专有名词以它为准。
 - context：前面已经定好的字幕（「原文 => 译文」），只用来理解话题和专有名词，不要输出。
 - first_pass：同一段话第一遍识别的写法，和 lines 不同的地方多半是识别错处。
@@ -212,9 +216,9 @@ FIN_FIX = """- src：改正后的原文。只改有把握的识别错误：同�
 """
 
 
-def fin_user(terms, ctx, first_pass, lines):
-    """定稿请求的输入：不变的在前（词库、上文），变的在后。"""
-    out = []
+def fin_user(terms, ctx, first_pass, lines, info=""):
+    """定稿请求的输入：不变的在前（背景信息、词库、上文），变的在后。"""
+    out = ["info：" + info] if info else []
     if terms:
         out.append("terms：" + "、".join(terms))
     out.append("context：")
@@ -230,16 +234,16 @@ def fin_user(terms, ctx, first_pass, lines):
 # 实时翻译走这个：只要译文、纯文本一行一句。同一句 DeepSeek 中位 1.26 秒，上面那种 JSON 带原文的 1.95 秒
 # （2026-12-01 各 36 次实测）。快的那层用 AI 时走这个；改原文交给定稿线（FIN_SYS）。
 TR_FAST = """你是直播同传字幕员，把语音识别结果实时译成{lang}字幕。
-before 是前面几句（原文 => 已给出的译文），lines 是刚识别出的句子（可能只是半句），每行开头是编号。
+info 是背景信息（谁的直播、标题、出场的人），before 是前面几句（原文 => 已给出的译文），lines 是刚识别出的句子（可能只是半句），每行开头是编号。
 - 识别常有同音错字、专有名词写错：结合前文推断原意；游戏名、作品名、店名、人名用通行的译名，terms 里有的按 terms。
 - 译文口语、自然、简洁，像人工校对过的字幕，标点完整；半句就译半句，不要提前写下一句的意思，也不要重复前文已译的内容。
 每句输出一行「编号|译文」，不要别的文字；只有语气词、或原文已经是{lang}时，竖线后面留空。"""
 _TR_LINE = re.compile(r"^\s*(\d+)\s*[|｜]\s?(.*)$")
 
 
-def tr_user(terms, before, lines):
-    """TR_FAST 的输入：纯文本，比 JSON 短。"""
-    out = []
+def tr_user(terms, before, lines, info=""):
+    """TR_FAST 的输入：纯文本，比 JSON 短。背景信息放最前面，不变，能命中缓存。"""
+    out = ["info：" + info] if info else []
     if terms:
         out.append("terms：" + "、".join(terms))
     out.append("before：")
@@ -263,6 +267,7 @@ def tr_parse(reply, ks):
 
 SUM_SYS = """你在给一场正在进行的会议（或直播、课程、讲座、访谈）写实时纪要，用{lang}写，给正在听的人随时回顾用。
 输入：
+- info 是用户给的背景信息（谁的直播或会议、标题、出场的人等），用来认出话题和专有名词；
 - transcript 是语音识别的文字稿（每行开头 [分:秒]）。会有同音错字：遇到说不通的词，先按读音推断原词
   （例：讲天气反常却写成「以上気象」，按读音和上下文应为「異常気象」）；推断不出就不写这一点，
   不要按字面硬解释，也不要写成另一件说得通的事。terms 是词库，写法以它为准。
@@ -435,6 +440,10 @@ class LiveAI:
     def wake(self):
         for e in self.wakes.values():
             e.set()
+
+    def info(self):
+        """用户在实时页填的背景信息（谁的直播、标题、出场的人），转写中也能改。"""
+        return (getattr(self.s, "info", "") or "").strip()[:INFO_MAX]
 
     def set_conf(self, c):
         old = self.conf
@@ -687,7 +696,7 @@ class LiveAI:
             before = [{"text": x["text"], "tr": x.get("tr", "")} for x in items[max(0, i - TR_BEFORE):i]]
             terms = [t for t in self.s.terms if t in text][:20]
             chat = self._chat("tr")
-            user = tr_user(terms, before, ask)
+            user = tr_user(terms, before, ask, self.info())
             reply = self._timed("tr", lambda: chat.text(TR_FAST.format(lang=TR_LANGS[lang]), user))
             got.update(tr_parse(reply, [x["k"] for x in ask]))
         elif ask:
@@ -718,20 +727,20 @@ class LiveAI:
     def step_fix(self, ending=False):
         if not self.acc_on() or self._cool("fix", ending):
             return False
-        finals = [x for x in self.s.state["items"] if x.get("st") == "final"]
+        # 定下来的句子：进了悬浮窗的（ov；云端的定稿都是），或者没有 ov 标记的定稿（第二遍的结果）
+        finals = [x for x in self.s.state["items"] if x.get("ov") or (x.get("st") == "final" and "ov" not in x)]
         todo = [x for x in finals if not x.get("ai_ok")]
+        now = self.s.state.get("elapsed") or (finals[-1]["b"] if finals else 0)
+        if todo and not ending and todo[-1] is finals[-1] and now - todo[-1]["b"] < FIX_NEXT:
+            todo = todo[:-1]  # 最新一句等下一句定下来再一起看（有下文才好改）
         if not todo:
             return False
-        span = sum(x["b"] - x["a"] for x in todo)
-        now = self.s.state.get("elapsed") or finals[-1]["b"]
-        if ending or span >= FIN_SEC or now - todo[0]["a"] >= FIX_WAIT:
-            todo = todo[:FIX_MAX]
-            if self.conf["tr"] in TR_LANGS:
-                self.final(finals, todo)
-            else:
-                self.fix(finals, todo)
-            return True
-        return False
+        todo = todo[:FIX_MAX]
+        if self.conf["tr"] in TR_LANGS:
+            self.final(finals, todo)
+        else:
+            self.fix(finals, todo)
+        return True
 
     def _context(self):
         """定稿请求的上文：超过 CTX_MAX 字时一次去掉前面一大截（之后几次请求的前缀又一样了）。"""
@@ -749,7 +758,7 @@ class LiveAI:
         groups = sorted({x.get("g") for x in todo} - {None})
         system = FIN_SYS.format(fix=FIN_FIX if fix else "", tr_of="改正后的原文" if fix else "原文", lang=TR_LANGS[lang],
                                 src='"src": "改正后的原文", ' if fix else "")
-        user = fin_user(self.s.terms[:TERMS_FIX], self._context(), [self.p1[g] for g in groups if g in self.p1], todo)
+        user = fin_user(self.s.terms[:TERMS_FIX], self._context(), [self.p1[g] for g in groups if g in self.p1], todo, self.info())
         chat = self._chat("final")
         reply = self._timed("fix", lambda: chat.ask_text(system, user))
         by_k = {x["k"]: x for x in todo}
@@ -779,7 +788,7 @@ class LiveAI:
         """只修正、不翻译时：只要改了的句子。"""
         groups = {x.get("g") for x in todo} - {None}
         i = finals.index(todo[0])
-        payload = {"terms": self.s.terms[:TERMS_FIX], "before": [x["text"] for x in finals[max(0, i - BEFORE):i]],
+        payload = {"info": self.info(), "terms": self.s.terms[:TERMS_FIX], "before": [x["text"] for x in finals[max(0, i - BEFORE):i]],
                    "lines": [{"k": x["k"], "text": x["text"]} for x in todo],
                    "first_pass": [self.p1[g] for g in sorted(groups) if g in self.p1]}
         reply = self._ask("fix", "fix", FIX_SYS, payload)
@@ -836,7 +845,7 @@ class LiveAI:
         text = "\n".join(rows)
         # 顺序：词库、文字稿（只往后加）在前，会变的 names、上一版纪要和导图在后，前面的部分能命中缓存。
         # 上一版导图每次都给（以前只在文字稿太长时给）：让它沿用一级分支，不然导图每两分钟换一次结构（2026-12-02 讲座实测）
-        payload = {"terms": self.s.terms[:40], "transcript": text, "names": old.get("names") or {},
+        payload = {"info": self.info(), "terms": self.s.terms[:40], "transcript": text, "names": old.get("names") or {},
                    "frozen": "\n\n".join(b for _, b in frozen), "previous": prev, "previous_map": old.get("map") or ""}
         try:
             reply = self._ask("sum", "sum", SUM_SYS.format(lang=lang, budget=SUM_BUDGET), payload)

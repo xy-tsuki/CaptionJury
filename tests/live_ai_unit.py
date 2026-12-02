@@ -14,7 +14,6 @@ sys.stdout.reconfigure(encoding="utf-8")
 from core import deepseek, live_ai  # noqa: E402
 from core.live_ai import LiveAI, accept_fix, check_map, check_md, check_names, summary_md  # noqa: E402
 live_ai.MT_GAP = 0  # 测试里不用隔开请求
-live_ai.FIN_SEC, live_ai.FIX_WAIT = 8.0, 15.0  # 下面的定稿用例按这两个数写的
 API, FREE = "api:a1", "free:zhipu"
 
 # ---------- 修正是否采用 ----------
@@ -164,15 +163,18 @@ sess, ai, chat, mt = make({})
 sess.add(0, 5, "大家好")
 assert not ai.step(True) and not chat.calls and not mt.calls
 
-# 只修正（不翻译）：攒够 FIN_SEC 秒才交；暂定段不修正；结束时剩下的也交；没选 AI 时不修正
+# 只修正（不翻译）：下一句定下来了才改上一句（最新一句等 FIX_NEXT 秒）；还没定下来的不修正；结束时剩下的也交；没选 AI 时不修正
 sess, ai, chat, mt = make({"fix": True})
 sess.add(0, 21, "今日はジャンルの話です")
 assert not ai.step(True) and not chat.calls  # 没选定稿用哪个 AI
+live_ai.FIX_NEXT = 6.0
 sess, ai, chat, mt = make({"fix": True, "acc": API})
 sess.add(0, 5, "今日はジャンルの話です")
-assert not ai.step_fix()  # 才 5 秒
+assert not ai.step_fix()  # 只有一句，还没有下文
 sess.add(5, 9, "雑誌の話もします")
-sess.add(9, 30, "暂定的不修正", st="tent")
+sess.add(9, 30, "还没定下来的不修正", st="tent")
+sess.state["items"][-1]["ov"] = False
+sess.state["elapsed"] = 30
 assert ai.step_fix() and len(chat.calls) == 1 and [x["k"] for x in chat.calls[0][1]["lines"]] == [1, 2]
 it = sess.state["items"][0]
 assert it["text"] == "今日はジャーナルの話です" and it["asr"] == "今日はジャンルの話です" and it["ai"] == "fix", it
@@ -180,7 +182,8 @@ assert sess.state["ai"]["fixed"] == 1 and sess.state["rev"] == 1 and "ai_ok" not
 assert chat.calls[0][1]["terms"] == ["ジャーナル"] and ai.seen == [API]
 assert not ai.step_fix()  # 都修正过了
 sess.add(30, 33, "最後にジャンル")
-assert not ai.step_fix() and ai.step_fix(ending=True)  # 结束时不够秒数也交
+assert not ai.step_fix() and ai.step_fix(ending=True)  # 最新一句等下一句；结束时直接交
+live_ai.FIX_NEXT = 0.0  # 下面的用例不等下文
 assert sess.state["items"][-1]["text"] == "最後にジャーナル" and "fix" in sess.state["ai"]["secs"]
 
 # 定稿（修正 + 翻译一个请求）：改正原文、换上准的译文；改动太大的不采用；第一遍写法和上文都带上
@@ -189,6 +192,7 @@ ai.p1[1] = "リュガゴって何"
 sess.add(0, 4, "リュガゴって何シリーズまであるんだ")
 sess.add(4, 9, "乱改这一句")
 sess.state["items"][0].update(tr="按字数分来的", tr_tmp=True, tr_lang="zh")
+sess.state["elapsed"] = 20  # 最新一句也等够了 FIX_NEXT 秒
 assert ai.step_fix() and chat.calls[0][0] == "final" and not mt.calls
 a, b = sess.state["items"]
 assert a["text"] == "龍が如くって何シリーズまであるんだ" and a["asr"] == "リュガゴって何シリーズまであるんだ" and a["ai"] == "fix", a
@@ -341,7 +345,7 @@ assert sess.state["summary"]["upto"] == 31 and "- 实验结果" in sess.state["s
 assert sess.state["summary"]["map"].startswith("# 中心1") and chat.calls[-1][1]["previous_map"] == ""
 assert sess.state["summary"]["names"] == {"バーク": "伯克"} and chat.calls[-1][1]["names"] == {}
 assert chat.calls[-1][1]["transcript"] == "[00:00] 开场\n[00:15] 实验结果" and chat.calls[-1][1]["previous"] == ""
-assert list(chat.calls[-1][1])[:2] == ["terms", "transcript"]  # 文字稿在上一版纪要前面：前缀一样，能命中缓存
+assert list(chat.calls[-1][1])[:3] == ["info", "terms", "transcript"]  # 文字稿在上一版纪要前面：前缀一样，能命中缓存
 sess.add(31, 60, "讨论")
 assert not ai.step_sum()
 assert check_names({"names": {" バーク ": "伯克", "x": 1, "": "空"}}) == {"バーク": "伯克"} and check_names({"names": []}) is None
@@ -490,6 +494,7 @@ class Slow(FakeChat):
 
 
 slow = Slow()
+live_ai.FIX_NEXT = 99.0  # 这里只看翻译线不被纪要挡住，定稿线先不动
 sess, ai, chat, mt = make({"tr": "zh", "summary": True, "acc": API}, chat=slow)
 sess.add(0, 25, "一句话", st="tent")
 ai.start()
@@ -619,3 +624,10 @@ assert live_ai.FREE_LLM is translate.FREE_LLM
 assert live_ai.key_of({"k": "3"}) == 3 and live_ai.key_of({"k": 3}) == 3 and live_ai.key_of({"k": "x"}) is None and live_ai.key_of("3") is None
 
 print("live_ai_unit: 全部通过")
+
+# 背景信息：放在定稿、即时译文输入的最前面（不变，能命中缓存），空的时候不写
+u = live_ai.fin_user(["湊あくあ"], [], [], [{"k": 1, "text": "こんにちは"}], "湊あくあ的直播，标题：雑談")
+assert u.splitlines()[0] == "info：湊あくあ的直播，标题：雑談", u
+assert live_ai.fin_user([], [], [], [{"k": 1, "text": "a"}]).splitlines()[0] == "context："
+assert live_ai.tr_user([], [], [{"k": 1, "text": "a"}], "会议").splitlines()[0] == "info：会议"
+print("背景信息 ok")

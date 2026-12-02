@@ -1027,21 +1027,42 @@ class Api:
         except Exception as e:  # 没装录音库、或者音频服务出错
             return {"mic": [], "loop": [], "error": f"读不到录音设备：{e}"}
 
-    def live_start(self, sources, lang, terms="", engine="local"):
+    def live_start(self, sources, lang, terms="", engine="local", info=""):
         """engine 是识别引擎：local（本机 Qwen，占显卡）或云端（live_cloud.ENGINES，不占显卡，可以和文件转写同时跑）。"""
         if engine == "local" and self._queue.state["running"]:
             return {"error": "有任务正在转写，结束后再开始实时转写（两边会抢显卡）；也可以改用云端识别"}
         if engine == "local" and self._bench.state["running"]:
             return {"error": "正在测速，结束后再开始实时转写"}
-        store.save_config({"live": store.load_config().get("live", {}) | {"sources": sources, "lang": lang, "engine": engine}})
+        store.save_config({"live": store.load_config().get("live", {}) | {"sources": sources, "lang": lang, "engine": engine, "info": info or ""}})
         try:
-            self._live.start([int(x) for x in sources], lang, deepseek.clean_terms(terms), engine=engine)
+            self._live.start([int(x) for x in sources], lang, deepseek.clean_terms(terms), engine=engine, info=info or "")
         except RuntimeError as e:
             return {"error": str(e)}
         return {}
 
     def live_stop(self):
         self._live.stop()
+
+    def live_info(self, info):
+        """改背景信息（谁的直播、标题、出场的人），转写中改了下一次请求就用。"""
+        self._live.info = info or ""
+        store.save_config({"live": store.load_config().get("live", {}) | {"info": info or ""}})
+        return {"ok": True}
+
+    def live_make_terms(self, info, lang):
+        """按背景信息让 AI 生成词库：用实时的定稿 AI（没有就用纪要的、快的那层的 AI），都没选时用校对 AI。"""
+        cfg = store.load_config()
+        if not (info or "").strip():
+            return {"error": "先在背景信息里写上是谁的直播、标题、会出现的人"}
+        c = live_ai.conf(cfg)
+        eid = c.get("acc") or c.get("sum_eng") or (c.get("fast") if c.get("fast") not in engines.MT else "") or cfg.get("proof_engine") or ""
+        if not eid or eid == "agent":
+            return {"error": "还没有能用的 AI：在右侧实时 AI 里选一个定稿用的 AI，或者在设置里加一个接口"}
+        try:
+            with engines.make_chat(cfg, eid, 180) as chat:
+                return {"terms": deepseek.make_terms(chat, {"topic": info, "field": "", "people": "", "lang": lang, "files": []})}
+        except Exception as e:
+            return {"error": str(e)[:200]}
 
     def live_sources(self, sources):
         """转写中换音源（勾选麦克风 / 系统声音、换设备）。"""

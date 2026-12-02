@@ -149,7 +149,11 @@ assert len(got) == 2 and got[1][0] > got[0][1] + 3, got
 
 # ---------- 第二遍识别（定稿） ----------
 got = live.revise("今日はいい天気です。散歩に行きましょう！はい", 10.0, 20.0)
-assert [x["text"] for x in got] == ["今日はいい天気です。", "散歩に行きましょう！", "はい"], got
+assert [x["text"] for x in got] == ["今日はいい天気です。", "散歩に行きましょう！はい"], got  # 碎片并进前一条
+got2 = live.revise("今日はいい天気です。散歩に行きましょう！はい", 10.0, 20.0, keep_tail=True)
+assert [x["text"] for x in got2] == ["今日はいい天気です。", "散歩に行きましょう！", "はい"], got2  # 留给下一句
+assert [x["text"] for x in live.revise("うん。だから、明日は休みにしようと思う。", 0, 5)] == ["うん。だから、明日は休みにしようと思う。"]
+assert live.short("だから") and live.short("えっと。") and not live.short("明日は休みにしよう")
 assert got[0]["a"] == 10.0 and got[-1]["b"] == 20.0 and all(x["st"] == "final" for x in got)
 assert all(a["b"] == b["a"] for a, b in zip(got, got[1:]))  # 按字数分摊，首尾相接
 

@@ -13,6 +13,7 @@ async function renderLive() {
   const saved = (S.cfg && S.cfg.live) || {};
   if (!LV.style) LV.style = Object.assign({ size: 30, opacity: 0.6 }, saved.style || {});
   if (!LV.lang) LV.lang = saved.lang || S.lang || 'mix';
+  if (LV.info == null) LV.info = saved.info || '';
   if (!LV.src) {
     const keep = (saved.sources || []).map(Number);
     const pick = (list) => (list.find((d) => keep.includes(d.index)) || list.find((d) => d.default) || list[0] || {}).index;
@@ -49,9 +50,12 @@ async function renderLive() {
         <div class="m-sec"><span class="lbl">识别语言</span><div class="seg" role="group" aria-label="识别语言">${langs}</div></div>
         <div class="m-sec"><span class="lbl">识别引擎</span><div class="seg" role="group" aria-label="识别引擎">${LV.ai.asr.map((e) => `<button type="button" class="${LV.engine === e.id ? 'on' : ''}" aria-pressed="${LV.engine === e.id}" data-leng="${e.id}" ${e.ready ? '' : 'data-nokey="1"'}>${esc(e.label)}</button>`).join('')}</div>
           <span class="faint small" id="lvengnote"></span></div>
+        <div class="m-sec"><label class="lbl" for="lvinfo">背景信息</label>
+          <textarea class="field terms" id="lvinfo" rows="2" placeholder="谁的直播 / 会议、标题、会出现的人……&#10;交给实时 AI（译文、定稿、纪要）当前提，专有名词更准；转写中也能改。">${esc(LV.info)}</textarea>
+        </div>
         <div class="m-sec"><label class="lbl" for="lvterms">词库</label>
           <textarea class="field terms" id="lvterms" rows="3" placeholder="每行一个词：人名、项目名、术语……&#10;开始前定好，作为识别的提示（本机 Qwen 和云端都用）；设置里的术语表照常使用。">${esc(LV.terms)}</textarea>
-          <div class="t-bar"><button class="btn sm" type="button" id="lvimp">导入词库</button><button class="btn sm" type="button" id="lvcopy">用新建页的词库</button></div>
+          <div class="t-bar"><button class="btn sm" type="button" id="lvimp">导入词库</button><button class="btn sm" type="button" id="lvcopy">用新建页的词库</button><button class="btn sm" type="button" id="lvgen">按背景信息让 AI 生成</button></div>
         </div>
         <div class="m-sec" id="lvai"></div>
         <div class="m-sec"><span class="lbl">悬浮字幕</span>
@@ -123,6 +127,25 @@ function bindLive() {
     LV.terms = [LV.terms.trim(), r.text.trim()].filter(Boolean).join('\n');
     $('#lvterms').value = LV.terms;
   };
+  let infoT = null;
+  const NL = String.fromCharCode(10);
+  $('#lvinfo').oninput = () => {
+    LV.info = $('#lvinfo').value;
+    clearTimeout(infoT); infoT = setTimeout(() => api().live_info(LV.info), 600);  // 停手再存，转写中下一次 AI 请求就用
+  };
+  $('#lvgen').onclick = async () => {
+    const b = $('#lvgen');
+    b.disabled = true; b.textContent = '正在生成…';
+    try {
+      const r = await api().live_make_terms(LV.info, LV.lang);
+      if (r.error) return toast(r.error);
+      const have = new Set(LV.terms.split(/\r?\n/).map((x) => x.trim()).filter(Boolean));
+      const add = r.terms.filter((t) => !have.has(t));
+      LV.terms = [LV.terms.trim(), ...add].filter(Boolean).join(NL);
+      $('#lvterms').value = LV.terms;
+      toast(add.length ? `加了 ${add.length} 个词，看一眼再开始` : '没有新的词');
+    } finally { b.disabled = false; b.textContent = '按背景信息让 AI 生成'; }
+  };
   $('#lvcopy').onclick = () => {
     if (!S.terms.trim()) return toast('新建页的词库是空的');
     LV.terms = S.terms; $('#lvterms').value = LV.terms;
@@ -172,16 +195,17 @@ function drawGo() {
     }
   }
   $$('.m-form input, .m-form select, .m-form textarea, .m-form .seg button').forEach((el) => {
-    if (['lvov', 'lvsize', 'lvop', 'lvovtr', 'lvtrs'].includes(el.id) || el.dataset.lvlines || el.closest('#lvai')) return;  // 悬浮窗和 AI 随时可以调
+    if (['lvov', 'lvsize', 'lvop', 'lvovtr', 'lvtrs', 'lvinfo'].includes(el.id) || el.dataset.lvlines || el.closest('#lvai')) return;  // 悬浮窗和 AI 随时可以调
     const src = ['lvmic', 'lvloop', 'lvmicdev', 'lvloopdev'].includes(el.id);  // 音源在转写中也能换，加载和保存时不行
     el.disabled = (src ? busy && LV.phase !== 'live' : busy) || (el.id === 'lvmic' && !LV.devs.mic.length) || (el.id === 'lvloop' && !LV.devs.loop.length);
   });
 }
 
 async function startLive() {
-  const r = await api().live_start(liveSources().map(String), LV.lang, LV.terms, LV.engine);
+  const r = await api().live_start(liveSources().map(String), LV.lang, LV.terms, LV.engine, LV.info);
   if (r.error) return toast(r.error);
   LV.items = []; LV.since = 0; LV.rev = null; LV.follow = true;
+  LV.summary = null; LV.srev = null; drawSum();  // 新开一段：上一段的要点和导图马上清掉，不等新纪要来覆盖
   $('#lvtext').innerHTML = '';
   if (!LV.overlay) { LV.overlay = await api().live_overlay(true); $('#lvov').checked = LV.overlay; }
   pollLive();
