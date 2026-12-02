@@ -8,7 +8,7 @@ place() 是纯函数，单元测试直接用；其余函数调 Windows 接口。
 import ctypes
 from ctypes import wintypes
 
-SIZE = (960, 150)  # 第一次打开时的大小（按 100% 缩放算，乘上所在屏幕的缩放）
+SIZE = (960, 240)  # 第一次打开时的大小（放得下两句加译文、再加正在说的那行）（按 100% 缩放算，乘上所在屏幕的缩放）
 BOTTOM = 60  # 第一次打开时离任务栏多远
 
 
@@ -65,3 +65,11 @@ def set_rect(hwnd, rect):
     l, t, r, b = rect
     SWP_NOZORDER, SWP_NOACTIVATE = 0x0004, 0x0010
     ctypes.windll.user32.SetWindowPos(hwnd, None, l, t, r - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE)
+
+
+def reshow(hwnd):
+    """改完大小后让透明窗口重新透明：pywebview 的透明窗口一改大小，窗体会画上自己的灰色底，整块变成不透明
+    （2026-12-02 用户反馈；读像素确认：改大小后各点都变成红色叠灰底的同一个颜色）。隐藏再不激活地显示一次就恢复，
+    不抢焦点、置顶不变（试过把窗体底色设成透明、在界面线程里 Hide/Show，前者没用，后者会激活窗口）。"""
+    ctypes.windll.user32.ShowWindow(hwnd, 0)  # SW_HIDE
+    ctypes.windll.user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE

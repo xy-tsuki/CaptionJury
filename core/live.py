@@ -28,7 +28,7 @@ from .pipeline import _echoes, _hint
 NO_WINDOW = 0x08000000
 READY_TIMEOUT = 180  # 秒；模型第一次加载可能很慢（Qwen 0.6B 实测第一次要近 2 分钟）
 REC_DIR = store.REC_DIR
-STYLE = {"size": 30, "opacity": 0.6, "lines": 2, "tr": True, "tr_scale": 0.8}  # 悬浮窗的默认字号（像素）、底色不透明度、显示几行（1–3）、有译文时显示译文、译文字号是原文的几倍
+STYLE = {"size": 30, "opacity": 0.6, "lines": 2, "tr": True, "tr_scale": 0.8}  # 悬浮窗的默认字号（像素）、背景不透明度、显示几条定下来的句子（1–3）、有译文时显示译文、译文字号是原文的几倍
 
 
 def style(cfg):
@@ -263,6 +263,12 @@ P2_KEEP = 0.6  # 第二遍的字数不到第一遍的这个比例时，多半是
 # 切成两半、各自缺上下文；2026-12-01 用直播录音重放，暂定段读音字错率从 10.2% 降到 8.3%（定稿 7.1%）。
 UTT_MAX = 12.0  # 一句最长重识别这么多秒，再长就另起一行（识别一次 12 秒在 RTX 3060 上约 1 秒）
 UTT_GAP = 0.5
+# 悬浮窗只显示「定下来」的句子（不再变），正在说的那句放在最下面一行灰色显示（2026-12-02 用户实测：一行还没看完就变、
+# 合并、拆开，没法看）。定下来的时机：这句不再变长（下一段另起一行、或停了 IDLE_COMMIT 秒）；或者句中已经有说完的一句
+# （句号、问号结尾），并且后来更长的那次识别开头也一样（两遍一致），这半句先定下来，后半句接着变长。翻译只翻定下来的，翻一次。
+IDLE_COMMIT = 1.0
+_END_MARK = "。！？!?"
+_NONWORD = re.compile(r"[\W_]+")
 _SENT_END = re.compile(r"[^。！？!?]+[。！？!?]*")
 
 
@@ -301,6 +307,28 @@ def split_timed(text, a, b, words):
                      words=[{"text": c, "t0": t0, "t1": t1} for c, t0, t1 in part])
         i += len(t)
     return out
+
+
+def stable_end(hist, text):
+    """整句重识别时，找能先定下来的半句：以前某次识别到的文字以句末标点结尾、至少 4 个字，
+    这次更长的识别开头和它一样、后面还有别的字。返回那次的记录（hist 里的一条），没有返回 None。"""
+    now = _NONWORD.sub("", text)
+    for h in reversed(hist[:-1]):
+        t = h["text"].strip()
+        head = _NONWORD.sub("", t)
+        if t and t[-1] in _END_MARK and len(head) >= 4 and len(now) > len(head) and now.startswith(head):
+            return h
+    return None
+
+
+def after(text, head):
+    """text 去掉开头和 head 一样的那部分（只比字，不比标点、空格），剩下的去掉开头的标点。"""
+    n, seen, i = len(_NONWORD.sub("", head)), 0, 0
+    while i < len(text) and seen < n:
+        if _NONWORD.sub("", text[i]):
+            seen += 1
+        i += 1
+    return text[i:].lstrip(" 、，,。！？!?")
 
 
 def p2_due(span, idle, busy):
@@ -505,12 +533,17 @@ class Session:
             try:
                 item = self.q.get(timeout=0.5)
             except queue.Empty:  # 没有新段：停下来够久就把剩下的暂定段定稿
+                self._idle_commit()
                 self._maybe_p2(srv)
                 continue
             if item == "end":
+                if self.utt:
+                    self._commit(self.utt["it"])
+                    self.utt = None
                 self._maybe_p2(srv, final=True)
                 return
             if item is None:  # 草稿：只在没有正式段排队时做
+                self._idle_commit()
                 d, self.draft_job = self.draft_job, None
                 if d and self.q.empty():
                     self._draft(srv, d)
@@ -530,50 +563,99 @@ class Session:
             d = self.state["draft"]
             if d and d["a"] < s1 / RATE:  # 这段的草稿作废
                 self.state["draft"] = None
-            d_tr = d.get("tr", "") if d and d["a"] >= s0 / RATE - 0.01 else ""  # 这段说的时候草稿已经译出来的
+            if prev is not None and not grow:  # 上一句不再变长：定下来（太长另起一行时先退回到切点的文字）
+                if cut:
+                    prev.update(text=cut["text"], words=cut["words"], b=round(cut["s1"] / RATE, 2))
+                    self.bump()
+                self._commit(prev)
+                self.utt = None
             if text and not sentences.is_filler(text):
                 self.k += 1  # 暂定段也有编号：翻译跟着暂定段走，按编号对回
                 it = {"i": 0, "k": self.k, "a": round(a0 / RATE, 2),
                       "b": round(s1 / RATE, 2), "text": text, "words": words, "st": "tent"}
-                if cut:  # 上一行退回当时识别到切点的文字（译文跟着重翻）
-                    prev.update(text=cut["text"], words=cut["words"], b=round(cut["s1"] / RATE, 2))
-                    self.bump()
-                # 先拿上一版和草稿的译文顶着，正式译文到了再换，不让译文消失（tr_src 对不上，照样会翻）
-                tmp = "".join(t for t in ((prev or {}).get("tr", "") if grow else "", d_tr) if t)
-                if tmp:
-                    it.update(tr=tmp, tr_src=None, tr_lang=(prev.get("tr_lang") if grow else None) or (self.ai.conf["tr"] if self.ai else None))
-                if grow:
-                    items = [x for x in self.state["items"] if x is not prev]
-                    cap = [x for x in self.state["cap"] if x is not prev]
-                else:
-                    items, cap = self.state["items"], self.state["cap"]
-                it["i"] = len(items)
-                self.state["items"] = items + [it]
-                # 悬浮窗的字幕流：只追加（整句重识别时换掉最后一行），不随第二遍替换
-                # （第二遍要晚十几秒，那时这几句早已滚出悬浮窗，换掉只会让字和译文闪）
-                self.state["cap"] = cap[-19:] + [it]
+                items = [x for x in self.state["items"] if x is not prev] if grow else self.state["items"]
                 hist = self.utt["hist"] if grow else []
                 if hist:
                     hist[-1]["gap"] = (s0 - hist[-1]["s1"]) / RATE
-                self.utt = {"it": it, "s0": a0, "hist": hist + [{"s1": s1, "text": text, "words": words, "gap": 0.0}]}
-                if grow:
+                hist = hist + [{"s1": s1, "text": text, "words": words, "gap": 0.0}]
+                h = stable_end(hist, text) if grow else None
+                new = [it]
+                if h:  # 前面已经说完一句、两遍识别一致：这半句定下来，后半句接着变长
+                    rest = after(text, h["text"])
+                    it.update(text=h["text"].strip(), words=[], b=round(h["s1"] / RATE, 2))
+                    self.k += 1
+                    tail = {"i": 0, "k": self.k, "a": it["b"], "b": round(s1 / RATE, 2), "text": rest, "words": [], "st": "tent"}
+                    new.append(tail)
+                    hist = [{"s1": s1, "text": rest, "words": [], "gap": 0.0}]
+                    a0 = h["s1"]
+                for x in new:
+                    x["i"] = len(items)
+                    items = items + [x]
+                self.state["items"] = items
+                if h:
+                    self._commit(it)
+                    self.utt = {"it": tail, "s0": a0, "hist": hist}
+                else:
+                    self.utt = {"it": it, "s0": a0, "hist": hist}
+                if grow or h:
                     self.bump()
-                if self.ai:
-                    self.ai.wakes["tr"].set()
             elif not grow:
                 self.utt = None
             self.state["lag"] = round(time.time() - t_cut, 2)
             self.last_seg = time.time()
             self._maybe_p2(srv)
 
+    def _commit(self, it):
+        """这句定下来了：进悬浮窗的字幕流（只追加，之后不再变），叫翻译线来翻（只翻一次）。
+        一次定下来的常是连着说的两三句（实测最长 70 多字），按句末标点拆成一条条（太长的再拆，同 revise），
+        在文字稿里也换成拆开的几条，每条各自翻译，悬浮窗一块一句。"""
+        if it.get("ov") or not it.get("text"):
+            return
+        parts = revise(it["text"], it["a"], it["b"])
+        if len(parts) > 1 and it in self.state["items"]:
+            i = self.state["items"].index(it)
+            new = []
+            for n, x in enumerate(parts):
+                if n:
+                    self.k += 1
+                    x = dict(x, k=self.k, st="tent")
+                else:
+                    it.update(text=x["text"], b=x["b"], words=[])
+                    x = it
+                new.append(x)
+            items = self.state["items"][:i] + new + self.state["items"][i + 1:]
+            for n, x in enumerate(items):
+                x["i"] = n
+            self.state["items"] = items
+            self.bump()
+        else:
+            new = [it]
+        for x in new:
+            x["ov"] = True
+        self.state["cap"] = (self.state["cap"] + new)[-20:]
+        if self.ai:
+            self.ai.wakes["tr"].set()
+
+    def _idle_commit(self):
+        """停下来 IDLE_COMMIT 秒、没有排队的段：正在变长的这句定下来（之后再说就另起一行）。"""
+        u = self.utt
+        if u and self.q.empty() and not self.pending and self.n / RATE - u["it"]["b"] >= IDLE_COMMIT:
+            self._commit(u["it"])
+            self.utt = None
+
+    def open_text(self):
+        """悬浮窗最下面灰色的那行：还没定下来的这句加上正在说的草稿。"""
+        u, d = self.utt, self.state["draft"]
+        parts = [u["it"]["text"]] if u and not u["it"].get("ov") else []
+        if d and d.get("text"):
+            parts.append(d["text"])
+        return "".join(parts)
+
     # ---------- 云端识别的回调（在连接的接收线程里） ----------
     def _on_partial(self, text, a):
         d = self.state["draft"]
         a = a if a is not None else (d or {}).get("a", self.n / RATE)
-        new = {"a": round(a, 2), "b": round(self.n / RATE, 2), "text": text}
-        if d and d.get("tr"):  # 草稿的译文先留着，翻好新的再换（悬浮窗不闪）
-            new.update(tr=d["tr"], tr_src=d.get("tr_src"))
-        self.state["draft"] = new
+        self.state["draft"] = {"a": round(a, 2), "b": round(self.n / RATE, 2), "text": text}
 
     def _on_cloud_error(self, e):
         """云端连接断了、重连也不行：不丢已经转写的，按正常结束存成任务，原因写进警告。"""
@@ -585,15 +667,13 @@ class Session:
         """服务端说完一句：按句末标点拆开直接定稿（云端模型本身带上下文，不做第二遍）。"""
         if sentences.is_filler(text):
             return
-        d, self.state["draft"] = self.state["draft"], None
+        self.state["draft"] = None
         new = split_timed(text, a, b, words)
-        if d and d.get("tr") and len(new) == 1:  # 草稿已经译出来的先顶着，正式译文到了再换
-            new[0].update(tr=d["tr"], tr_src=None, tr_lang=self.ai.conf["tr"] if self.ai else None)
         self.g += 1
         items = self.state["items"]
         for x in new:
             self.k += 1
-            x.update(k=self.k, g=self.g, i=len(items))
+            x.update(k=self.k, g=self.g, i=len(items), ov=True)  # 服务端说完的一句就是定下来的
             items = items + [x]
         self.state["items"] = items
         self.state["cap"] = (self.state["cap"] + new)[-20:]
@@ -610,7 +690,12 @@ class Session:
             return None
         hist[-1]["gap"] = (s0 - hist[-1]["s1"]) / RATE
         ok = [h for h in hist[:-1] if (s1 - h["s1"]) / RATE <= UTT_MAX and (h["s1"] - self.utt["s0"]) / RATE >= 2.0]
-        best = max(ok, key=lambda h: h["gap"], default=None)
+        # 停得最久的切点；当时识别到那里正好是一句说完（句末标点）的优先，免得上一行停在词中间（「チートを使って｜てる」）
+        ends = [h for h in ok if h["text"].strip()[-1:] in _END_MARK]
+        best = max(ends or ok, key=lambda h: h["gap"], default=None)
+        last_end = hist[-1]["text"].strip()[-1:] in _END_MARK
+        if ends and best and not (last_end and hist[-1]["gap"] >= best["gap"]):
+            return best
         return best if best and best["gap"] > hist[-1]["gap"] else None
 
     def _asr(self, srv, pcm, s0):

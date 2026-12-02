@@ -57,10 +57,10 @@ async function renderLive() {
         <div class="m-sec"><span class="lbl">悬浮字幕</span>
           <label class="check"><input type="checkbox" id="lvov" ${LV.overlay ? 'checked' : ''}>显示置顶悬浮窗（可拖动）</label>
           <label class="lv-range"><span>字号</span><input type="range" id="lvsize" min="16" max="64" step="2" value="${LV.style.size}"><b class="mono" id="lvsizev">${LV.style.size}</b></label>
-          <label class="lv-range"><span>底色</span><input type="range" id="lvop" min="0" max="1" step="0.05" value="${LV.style.opacity}"><b class="mono" id="lvopv">${Math.round(LV.style.opacity * 100)}%</b></label>
+          <label class="lv-range"><span>背景不透明度</span><input type="range" id="lvop" min="0" max="1" step="0.05" value="${LV.style.opacity}"><b class="mono" id="lvopv">${Math.round(LV.style.opacity * 100)}%</b></label>
           <label class="check"><input type="checkbox" id="lvovtr" ${LV.style.tr !== false ? 'checked' : ''}>有译文时显示译文</label>
           <label class="lv-range"><span>译文</span><input type="range" id="lvtrs" min="0.5" max="1" step="0.05" value="${LV.style.tr_scale || 0.8}"><b class="mono" id="lvtrsv">${Math.round((LV.style.tr_scale || 0.8) * 100)}%</b></label>
-          <div class="lv-range"><span>行数</span><div class="seg" role="group" aria-label="悬浮窗显示几行">${[1, 2, 3].map((n) => `<button type="button" class="${(LV.style.lines || 2) === n ? 'on' : ''}" aria-pressed="${(LV.style.lines || 2) === n}" data-lvlines="${n}">${n}</button>`).join('')}</div></div>
+          <div class="lv-range"><span>句数</span><div class="seg" role="group" aria-label="悬浮窗显示几句说完的话">${[1, 2, 3].map((n) => `<button type="button" class="${(LV.style.lines || 2) === n ? 'on' : ''}" aria-pressed="${(LV.style.lines || 2) === n}" data-lvlines="${n}">${n}</button>`).join('')}</div></div>
           <span class="faint small">译文字号按原文的百分比。拖字幕移动，拖右下角改大小，位置和大小下次照旧；字放不下时先收起旧的几行，还放不下会自动拉高。</span>
         </div>
       </div>

@@ -1056,10 +1056,15 @@ class Api:
         return self._live.status(since, rev, srev)
 
     def live_caption(self):
-        """悬浮窗要显示的：字幕流（只追加的暂定段，不随第二遍替换）最近几条文字和译文（最多 3 条，显示几行看样式里的 lines）、正在说的草稿，以及样式。"""
-        s = self._live.state
-        return {"items": [{"text": x["text"], "tr": x.get("tr", "")} for x in s.get("cap", [])[-3:]],
-                "draft": (s["draft"] or {}).get("text", ""), "draft_tr": (s["draft"] or {}).get("tr", ""), "phase": s["phase"], "style": live.style(store.load_config())}
+        """悬浮窗要显示的：定下来的句子（只追加，不再变）最近几条和译文（最多 3 条，显示几条看样式里的 lines）、
+        还没定下来的那句加草稿（最下面一行灰色显示），以及样式。"""
+        s, ai = self._live.state, self._live.ai
+        tr_on = bool(ai and ai.conf.get("tr") in live_ai.TR_LANGS and ai.conf.get("fast"))
+        # trp：译文还在路上，悬浮窗先留出译文那一行的位置，译文到了不会把整块往上顶
+        return {"items": [{"text": x["text"], "tr": x.get("tr", "") if x.get("tr_src") == x["text"] else "",
+                           "trp": tr_on and x.get("tr_src") != x["text"] and x.get("tr_try", 0) < 2}
+                          for x in s.get("cap", [])[-3:]],
+                "open": self._live.open_text(), "phase": s["phase"], "style": live.style(store.load_config())}
 
     def live_ai_get(self):
         """实时 AI 的设置，以及能选哪些服务（设置里加的接口、免费大模型、免费翻译接口）、密钥齐不齐。"""
@@ -1138,6 +1143,13 @@ class Api:
         """悬浮窗右下角手柄拖动时调：按左上角不动改大小。"""
         if self._overlay:
             self._overlay.resize(max(OVERLAY_MIN[0], int(width)), max(OVERLAY_MIN[1], int(height)))
+
+    def live_overlay_size_done(self):
+        """悬浮窗改完大小（手柄松开、自动拉高之后）调：重新变透明（winpos.reshow）。"""
+        if self._overlay and self._ov_hwnd:
+            winpos.reshow(self._ov_hwnd)
+            self._overlay_track()
+        return True
 
     def setup_info(self):
         """首次运行引导页要的信息：显卡、各个运行库、必装模型是否就绪。"""

@@ -235,9 +235,23 @@ s.utt = {"s0": 0, "hist": [{"s1": 3 * R, "text": "一", "words": [], "gap": 0.0}
                            {"s1": 9 * R, "text": "一二。三", "words": [], "gap": 0.0}]}
 cut = s._cut_at(9 * R, 14 * R)  # 新段紧接着（停顿 0），到 14 秒：只有 6 秒那个切点合格且停顿更长
 assert cut and cut["text"] == "一二。" and cut["s1"] == 6 * R, cut
-assert s._cut_at(int(9.5 * R), 14 * R) is None  # 最新的切点停顿最长：照旧从新段开始
+s.utt["hist"][2]["text"] = "一二。三。"
+assert s._cut_at(int(9.5 * R), 14 * R) is None  # 最新的切点也是一句说完、停顿最长：照旧从新段开始
+s.utt["hist"][2]["text"] = "一二。三"
+assert s._cut_at(int(9.5 * R), 14 * R)["s1"] == 6 * R  # 最新的切点停得久但停在半句：还是切在句末
+s.utt["hist"][2]["text"] = "一二。三。"
 s.utt["hist"][1]["gap"] = 0.0
 assert s._cut_at(9 * R, 14 * R) is None  # 没有比最新切点停得更久的
+
+# 悬浮窗只放定下来的句子：前面某次识别以句号结尾、这次更长的识别开头一样，这半句先定下来
+hist = [{"s1": 1, "text": "今日はいい天気。"}, {"s1": 2, "text": "今日はいい天気、散"}, {"s1": 3, "text": "（这次）"}]
+assert live.stable_end(hist, "今日はいい天気。散歩しよう") is hist[0]
+assert live.after("今日はいい天気。散歩しよう", hist[0]["text"]) == "散歩しよう"
+assert live.stable_end(hist, "今日は良い天気。散歩しよう") is None  # 开头变了：还没稳定
+assert live.stable_end(hist, "今日はいい天気。") is None  # 后面没有别的字：整句还在说
+assert live.stable_end([{"s1": 1, "text": "はい。"}, {"s1": 2, "text": "x"}], "はい。そう") is None  # 太短
+s = live_run(FakeAsr(), speech)
+assert s.state["cap"] and all(x.get("ov") for x in s.state["cap"]) and s.utt is None and s.open_text() == ""
 
 # 第二遍字数太少（整段漏听）时保留第一遍的文字，只是标成定稿
 s = live_run(FakeAsr(short_p2=True), speech)

@@ -154,22 +154,21 @@ assert len(parts[1]["words"]) == len(parts[1]["text"])
 parts = live.split_timed(text, 10.0, 12.3, words[:-3])
 assert parts[0]["a"] == 10.0 and parts[-1]["b"] == 12.3 and not parts[0]["words"]
 
-# ---------- 挂进会话：直接定稿、进悬浮窗字幕流，草稿清掉，草稿译文先顶着 ----------
+# ---------- 挂进会话：直接定稿、进悬浮窗字幕流（定下来的），草稿清掉；草稿不翻 ----------
 sess = live.Session()
 sess.k = sess.g = 0
 sess.n = 30 * RATE
 sess.state.update(items=[], cap=[], draft=None)
 sess._on_partial("今日は", 20.0)
 assert sess.state["draft"]["text"] == "今日は" and sess.state["draft"]["a"] == 20.0
-sess.state["draft"]["tr"] = "今天"
 sess._on_partial("今日はいい天気", None)  # 起点不知道时沿用上一版草稿的
-assert sess.state["draft"]["a"] == 20.0 and sess.state["draft"]["tr"] == "今天"
+assert sess.state["draft"]["a"] == 20.0 and sess.open_text() == "今日はいい天気"
 sess._on_final("今日はいい天気ですね。", 20.0, 22.0, [])
 sess._on_final("うん", 22.5, 22.8, [])  # 语气词不要
 items = sess.state["items"]
 assert len(items) == 1 and items[0]["st"] == "final" and items[0]["k"] == 1 and items[0]["g"] == 1, items
-assert items[0]["tr"] == "今天" and items[0]["tr_src"] is None  # 照样会重翻
-assert sess.state["cap"] == items and sess.state["draft"] is None
+assert items[0]["ov"] and "tr" not in items[0]
+assert sess.state["cap"] == items and sess.state["draft"] is None and sess.open_text() == ""
 assert sess.state["lag"] == 8.0
 assert not sess.gpu_busy()
 

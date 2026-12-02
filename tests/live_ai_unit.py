@@ -63,6 +63,8 @@ class FakeSession:
     def add(self, a, b, text, g=1, st="final"):
         k = len(self.state["items"]) + 1
         self.state["items"].append({"i": k - 1, "k": k, "g": g, "a": a, "b": b, "text": text, "st": st})
+        if st == "tent":  # 测试里的暂定段默认都已定下来（进了悬浮窗），翻译线才会翻
+            self.state["items"][-1]["ov"] = True
         self.state["elapsed"] = b
 
 
@@ -218,12 +220,17 @@ assert ai.step_fix() and not sess.state["items"][0].get("ai_ok")
 assert ai.step_fix() and sess.state["items"][0]["ai_ok"] and sess.state["items"][0]["tr"] == "MT:漏掉的一句"
 assert not ai.step_fix()
 
-# 快的那层（谷歌这类翻译接口）：暂定段一出来就翻，不等定稿；本来就是目标语言的不重复显示
+# 快的那层（谷歌这类翻译接口）：暂定段一定下来（进悬浮窗）就翻，不等定稿；还在变长的不翻；本来就是目标语言的不重复显示
 sess, ai, chat, mt = make({"tr": "zh"})
 sess.add(0, 3, "こんにちは", st="tent")
 sess.add(3, 6, "你好", st="tent")
+sess.add(6, 8, "まだ話してる", st="tent")
+sess.state["items"][2]["ov"] = False  # 还在变长
+for x in sess.state["items"][:2]:
+    x["ov"] = True
 assert ai.step_tr() and not chat.calls and mt.calls == [["こんにちは", "你好"]]
-a, b = sess.state["items"]
+assert not sess.state["items"][2].get("tr")
+a, b, _ = sess.state["items"]
 assert a["tr"] == "MT:こんにちは" and b["tr"] == "" and b["tr_src"] == "你好" and a["tr_by"] == "google", (a, b)
 assert not ai.step_tr()
 a["text"] = "こんばんは"  # 暂定段改了字：马上重翻
@@ -234,8 +241,10 @@ assert ai.step_tr() and len(mt.calls[-1]) == 2
 # 一样的原文不再请求
 sess, ai, chat, mt = make({"tr": "zh"})
 sess.add(0, 3, "はい", st="tent")
+sess.state["items"][0]["ov"] = True
 ai.step_tr()
 sess.add(3, 6, "はい", st="tent")
+sess.state["items"][1]["ov"] = True
 assert ai.step_tr() and len(mt.calls) == 1 and sess.state["items"][1]["tr"] == "MT:はい"
 
 # 没开定稿线：快的那层免费，定稿改了字转写中就重翻；开了定稿线就交给定稿线，快的那层不管
@@ -291,6 +300,7 @@ assert ai.backoff == live_ai.BACKOFF[0] and "30 秒后再试" in sess.state["ai"
 ai._fail("tr", ValueError("谷歌翻译返回 429"))
 assert ai.backoff == 60
 sess.add(0, 3, "はい", st="tent")
+sess.state["items"][0]["ov"] = True
 ai.fail_at["tr"] -= 30
 assert not ai.step_tr()  # 还要歇 60 秒
 ai.fail_at["tr"] -= 31
@@ -523,30 +533,12 @@ stuck.gate.set()
 ai.finish(10)
 assert sess.state["items"][0]["tr"] == "译：卡住的一句" and not ai.tr_flying
 
-# 正在说的草稿也翻（说完的都翻完了才翻）：一句话说到一半译文就出来；同一版草稿只翻一次
-for fast in (FREE, "google"):
+# 正在说的草稿不翻：译文只给定下来的句子，翻一次（2026-12-02 用户选的）
+for fast in (FREE, "google", API):
     sess, ai, chat, mt = make({"tr": "zh", "fast": fast})
-    sess.add(0, 3, "前の一句", st="tent")
     sess.state["draft"] = {"a": 3, "b": 5, "text": "途中の話"}
-    ai.start()
-    for _ in range(60):
-        if sess.state["draft"].get("tr"):
-            break
-        time.sleep(0.05)
-    want = "译：途中の話" if fast == FREE else "MT:途中の話"
-    assert sess.state["draft"]["tr"] == want and sess.state["items"][0]["tr"], sess.state
-    time.sleep(0.5)
-    if fast == FREE:
-        drafts = [c[1] for c in chat.calls if c[0] == "trf" and c[1]["lines"][0]["text"] == "途中の話"]
-        assert len(drafts) == 1 and drafts[0]["before"][0].startswith("前の一句 =>"), chat.calls
-    else:
-        assert mt.calls.count(["途中の話"]) == 1
-    ai.finish(10)
-# 快的那层是付费接口：草稿不翻（一版一请求太花钱）
-sess, ai, chat, mt = make({"tr": "zh", "fast": API})
-sess.state["draft"] = {"a": 3, "b": 5, "text": "途中の話"}
-ai.threaded = True
-assert not ai.step_tr() and not chat.calls
+    ai.threaded = True
+    assert not ai.step_tr() and not chat.calls and not mt.calls and "tr" not in sess.state["draft"]
 
 # 线程里出错不会让线程退出（没结束时），结束时出错直接收尾
 sess, ai, chat, mt = make({"tr": "zh", "fast": API}, fail=5)

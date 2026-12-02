@@ -420,7 +420,6 @@ class LiveAI:
         self.mt_last = 0.0
         self.backoff = 0.0  # 被限流后这条线要歇多久，0 表示按 RETRY_AFTER
         self.tr_flying = set()  # 正在翻译中的条目编号（AI 翻译并行时不重复请求）
-        self.draft_busy = False  # 草稿的翻译请求在路上（同时只发一个）
         self.tr_lock = threading.Lock()
         session.state.update(ai={"busy": "", "error": "", "fixed": 0, "calls": 0, "secs": {}, "usage": None}, summary=None, srev=0)
 
@@ -586,7 +585,9 @@ class LiveAI:
         （按字数分过来的译文常错位一两行，2026-12-01 用户实测）。付费接口留到结束时再补，省钱。"""
         if not self._need_tr(x):
             return False
-        if x.get("st") == "tent" or not x.get("tr") or x.get("tr_lang") != self.conf["tr"]:
+        if x.get("st") == "tent":  # 暂定段只翻定下来的（进了悬浮窗的），还在变长的不翻
+            return bool(x.get("ov"))
+        if not x.get("tr") or x.get("tr_lang") != self.conf["tr"]:
             return True
         return not self.acc_on() and self.fast_kind() in ("mt", "free")
 
@@ -606,8 +607,8 @@ class LiveAI:
         if self.threaded and not ending:  # 线程里跑时并行：新说完的一句不用等上一句的请求回来（结束时照旧一批批来）
             with self.tr_lock:
                 todo = [x for x in todo if x["k"] not in self.tr_flying]
-                if not todo:  # 说完的都在翻或翻完了：翻正在说的草稿
-                    return self._draft_tr()
+                if not todo:  # 正在说的草稿不翻：译文只给定下来的句子，翻一次，不跟着变（2026-12-02 用户选的）
+                    return False
                 if len(self.tr_flying) >= TR_PAR * TR_MAX_AI or self._flights >= TR_PAR:
                     return False
                 self.tr_flying.update(x["k"] for x in todo)
@@ -626,43 +627,6 @@ class LiveAI:
             return True
         self.translate(items, todo)
         return True
-
-    def _draft_tr(self):
-        """没有说完的句子要翻时，翻正在说的草稿：一句话说到一半译文就出来，不用等切段、识别完再翻。
-        草稿每 1.5 秒更新一次，同时只发一个请求；切成正式段时先拿草稿的译文顶着（live._work）。
-        快的那层是付费接口时不翻草稿：一版一请求，十分钟几百次。"""
-        d = self.s.state.get("draft")
-        if (not d or d.get("tr_src") == d["text"] or self.draft_busy or self._flights >= TR_PAR
-                or self.fast_kind() not in ("mt", "free")):
-            return False
-        self.draft_busy = True
-        threading.Thread(target=self._tr_draft, args=(d, self.conf["tr"]), daemon=True).start()
-        return True
-
-    def _tr_draft(self, d, lang):
-        text = d["text"]
-        try:
-            if self.fast_kind() == "mt":
-                tr = self._mt([text], lang)[0]
-            else:
-                items = self.s.state["items"]
-                before = [{"text": x["text"], "tr": x.get("tr", "")} for x in items[-TR_BEFORE:]]
-                user = tr_user([t for t in self.s.terms if t in text][:20], before, [{"k": 0, "text": text}])
-                tr = tr_parse(self._chat("draft").text(TR_FAST.format(lang=TR_LANGS[lang]), user), [0]).get(0, "")
-                self._usage()
-            tr = str(tr or "").strip()
-            if tr and not bad_tr(text, tr) and plain(tr) != plain(text):
-                d.update(tr=tr, tr_src=text)
-                now = self.s.state.get("draft")
-                if now is not None and now is not d and not now.get("tr") and plain(now["text"]).startswith(plain(text)[:4]):
-                    now["tr"] = tr  # 草稿已经说长了（开头一样）：先顶着，下一轮再翻新的；换了一段话的不顶，免得对不上
-            else:
-                d["tr_src"] = text
-        except Exception:  # noqa: BLE001  草稿翻不出来不要紧，切段后照常翻
-            d["tr_src"] = text
-        finally:
-            self.draft_busy = False
-            self.wakes["tr"].set()
 
     _flights = 0  # 正在路上的翻译请求数
     threaded = False  # start() 之后为 True（测试里直接调 step 时是同步的）
