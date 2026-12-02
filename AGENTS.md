@@ -11,7 +11,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - 语音识别通过 CrispASR 0.8.50（ggml；CUDA 13、CUDA 12.6、Vulkan、CPU、CPU Legacy 五个版本，按需下载）的命令行调用：
   - 主模型 Qwen3-ASR 1.7B q8_0，配 Qwen3-ForcedAligner 0.6B 出字级时间戳；轻量模式换成 Qwen3-ASR 0.6B q4_k（可选下载，不在 GitHub 备份 models-v1 里）；
   - 备用模型（用户按语言勾选，可多选）：MiMo-V2.5-ASR q4_k（中日，日语较弱：汉字写成简体字形，字错率约 59%，Whisper 约 17%）、Whisper large-v3 q5_0（中日）。Parakeet CTC 1.1B ja 试过，日语字错率约 46%，已去掉（见 decisions）；
-  - 云端转写（也当备用模型勾选，填了密钥就能用，不占显卡）：ElevenLabs Scribe v2、阿里云百炼 qwen3-asr-flash、Google Gemini 3.8 Flash（`core/cloud_asr.py`）；实时转写也可以改用云端流式识别：ElevenLabs Scribe v2 Realtime、百炼 qwen3-asr-flash-realtime（`core/live_cloud.py`，WebSocket 用标准库自己写的 `core/ws.py`，不加依赖）；
+  - 云端转写（也当备用模型勾选，填了密钥就能用，不占显卡）：ElevenLabs Scribe v3、阿里云百炼 qwen3-asr-flash、Google Gemini 3.8 Flash、xAI Grok Voice Transcribe 2.0（`core/cloud_asr.py`）；实时转写也可以改用云端流式识别：ElevenLabs Scribe v3 Live、百炼 qwen3-asr-flash-realtime（`core/live_cloud.py`，WebSocket 用标准库自己写的 `core/ws.py`，不加依赖）；
   - 说话人区分：MOSS-Transcribe-Diarize 0.9B q4_k。
 - 校对：OpenAI 兼容格式的 chat/completions 接口（预置 DeepSeek、OpenAI、通义千问、Kimi、智谱、硅基流动、OpenRouter、Gemini、Claude，也可以填自定义地址），用 httpx 直接调用，设置里可以加好几个；免费大模型（硅基流动 GLM-4-9B、智谱 glm-4-flash）；或者"复制给 Agent"：程序给出提示词，用户粘贴回复。翻译另有谷歌网页接口、微软 Azure 翻译和百度翻译。
 - 音频处理：ffmpeg。实时转写录音用 PyAudioWPatch（带 WASAPI loopback 的 PyAudio 分支），重采样和混音用标准库 audioop（3.13 会去掉，升级 Python 时要换）。

@@ -1,7 +1,7 @@
 """实时转写的云端识别：录音不经过本机模型，直接流式推给云端，边说边回文字。
 
 两家（2026-12-02 用名言集实测连通，见 decisions）：
-- ElevenLabs Scribe v2 Realtime：约 0.27 美元/小时（含词库），按推上去的音频时长计费，静音也算钱；
+- ElevenLabs Scribe v3 Live：约 0.27 美元/小时（含词库），按推上去的音频时长计费，静音也算钱；
   词库给 keyterms；回来的定稿带逐字时间。
 - 阿里云百炼 qwen3-asr-flash-realtime：北京地域 0.00033 元/秒（约 1.2 元/小时）；
   不返回逐字时间，只有服务端断句给的起止时间；词库放 corpus.text（文档没写，接口收下了，效果不明显）。
@@ -22,7 +22,7 @@ from .live_audio import RATE
 
 # 编号 -> 给界面看的名字、密钥文件名（和 cloud_asr 共用）、计费用的模型名
 ENGINES = {
-    "scribe": {"label": "ElevenLabs Scribe v2 Realtime", "short": "Scribe v2", "key": "elevenlabs", "model": "scribe_v2_realtime",
+    "scribe": {"label": "ElevenLabs Scribe v3 Live", "short": "Scribe v3", "key": "elevenlabs", "model": "scribe_v3_live",
                "price": "约 2 元/小时"},
     "bailian": {"label": "阿里云百炼 qwen3-asr-flash-realtime", "short": "百炼", "key": "qwen", "model": "qwen3-asr-flash-realtime",
                 "price": "约 1.2 元/小时"},
@@ -31,6 +31,7 @@ CHUNK = RATE // 10 * 2  # 每次推 0.1 秒（3200 字节）
 RECONNECT = 5  # 连续重连失败这么多次就报错
 FINISH_WAIT = 15  # 结束时最多等这么多秒拿最后一句
 SCRIBE_PAUSE = 0.5  # Scribe 停顿多少秒算一句说完（服务端断句）
+SCRIBE_MODEL = "scribe_v3_live"  # 名言集 6.03%（v2 Realtime 10.35%），见 decisions
 
 
 def ready(name):
@@ -68,7 +69,7 @@ class Stream:
     # ---------- 连接 ----------
     def _url(self):
         if self.name == "scribe":
-            q = [("model_id", "scribe_v2_realtime"), ("audio_format", "pcm_16000"), ("commit_strategy", "vad"),
+            q = [("model_id", SCRIBE_MODEL), ("audio_format", "pcm_16000"), ("commit_strategy", "vad"),
                  ("include_timestamps", "true"), ("vad_silence_threshold_secs", str(SCRIBE_PAUSE))]
             if self.lang in ("zh", "ja"):  # 中日混说不指定，自动识别
                 q.append(("language_code", self.lang))
