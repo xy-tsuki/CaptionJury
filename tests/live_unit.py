@@ -14,6 +14,9 @@ sys.stdout.reconfigure(encoding="utf-8")
 from core import live, live_audio  # noqa: E402
 from core.live_audio import RATE, Segmenter  # noqa: E402
 
+PACK = live.PACK_CHARS
+live.PACK_CHARS = 0  # 下面的拆句用例先不装回一条；装回一条的规则在文件末尾单独测
+
 rnd = random.Random(1)
 
 
@@ -319,5 +322,14 @@ used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isins
 assert {"Session", "devices", "style"} <= used, used
 for name in used:
     assert hasattr(live, name), f"core.live 没有 {name}"
+
+# 相邻的短句装回一条（不超过 PACK_CHARS 字），太长的照样拆开
+live.PACK_CHARS = PACK
+got = [x["text"] for x in live.revise("ゆっくりで大丈夫ですよ。数量限定じゃないんでね。ぜひ皆様買っていただけたらいいなと思っております。", 0, 9)]
+assert got == ["ゆっくりで大丈夫ですよ。数量限定じゃないんでね。", "ぜひ皆様買っていただけたらいいなと思っております。"], got
+got = [x["text"] for x in live.revise("おしゃべりしたり。ウミングはね。あのでもウミングと。", 0, 5)]
+assert got == ["おしゃべりしたり。ウミングはね。あのでもウミングと。"], got
+got = [x["text"] for x in live.revise("今日はいい天気です。散歩に行きましょう！はい", 0, 5, keep_tail=True)]
+assert got == ["今日はいい天気です。散歩に行きましょう！", "はい"], got  # 留给下一句的碎片不装进来
 
 print("live_unit: 全部通过")

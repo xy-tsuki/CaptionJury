@@ -286,11 +286,15 @@ def short(text):
 # 不做时间对齐：直接按云端这句的起止取音频。录音只留最近 REF_KEEP 秒给它用。
 REF_KEEP = 90
 REF_PAD = (0.3, 0.4)  # 往前、往后多取几秒，云端给的起止常常卡在字上
+# 相邻的几句加起来不超过 PACK_CHARS 字就放在同一条里（2026-12-03 用户反馈：云端回来的是一整段连着说的话，
+# 按每个句号拆开后上面的字幕碎成一串两三秒的短句，比云端原本的分段还碎）。一条大约悬浮窗一行
+PACK_CHARS = 28
 LINE_CHARS = 30  # 定稿每条最多这么多字：日语长段常常整段只有逗号没有句号，不拆的话一条几百字，悬浮窗只显示得下开头
 
 
 def revise(text, a, b, keep_tail=False):
-    """把第二遍识别的整段文字按句末标点拆成一条条，太长的再按逗号、词的分界拆，时间在 [a, b] 里按字数分摊。
+    """把第二遍识别的整段文字按句末标点拆成一条条，太长的再按逗号、词的分界拆，相邻的短句再装回一条（PACK_CHARS），
+    时间在 [a, b] 里按字数分摊。
     碎片（short）并进后一条；最后一截是碎片时并进前一条，keep_tail 时留着单独一条（交给调用的地方接到下一句开头）。"""
     raw = []
     for p in _SENT_END.findall(text):
@@ -306,6 +310,14 @@ def revise(text, a, b, keep_tail=False):
     if len(parts) > 1 and short(parts[-1]) and not keep_tail:
         last = parts.pop()
         parts[-1] += last
+    tail = parts.pop() if keep_tail and len(parts) > 1 and short(parts[-1]) else None
+    packed = []
+    for p in parts:  # 短句往一条里装，装到 PACK_CHARS 字
+        if packed and len(packed[-1]) + len(p) <= PACK_CHARS:
+            packed[-1] += p
+        else:
+            packed.append(p)
+    parts = packed + ([tail] if tail else [])
     total = sum(len(p) for p in parts) or 1
     out, t = [], a
     for p in parts:

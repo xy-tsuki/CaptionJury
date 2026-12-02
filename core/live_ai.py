@@ -29,7 +29,21 @@ from . import deepseek, engines, store, translate, usage
 FREE_LLM = translate.FREE_LLM  # 免费大模型：和翻译用同一组，2026-11-29 实测这两个格式最稳
 # tr 目标语言（空表示不翻译）；fast 快的那层用什么；acc 定稿的修正和翻译用哪个 AI（空表示不做）；
 # sum_eng 纪要用哪个 AI（空跟 acc）
-CONF = {"fix": False, "summary": False, "tr": "", "fast": "google", "acc": "", "sum_eng": ""}
+CONF = {"fix": False, "summary": False, "tr": "", "fast": "google", "acc": "", "sum_eng": "", "tone": "auto"}
+# 译文语气（实时页「译文语气」）。只写“按场合定”时 AI 几乎都译成中性的书面腔（2026-12-03 用户实测 VTuber 直播），
+# 所以每种语气给具体做法和例子
+TONES = {
+    "auto": ("自动", "语气按 info 说的场合定：学术、讲座、会议用严肃准确的书面语；直播、闲聊用口语，贴合主播或角色的人设（可爱、俏皮、毒舌……），不要书面腔。"),
+    "formal": ("严肃准确", "语气严肃、准确、简洁，书面一些，术语译准，不加语气词，不加感叹号。"),
+    "casual": ("自然口语", "像朋友聊天一样口语、自然，可以用「吧、呢、啊、嘛」，不要书面腔，不要翻译腔。"),
+    "cute": ("可爱俏皮", "贴合主播、角色的人设：活泼可爱、俏皮，多用「啦、呀、嘛、哦、诶、呜」这类语气词和「超、巨、好」这类口语，"
+             "保留口头禅、撒娇、吐槽的味道，该用感叹号、波浪号就用（例：「マジ可愛い」→「真的超可爱！」，"
+             "「めあごめん」→「めあ对不起啦～」，「なんなのよーって」→「“搞什么嘛～”这样」）。不要书面腔。"),
+}
+
+
+def tone_text(key):
+    return TONES.get(key, TONES["auto"])[1]
 TR_LANGS = {"zh": "简体中文", "ja": "日语", "en": "英语"}
 BAIDU_KEY = engines.BAIDU_KEY
 
@@ -222,7 +236,7 @@ FIN_SYS = """你是直播、会议字幕的校对兼翻译。字幕来自语音�
 - lines：要处理的句子，每行「编号|原文」。
 {fix}- tr：把{tr_of}译成{lang}。游戏名、作品名、店名、人名用通行的译名，词库里有的按词库；口语、简洁，像字幕；
   每句只译它自己的内容，是半句就译成半句，不要把下一句的意思提前写进来；只有语气词或原文已经是{lang}时写空字符串。
-  语气按 info 说的场合：学术、讲座、会议严肃准确；直播、闲聊用口语，贴合主播或角色的人设（可爱、俏皮、毒舌……），不要书面腔。
+  {tone}
 只回复 JSON：{{"items": [{{"k": 编号, {src}"tr": "译文"}}]}}，lines 里每句都要有，recent 里只列要改的。"""
 FIN_FIX = """- src：改正后的原文。只改有把握的识别错误：同音近音字、专有名词、明显的漏字多字、日语汉字假名写错；
   结合 info、context 和后面的句子推断原意。不润色、不改口语和语气词、不改标点、不合并拆分句子；没把握就照抄原文。
@@ -259,7 +273,7 @@ TR_FAST = """你是直播同传字幕员，把语音识别结果实时译成{lan
 info 是背景信息（谁的直播、标题、出场的人），before 是前面几句（原文 => 已给出的译文），lines 是刚识别出的句子（可能只是半句），每行开头是编号。
 - 识别常有同音错字、专有名词写错：结合前文推断原意；游戏名、作品名、店名、人名用通行的译名，terms 里有的按 terms。
 - 译文口语、自然、简洁，像人工校对过的字幕，标点完整；半句就译半句，不要提前写下一句的意思，也不要重复前文已译的内容。
-- 语气按 info 说的场合：学术、讲座、会议严肃准确；直播、闲聊用口语，贴合主播或角色的人设（可爱、俏皮、毒舌……），不要书面腔。
+- {tone}
 每句输出一行「编号|译文」，不要别的文字；只有语气词、或原文已经是{lang}时，竖线后面留空。"""
 _TR_LINE = re.compile(r"^\s*(\d+)\s*[|｜]\s?(.*)$")
 
@@ -599,6 +613,8 @@ class LiveAI:
         if purpose not in self.chats or self.chats[purpose][0] != eid:
             self.chats[purpose] = (eid, usage.attach(self.make(eid), self.meter, purpose))
             c = self.chats[purpose][1]
+            if hasattr(c, "cache_key"):
+                c.cache_key = f"captionjury-live-{purpose}-{id(self):x}"  # 这一段实时转写里同一条线共用缓存
             if purpose != "sum" and hasattr(c, "think") and not getattr(c, "think_fixed", False):
                 self.chats[purpose][1].think = "off"  # 译文和定稿要快，不要思考；纪要不急，用默认的 low
         chat = self.chats[purpose][1]
@@ -722,7 +738,7 @@ class LiveAI:
             terms = [t for t in self.s.terms if t in text][:20]
             chat = self._chat("tr")
             user = tr_user(terms, before, ask, self.info())
-            reply = self._timed("tr", lambda: chat.text(TR_FAST.format(lang=TR_LANGS[lang]), user))
+            reply = self._timed("tr", lambda: chat.text(TR_FAST.format(lang=TR_LANGS[lang], tone=tone_text(self.conf.get("tone"))), user))
             got.update(tr_parse(reply, [x["k"] for x in ask]))
         elif ask:
             out = self._mt([x["text"] for x in ask], lang)
@@ -786,6 +802,7 @@ class LiveAI:
         lang, fix = self.conf["tr"], self.conf["fix"]
         groups = sorted({x.get("g") for x in todo} - {None})
         system = FIN_SYS.format(fix=FIN_FIX if fix else "", tr_of="改正后的原文" if fix else "原文", lang=TR_LANGS[lang],
+                                tone=tone_text(self.conf.get("tone")),
                                 src='"src": "改正后的原文", ' if fix else "")
         recent = self._recent(finals, todo)
         user = fin_user(self.s.terms[:TERMS_FIX], self._context(), [self.p1[g] for g in groups if g in self.p1], todo, self.info(), recent,

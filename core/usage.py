@@ -27,6 +27,7 @@ PRICES = [
     ("gemini", "4-hydrogen", (1.50 * USD, 0.075 * USD, 7.50 * USD)),
     ("openai", "gpt-6-luna", (0.10 * USD, 0.01 * USD, 0.50 * USD)),
     ("openai", "gpt-6.2-sol", (2.00 * USD, 0.10 * USD, 10.0 * USD)),
+    ("openai", "gpt-6.1-terra", (1.00 * USD, 0.05 * USD, 5.00 * USD)),  # 2026-12-03 补上：以前没有，历史页算不出花费
     ("qwen", "qwen-flash", (0.15, 0.03, 1.5)),  # 百炼北京，输入 128K 以内，元
 ]
 

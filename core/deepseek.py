@@ -179,7 +179,7 @@ PROVIDERS = {
     "anthropic": ("Anthropic Claude", "https://api.anthropic.com/v1"),
     "custom": ("自定义（OpenAI 兼容）", ""),
 }
-TUNABLE = ("response_format", "temperature", "max_tokens", "thinking", "reasoning_effort")  # 有的接口不认这些参数，报错时去掉再试
+TUNABLE = ("response_format", "temperature", "max_tokens", "thinking", "reasoning_effort", "prompt_cache_key")  # 有的接口不认这些参数，报错时去掉再试
 
 
 def label(cfg):
@@ -235,7 +235,8 @@ class Chat:
         self.think_fixed = cfg.get("proof_think") in ("off", "low", "medium", "high")
         if self.think_fixed:
             self.think = cfg["proof_think"]
-        self.effort_none = True  # 这个模型认不认 reasoning_effort=none
+        self.effort_none = True
+        self.cache_key = ""  # OpenAI 的 prompt_cache_key：同一条线（比如实时定稿）的请求用同一个  # 这个模型认不认 reasoning_effort=none
         self.meter, self.purpose = None, ""  # 用量计量（core/usage.py）：挂上 Meter 后每次请求记一笔
 
     def __enter__(self):
@@ -254,6 +255,10 @@ class Chat:
         r = None
         for _ in range(len(TUNABLE) + 2):
             body = {"model": self.cfg["proof_model"], "messages": messages, "stream": False}
+            if self.cache_key and self.cfg.get("proof_provider") == "openai" and "prompt_cache_key" not in self.drop:
+                # 同一条线的请求前缀一样，带上同一个 key 让 OpenAI 把它们送到同一处缓存（2026-12-03 实测：实时定稿 37 次
+                # 请求、每次两千多 token 的相同前缀，一次缓存都没命中，GPT-6.1 Terra 一小时要十块钱左右）
+                body["prompt_cache_key"] = self.cache_key
             if as_json and "response_format" not in self.drop:
                 body["response_format"] = {"type": "json_object"}
             prov = self.cfg.get("proof_provider")

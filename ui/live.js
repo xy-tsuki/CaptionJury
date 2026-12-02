@@ -34,7 +34,7 @@ async function renderLive() {
       <div class="lv-head"><h1>实时转写</h1><span class="lv-state" id="lvstate"></span><span class="faint small mono" id="lvmeta"></span></div>
       <div class="lv-body">
         <div class="lv-text" id="lvtext" aria-live="polite"></div>
-        <aside class="lv-sum" id="lvsum" aria-label="会议摘要" hidden></aside>
+        <aside class="lv-sum" id="lvsum" aria-label="纪要" hidden></aside>
       </div>
       <div class="lv-foot" id="lvfoot"></div>
     </section>
@@ -67,8 +67,7 @@ async function renderLive() {
           <label class="lv-range"><span>背景不透明度</span><input type="range" id="lvop" min="0" max="1" step="0.05" value="${LV.style.opacity}"><b class="mono" id="lvopv">${Math.round(LV.style.opacity * 100)}%</b></label>
           <label class="check"><input type="checkbox" id="lvovtr" ${LV.style.tr !== false ? 'checked' : ''}>有译文时显示译文</label>
           <label class="lv-range"><span>译文</span><input type="range" id="lvtrs" min="0.5" max="1" step="0.05" value="${LV.style.tr_scale || 0.8}"><b class="mono" id="lvtrsv">${Math.round((LV.style.tr_scale || 0.8) * 100)}%</b></label>
-          <div class="lv-range"><span>句数</span><div class="seg" role="group" aria-label="悬浮窗显示几句说完的话">${[1, 2, 3].map((n) => `<button type="button" class="${(LV.style.lines || 2) === n ? 'on' : ''}" aria-pressed="${(LV.style.lines || 2) === n}" data-lvlines="${n}">${n}</button>`).join('')}</div></div>
-          <span class="faint small">译文字号按原文的百分比。拖字幕移动，拖右下角改大小，位置和大小下次照旧；字放不下时先收起旧的几行，还放不下会自动拉高。</span>
+          <span class="faint small">拖字幕移动，拖右下角改大小；窗口拉多高就显示几句，放不下时先收起最旧的。位置和大小下次照旧。译文字号是原文的百分比。</span>
         </div>
       </div>
       <div class="m-go" id="lvgo"></div>
@@ -173,12 +172,6 @@ function bindLive() {
   $('#lvovtr').onchange = () => style('tr', $('#lvovtr').checked);
   $('#lvtrs').oninput = () => { $('#lvtrsv').textContent = Math.round($('#lvtrs').value * 100) + '%'; };
   $('#lvtrs').onchange = () => style('tr_scale', Number($('#lvtrs').value));
-  $$('[data-lvlines]').forEach((b) => {
-    b.onclick = () => {
-      $$('[data-lvlines]').forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
-      style('lines', Number(b.dataset.lvlines));
-    };
-  });
   const box = $('#lvtext');
   box.onscroll = () => { LV.follow = box.scrollTop + box.clientHeight >= box.scrollHeight - 30; };
 }
@@ -209,7 +202,7 @@ function drawGo() {
     }
   }
   $$('.m-form input, .m-form select, .m-form textarea, .m-form .seg button').forEach((el) => {
-    if (['lvov', 'lvsize', 'lvop', 'lvovtr', 'lvtrs', 'lvinfo'].includes(el.id) || el.dataset.lvlines || el.closest('#lvai')) return;  // 悬浮窗和 AI 随时可以调
+    if (['lvov', 'lvsize', 'lvop', 'lvovtr', 'lvtrs', 'lvinfo'].includes(el.id) || el.closest('#lvai')) return;  // 悬浮窗和 AI 随时可以调
     const src = ['lvmic', 'lvloop', 'lvmicdev', 'lvloopdev'].includes(el.id);  // 音源在转写中也能换，加载和保存时不行
     el.disabled = (src ? busy && LV.phase !== 'live' : busy) || (el.id === 'lvmic' && !LV.devs.mic.length) || (el.id === 'lvloop' && !LV.devs.loop.length);
   });
@@ -335,10 +328,11 @@ function drawAi() {
   box.innerHTML = `<span class="lbl">AI 和翻译（需要联网）</span>
     <div class="lv-ai">
       <div class="lv-airow"><label for="lvaitr">翻译成</label><select class="field" id="lvaitr">${opt(Object.entries(LV.ai.langs).map(([k, v]) => ({ id: k, label: v, ok: true })), c.tr, '不翻译')}</select></div>
+      ${row('lvaitone', '<span class="lv-sub">译文语气</span>', tr, opt(Object.entries(LV.ai.tones || {}).map(([k, v]) => ({ id: k, label: v, ok: true })), c.tone || 'auto'), '译文用什么语气')}
       ${row('lvaifast', '<span class="lv-sub">即时译文</span>', tr, opt(fastList, c.fast), '即时译文用什么')}
       <div class="lv-airow"><span><label class="check"><input type="checkbox" id="lvaifix" ${c.fix ? 'checked' : ''}>修正字幕</label></span><span class="faint small">${c.fix ? '定稿时改同音字和专有名词' : '不修正'}</span></div>
       ${row('lvaiacc', '<span class="lv-sub">定稿用</span>', tr || c.fix, opt(ai, c.acc, tr ? '不做（只用即时译文）' : '不修正'), '定稿的修正和翻译用哪个 AI')}
-      ${row('lvaisume', `<label class="check"><input type="checkbox" id="lvaisum" ${c.summary ? 'checked' : ''}>会议纪要</label>`, c.summary, opt(ai, c.sum_eng, '和定稿一样'), '纪要用哪个 AI')}
+      ${row('lvaisume', `<label class="check"><input type="checkbox" id="lvaisum" ${c.summary ? 'checked' : ''}>纪要（要点和导图）</label>`, c.summary, opt(ai, c.sum_eng, '和定稿一样'), '纪要用哪个 AI')}
     </div>
     <p class="faint small">即时译文跟着字幕出，给悬浮窗看；定稿在下一句出来时把上一句交给 AI（带着前文，后文说明了前面的意思时也会回头改），一次请求同时修正原文和翻译，换上更准的译文。纪要大约每两分钟按整段重写一次。建议即时译文用免费的翻译接口或便宜的 AI（qwen-flash、GPT-6 Luna），定稿和纪要用设置里加的接口：GPT-6 Luna 实测质量和花费综合最好（每小时约 6 毛钱），中国大陆可以用 DeepSeek。</p>
     ${notes.join('')}
@@ -350,6 +344,7 @@ function drawAi() {
     drawAi(); drawGo(); drawSum();
   };
   $('#lvaitr').onchange = () => set({ tr: $('#lvaitr').value });
+  $('#lvaitone').onchange = () => set({ tone: $('#lvaitone').value });
   $('#lvaifast').onchange = () => set({ fast: $('#lvaifast').value });
   $('#lvaifix').onchange = () => set({ fix: $('#lvaifix').checked });
   $('#lvaiacc').onchange = () => set({ acc: $('#lvaiacc').value });

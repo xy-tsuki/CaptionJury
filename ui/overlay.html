@@ -29,7 +29,7 @@ body:hover .x{opacity:1}
 </style>
 </head>
 <body>
-<div class="cap pywebview-drag-region" id="cap"><span class="hint">实时字幕会显示在这里，可以拖到任意位置</span></div>
+<div class="cap" id="cap"><span class="hint">实时字幕会显示在这里，可以拖到任意位置</span></div>
 <button class="x" id="close" type="button" title="关掉悬浮窗" aria-label="关掉悬浮窗">×</button>
 <div class="grip" id="grip" title="拖动改大小" aria-hidden="true"></div>
 <script>
@@ -57,8 +57,8 @@ async function tick() {
     document.documentElement.style.setProperty('--size', size + 'px');
     document.documentElement.style.setProperty('--trs', s.style.tr_scale || 0.8);
     document.documentElement.style.setProperty('--bg', `rgba(20,22,26,${s.style.opacity})`);
-    const n = Math.max(1, Math.min(3, s.style.lines || 2));
-    const shown = s.items.slice(-n);
+    // 显示几句看窗口有多高：先把最近几句都排上，放不下的由 fit() 从最旧的拿掉（以前在实时页选 1–3 句）
+    const shown = s.items;
     const showTr = s.style.tr !== false;
     const live = s.phase === 'live' || s.phase === 'saving';
     let html = shown.map((x, i) => {
@@ -87,28 +87,18 @@ function fit() {
 }
 window.addEventListener('resize', () => { last = ''; });  // 改了大小重画一遍，按新高度重新挑能放下的几块
 document.getElementById('close').onclick = () => window.pywebview.api.live_overlay(false);
-// 右下角手柄：按住拖动改窗口大小（左上角不动）。每帧最多调一次接口；松手后告诉程序一声，重新变透明（拖的过程中会暂时不透明）
-(() => {
-  const grip = document.getElementById('grip');
-  let start = null, want = null, busy = false;
-  window.dragging = () => !!start;
-  const flush = async () => {
-    if (busy || !want) return;
-    busy = true;
-    const [w, h] = want; want = null;
-    try { await window.pywebview.api.live_overlay_size(w, h); } finally { busy = false; if (want) requestAnimationFrame(flush); }
-  };
-  grip.addEventListener('mousedown', (e) => {
-    e.preventDefault(); e.stopPropagation();
-    start = [e.screenX, e.screenY, window.innerWidth, window.innerHeight];
-  });
-  window.addEventListener('mousemove', (e) => {
-    if (!start) return;
-    want = [start[2] + e.screenX - start[0], start[3] + e.screenY - start[1]];
-    requestAnimationFrame(flush);
-  });
-  window.addEventListener('mouseup', () => { if (start) window.pywebview.api.live_overlay_size_done(); start = null; });
-})();
+// 拖动和改大小都交给系统（Api.live_overlay_grab → core/winpos.grab）：按下鼠标时调一次，松手后才返回。
+// 以前每动一下鼠标都调一次接口，拖起来一顿一顿的（2026-12-03 用户反馈）
+let held = false;
+window.dragging = () => held;
+const grab = async (e, kind) => {
+  if (e.button !== 0) return;
+  e.preventDefault(); e.stopPropagation();
+  held = true;
+  try { await window.pywebview.api.live_overlay_grab(kind); } finally { held = false; last = ''; }
+};
+cap.addEventListener('mousedown', (e) => grab(e, 'move'));
+document.getElementById('grip').addEventListener('mousedown', (e) => grab(e, 'size'));
 window.addEventListener('pywebviewready', tick);
 </script>
 </body>

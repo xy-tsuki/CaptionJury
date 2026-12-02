@@ -13,6 +13,8 @@ sys.stdout.reconfigure(encoding="utf-8")
 from core import live, live_cloud, ws  # noqa: E402
 from core.live_audio import RATE  # noqa: E402
 
+live.PACK_CHARS = 0  # 拆句和逐字时间的用例不装回一条（装回一条在 live_unit 里测）
+
 # ---------- WebSocket 帧：客户端发的带掩码，收的时候能拆分片、自动回 pong ----------
 assert ws._mask(ws._mask(b"hello world" * 50, b"abcd"), b"abcd") == b"hello world" * 50
 

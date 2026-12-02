@@ -1113,7 +1113,7 @@ class Api:
         # trp：译文还在路上，悬浮窗先留出译文那一行的位置，译文到了不会把整块往上顶
         return {"items": [{"text": x["text"], "tr": x.get("tr", "") if x.get("tr_src") == x["text"] else "",
                            "trp": tr_on and x.get("tr_src") != x["text"] and x.get("tr_try", 0) < 2}
-                          for x in s.get("cap", [])[-3:]],
+                          for x in s.get("cap", [])[-8:]],  # 悬浮窗按自己的高度挑能放下的几句
                 "open": self._live.open_text(), "phase": s["phase"], "style": live.style(store.load_config())}
 
     def live_ai_get(self):
@@ -1123,7 +1123,8 @@ class Api:
             {"id": k, "label": e["short"], "note": "云端，" + e["price"], "ready": live_cloud.ready(k)}
             for k, e in live_cloud.ENGINES.items()]
         return {"conf": live_ai.conf(cfg), "choices": engines.choices(cfg, mt=True), "langs": live_ai.TR_LANGS,
-                "asr": asr, "engine": (cfg.get("live") or {}).get("engine", "local"), "qwen": models.installed(cfg, "qwen")}
+                "asr": asr, "engine": (cfg.get("live") or {}).get("engine", "local"), "qwen": models.installed(cfg, "qwen"),
+                "tones": {k: v[0] for k, v in live_ai.TONES.items()}}
 
     def live_ai_set(self, changes):
         cfg = store.load_config()
@@ -1152,7 +1153,7 @@ class Api:
         # 窗口一出现就按物理像素摆到该放的地方（core/winpos.py：混合缩放的多屏下 pywebview 的坐标换算会把窗口放到屏幕外）。
         # 不能用 hidden=True 建：pywebview 的透明窗口靠“先显示再隐藏、开始加载时再显示”这套流程，隐藏着建会丢掉透明，
         # 变成一整块灰底、圆角外露白边。
-        # easy_drag 关掉：只有字幕区（.pywebview-drag-region）能拖，右下角的拉伸手柄要自己处理鼠标
+        # easy_drag 关掉：拖动和改大小都由页面在按下鼠标时调 live_overlay_grab，交给系统自己做（core/winpos.grab）
         self._ov_hwnd = None
         self._overlay = webview.create_window("实时字幕", self._url + "overlay.html", js_api=self, width=winpos.SIZE[0],
                                               height=winpos.SIZE[1], on_top=True, frameless=True, easy_drag=False,
@@ -1188,6 +1189,17 @@ class Api:
         if self._overlay:  # 用户在悬浮窗上点了 ×
             self._overlay = None
             self._save_geom()
+
+    def live_overlay_grab(self, kind="move"):
+        """悬浮窗上按下鼠标时调（move：字幕区，size：右下角手柄）：交给系统拖动或改大小，松手后才返回。
+        改完大小重新变透明（winpos.reshow）。"""
+        if not (self._overlay and self._ov_hwnd) or kind not in winpos.HT:
+            return False
+        winpos.grab(self._ov_hwnd, kind)
+        if kind == "size":
+            winpos.reshow(self._ov_hwnd)
+        self._overlay_track()
+        return True
 
     def live_overlay_size(self, width, height):
         """悬浮窗右下角手柄拖动时调：按左上角不动改大小。"""

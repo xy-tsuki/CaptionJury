@@ -67,6 +67,18 @@ def set_rect(hwnd, rect):
     ctypes.windll.user32.SetWindowPos(hwnd, None, l, t, r - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE)
 
 
+HT = {"move": 2, "size": 17}  # HTCAPTION、HTBOTTOMRIGHT
+
+
+def grab(hwnd, kind="move"):
+    """按住悬浮窗时交给 Windows 自己拖动（move）或从右下角改大小（size），等松开鼠标才返回。
+    以前用 pywebview 的拖动区域和脚本改大小：鼠标每动一下都经过页面和程序之间的接口调一次，拖起来一顿一顿的，
+    混合缩放的多屏下坐标换算还会跳（2026-12-03 用户反馈）。系统自己的拖动是平滑的，坐标也按物理像素。"""
+    user32 = ctypes.windll.user32
+    user32.ReleaseCapture()
+    user32.SendMessageW(hwnd, 0x00A1, HT[kind], 0)  # WM_NCLBUTTONDOWN：当作按在标题栏 / 右下角上
+
+
 def reshow(hwnd):
     """改完大小后让透明窗口重新透明：pywebview 的透明窗口一改大小，窗体会画上自己的灰色底，整块变成不透明
     （2026-12-02 用户反馈；读像素确认：改大小后各点都变成红色叠灰底的同一个颜色）。隐藏再不激活地显示一次就恢复，
