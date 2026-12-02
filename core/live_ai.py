@@ -323,7 +323,7 @@ SUM_SYS = """你在给一场正在进行的会议（或直播、课程、讲座�
   （例：讲天气反常却写成「以上気象」，按读音和上下文应为「異常気象」）；推断不出就不写这一点，
   不要按字面硬解释，也不要写成另一件说得通的事。terms 是词库，写法以它为准。
 - names 是前几版定下的人名、地名、术语的写法（原文 → 写法），照用，不要换译名；
-- previous 是上一版纪要（文字稿太长时只给最近一段，这时在上一版的基础上补充，不要删掉上一版的内容；previous 为空就从头写）；
+- previous 是上一版纪要的标题、最后一个话题和结尾（为空就从头写）；transcript 从最后一个话题开始：接着写最后一个话题（可以补充、修改它的要点和结尾，不要删掉已有的内容），再写之后的新话题；
 - frozen 是更早的话题（文字稿里已经不给了），程序会原样放在你写的话题前面：不要再写这些话题，只写 previous 和 transcript
   里的话题；但一级标题和结尾要概括整场，包括 frozen。
 写成多层级的 Markdown 大纲：
@@ -925,25 +925,32 @@ class LiveAI:
         return False
 
     def summarize(self, items):
-        """每次按整份文字稿重写纪要（一点点往上补，小模型会越补越乱、把前面的顶掉）；
-        文字稿太长时只给最近一段，连同上一版纪要，让它在上一版上补充。"""
+        """纪要只写新的：上一版里除了最后一个话题，前面的话题都定稿、由程序原样保留（freeze / join_frozen），
+        AI 只拿到最后一个话题开始以后的文字稿，接着写最后一个话题（可以补它的结尾）和之后的新话题，再重写标题、结尾和导图。
+        以前每次按整份文字稿把所有话题重写一遍，输出大半是重复的（2026-12-03 用户指出：前面的输出是白花的）；
+        早期话题光靠提示词“不要删”也保不住（1:49 的讲座实测到第 8 版时前 29 分钟的话题整节没了）。
+        最后一个话题太长时只给最近 SUM_CHARS 字。"""
         lang = TR_LANGS.get(self.conf["tr"], "简体中文")
-        rows = [f"[{_mmss(x['a'])}] {x['text']}" for x in items]
-        prev, frozen = "", []
         old = self.s.state["summary"] or {}
+        old_md = old.get("md", "")
+        _, topics, _ = md_parts(old_md)
+        start = min(topics[-1][0], items[-1]["a"]) if topics else 0  # 最后一个话题从这里开始
+        i0 = next((i for i, x in enumerate(items) if x["a"] >= start - 0.01), 0)
+        rows = [f"[{_mmss(x['a'])}] {x['text']}" for x in items[i0:]]
         if sum(len(r) + 1 for r in rows) > SUM_CHARS:
-            keep, n = [], 0
+            n, k = 0, 0
             for r in reversed(rows):
                 n += len(r) + 1
                 if n > SUM_CHARS:
                     break
-                keep.append(r)
-            rows = keep[::-1]
-            drop = -(-(len(items) - len(rows)) // SUM_BLOCK) * SUM_BLOCK  # 从前面去掉整块：起点凑满一块才挪，不变的那段能命中缓存
-            rows = [f"[{_mmss(x['a'])}] {x['text']}" for x in items[drop:]] or rows
-            # 移出文字稿的早期话题由程序原样保留：光靠提示词“不要删”保不住，1:49 的讲座实测到第 8 版时
-            # 前 29 分钟的话题整节没了（2026-12-02）
-            frozen, prev = freeze(old.get("md", ""), int(items[len(items) - len(rows)]["a"]))
+                k += 1
+            i0 += -(-(len(rows) - k) // SUM_BLOCK) * SUM_BLOCK  # 从前面去掉整块：起点凑满一块才挪，不变的那段能命中缓存
+            i0 = min(i0, len(items) - 1)
+            rows = [f"[{_mmss(x['a'])}] {x['text']}" for x in items[i0:]]
+        if topics:
+            frozen, prev = freeze(old_md, int(max(start, items[i0]["a"])) + 1)
+        else:
+            frozen, prev = [], old_md
         n = (len(rows) - 1) // SUM_BLOCK * SUM_BLOCK if rows else 0
         stable = "transcript 的前面一段（user 里的 transcript 接着往下）：\n" + "\n".join(rows[:n]) if n else ""
         text = "\n".join(rows[n:])

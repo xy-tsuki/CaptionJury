@@ -367,6 +367,27 @@ assert chat.calls[-1][1]["previous_map"].startswith("# 中心2")  # 带上一版
 assert sess.state["summary"]["md"].startswith("# 第3版") and sess.state["summary"]["map"].startswith("# 中心2")  # 导图不合格，沿用上一版
 live_ai.SUM_CHARS = keep
 
+# 纪要只写新的：上一版除了最后一个话题都定稿，文字稿从最后一个话题开始给，AI 写的早期话题去掉、定稿的原样接回
+class IncChat(FakeChat):
+    def ask(self, system, payload, stable=""):
+        self.calls.append(("sum", dict(payload)))
+        if len(self.calls) == 1:
+            return {"md": "# 甲\n\n## 开场 [00:00]\n- 寒暄\n\n## 实验 [00:20]\n- 结果一\n\n## 结论\n- 还没有"}, ""
+        return {"md": "# 乙\n\n## 开场 [00:00]\n- 乱改\n\n## 实验 [00:20]\n- 结果一\n- 结果二\n\n## 讨论 [01:10]\n- 新话题\n\n## 结论\n- 有了"}, ""
+ic = IncChat()
+sess, ai, chat, mt = make({"summary": True, "acc": API}, chat=ic)
+sess.add(0, 15, "你好")
+sess.add(20, 40, "实验结果")
+assert ai.step_sum()
+sess.add(45, 60, "结果二")
+sess.add(70, 120, "讨论一下")
+assert ai.step_sum()
+p2 = ic.calls[-1][1]
+assert p2["frozen"] == "## 开场 [00:00]\n- 寒暄" and "开场" not in p2["previous"] and "## 实验 [00:20]" in p2["previous"], p2
+assert p2["transcript"].startswith("[00:20] 实验结果") and "你好" not in p2["transcript"], p2["transcript"]
+md = sess.state["summary"]["md"]
+assert md.startswith("# 乙") and "- 寒暄" in md and "乱改" not in md and "- 结果二" in md and "## 讨论 [01:10]" in md and "- 有了" in md, md
+
 # 文字稿凑满 SUM_BLOCK 行的部分作为不变的一段（stable）单独发，剩下的在 payload 的 transcript 里
 class StableChat(FakeChat):
     def ask(self, system, payload, stable=""):
