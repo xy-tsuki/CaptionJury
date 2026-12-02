@@ -3,6 +3,8 @@ import json
 import os
 import shutil
 import sys
+import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -234,16 +236,32 @@ def new_job_dir():
     return jid, d
 
 
+# 界面的每次调用在各自的线程里跑（pywebview），快速连点时两次保存会同时写同一个任务文件。
+# 加一把锁让读写排队；Windows 上目标文件正被别的进程读着时 replace 会失败，稍等重试几次。
+_JOB_LOCK = threading.RLock()
+
+
 def save_job(job):
     path = JOBS / job["id"] / "job.json"
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(path)
+    data = json.dumps(job, ensure_ascii=False)
+    with _JOB_LOCK:
+        tmp = path.with_name(f"job.{uuid.uuid4().hex[:6]}.tmp")
+        tmp.write_text(data, encoding="utf-8")
+        for k in range(10):
+            try:
+                tmp.replace(path)
+                return
+            except PermissionError:
+                if k == 9:
+                    tmp.unlink(missing_ok=True)
+                    raise
+                time.sleep(0.05)
 
 
 def load_job(jid):
     _ensure()
-    return json.loads((JOBS / jid / "job.json").read_text(encoding="utf-8"))
+    with _JOB_LOCK:
+        return json.loads((JOBS / jid / "job.json").read_text(encoding="utf-8"))
 
 
 BAD_NAME = set('<>:"/\\|?*')
@@ -267,29 +285,58 @@ def rename_job(jid, name):
         if dst != src:
             if dst.exists() and dst.resolve() != src.resolve():  # 只改大小写时 Windows 上 dst 就是 src
                 raise ValueError("录音文件夹里已经有同名的录音，换个名字")
-            try:
-                src.rename(dst)
-            except OSError as e:
-                raise ValueError(f"录音文件改名失败（可能正在使用）：{e}")
-            for d in JOBS.iterdir():
-                f = d / "job.json"
-                if d.name == jid or not f.exists():
-                    continue
-                try:
-                    o = json.loads(f.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    continue
-                if o.get("source") == str(src):
-                    o["source"] = str(dst)
-                    if o.get("name") == src.name:
-                        o["name"] = dst.name
-                    o.pop("exports", None)
-                    save_job(o)
-            j["source"] = str(dst)
+            _move_source(j, src, dst, "录音文件")
     j["name"] = stem + suffix
     j.pop("exports", None)
     save_job(j)
     return j["name"]
+
+
+def _move_source(j, src, dst, what="源文件"):
+    """把源文件 src 改名成 dst；用同一个文件的其他任务（比如从它重新转写的）的 source 跟着改。"""
+    try:
+        src.rename(dst)
+    except OSError as e:
+        raise ValueError(f"{what}改名失败（可能正在使用）：{e}")
+    for d in JOBS.iterdir():
+        f = d / "job.json"
+        if d.name == j["id"] or not f.exists():
+            continue
+        try:
+            o = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if o.get("source") == str(src):
+            o["source"] = str(dst)
+            if o.get("name") == src.name:
+                o["name"] = dst.name
+            o.pop("exports", None)
+            save_job(o)
+    j["source"] = str(dst)
+
+
+def source_rename_target(j):
+    """历史页改名后，要不要问用户同时改源文件名：返回改成的路径，不用问时返回 None。
+    源文件不在了、是实时转写的录音（改任务名时已经一起改了）、名字本来就一样的，都不用问。"""
+    src = Path(j.get("source") or "")
+    if not j.get("source") or src.parent == REC_DIR or not src.is_file():
+        return None
+    dst = src.with_name(os.path.splitext(j["name"])[0] + src.suffix)
+    return None if dst.name == src.name else dst
+
+
+def rename_source(jid):
+    """把任务的源文件改成和任务名一样（扩展名不变），返回新路径。"""
+    j = load_job(jid)
+    dst = source_rename_target(j)
+    if dst is None:
+        raise ValueError("源文件不在了，或者名字已经一样")
+    src = Path(j["source"])
+    if dst.exists() and dst.resolve() != src.resolve():
+        raise ValueError(f"文件夹里已经有「{dst.name}」，没有改源文件名")
+    _move_source(j, src, dst)
+    save_job(j)
+    return str(dst)
 
 
 def list_jobs():
@@ -315,6 +362,7 @@ def list_jobs():
             # 没做完的任务：running（跑着或程序被关掉）、stopped（用户取消）、failed（出错）；有 params 的才能接着跑
             "state": j.get("state", "done" if "written" in j else "failed"), "error": j.get("error", ""),
             "params": j.get("params"), "diarize": bool(j.get("speakers")) or bool((j.get("params") or {}).get("diarize")),
+            "no_punct": bool(j.get("no_punct")), "speaker_tags": bool(j.get("speaker_tags")),  # 导出选项，历史页的导出菜单用
             "usage": (j.get("usage") or {}).get("total"),  # 这个任务用 AI 的合计（转写、实时和之后的翻译，usage.Meter）
         })
     return sorted(out, key=lambda x: x["created"], reverse=True)

@@ -466,7 +466,25 @@ class Api:
         if self._queue.state["running"] and c.get("id") == jid:
             return {"error": "这个任务正在运行，结束后才能改名"}
         try:
-            return {"name": store.rename_job(jid, name)}
+            name = store.rename_job(jid, name)
+        except (ValueError, OSError) as e:
+            return {"error": str(e)}
+        # 源文件是用户自己的视频或音频、名字和新名字不一样时，前端问要不要一起改
+        dst = store.source_rename_target(store.load_job(jid))
+        return {"name": name, "source": store.load_job(jid).get("source", ""), "src_to": str(dst) if dst else ""}
+
+    def rename_source(self, jid):
+        """把源文件也改成任务的新名字（用户在改名后的提示里点了同意）。"""
+        cur = (self._queue.state.get("current") or {}).get("id")
+        if self._queue.state["running"] and cur:
+            try:
+                busy = store.load_job(cur).get("source") == store.load_job(jid).get("source")
+            except (OSError, ValueError, KeyError):
+                busy = False
+            if busy:
+                return {"error": "正在转写这个文件，结束后才能改源文件名"}
+        try:
+            return {"source": store.rename_source(jid)}
         except (ValueError, OSError) as e:
             return {"error": str(e)}
 
@@ -627,6 +645,61 @@ class Api:
         if not any(s["id"] == seg["id"] for s in j["segments"]):
             j["segments"].insert(min(index, len(j["segments"])), seg)
             store.save_job(j)
+
+    # 撤销时能改回去的字段（restore_fields）
+    UNDO_FIELDS = ("text", "status", "a", "b", "speaker", "tr", "tr_by", "tr_st", "tr_why", "tr_whole", "tr_src")
+
+    def restore_fields(self, jid, items, speakers=None):
+        """撤销：把几条字幕的字段改回修改前的样子。items 是 [{id, 字段: 旧值}]，旧值 None 表示原来没有这个字段；
+        speakers 给了时说话人名单也换回去（撤销改名、合并说话人）。"""
+        j = store.load_job(jid)
+        by = {s["id"]: s for s in j["segments"]}
+        for it in items:
+            s = by.get(it.get("id"))
+            if not s:
+                continue
+            for k in self.UNDO_FIELDS:
+                if k in it:
+                    if it[k] is None:
+                        s.pop(k, None)
+                    else:
+                        s[k] = it[k]
+        if speakers is not None:
+            j["speakers"] = dict(speakers)
+        store.save_job(j)
+
+    def merge_segments(self, jid, seg_id):
+        """把这一条和下一条合成一条（两句并成一句）。返回撤销要用的 {index, count, old, ids}，出错时 {error}。"""
+        return self._regroup(jid, seg_id, lambda segs, i: lines.join(segs, i))
+
+    def split_segment(self, jid, seg_id, pos):
+        """在这一条文字的第 pos 个字前面拆成两条（这句话在这里断成两句）。返回值和 merge_segments 一样。"""
+        return self._regroup(jid, seg_id, lambda segs, i: lines.cut(segs, i, int(pos)))
+
+    def _regroup(self, jid, seg_id, fn):
+        if self._tr.state.get("running"):
+            return {"error": "正在翻译，等翻完再改断句"}
+        j = store.load_job(jid)
+        segs = j["segments"]
+        ids = [s["id"] for s in segs]
+        i = next((i for i, s in enumerate(segs) if s["id"] == seg_id), None)
+        if i is None:
+            return {"error": "找不到这一条"}
+        try:
+            at, old, new = fn(segs, i)
+        except ValueError as e:
+            return {"error": str(e)}
+        store.save_job(j)
+        return {"index": at, "count": len(new), "old": old, "ids": ids, "sel": i + 1}  # 合并后的那条、拆开后的前一条（编号就是位置）
+
+    def replace_segments(self, jid, index, count, segs, ids=None):
+        """撤销合并、拆分：把 segments[index:index+count] 换回原来那几条；ids 给了且条数对得上时，整个任务的编号也换回去。"""
+        j = store.load_job(jid)
+        j["segments"][index:index + count] = [{k: v for k, v in s.items() if k not in ("cut", "tr_stale")} for s in segs]
+        if ids and len(ids) == len(j["segments"]):
+            for s, n in zip(j["segments"], ids):
+                s["id"] = n
+        store.save_job(j)
 
     def replace_all(self, jid, find, repl):
         j = store.load_job(jid)

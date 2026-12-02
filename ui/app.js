@@ -19,6 +19,9 @@ const I = {
   find: svg('<circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L14 14"/>'),
   down: svg('<path d="M8 2.5V11M4.5 7.5L8 11l3.5-3.5M2.5 13.5h11"/>'),
   lock: svg('<rect x="3" y="7" width="10" height="6.5"/><path d="M5.2 7V5a2.8 2.8 0 015.6 0v2"/>'),
+  undo: svg('<path d="M5.5 3L2.5 6l3 3M2.5 6h7a4 4 0 010 8H6"/>'),
+  merge: svg('<path d="M2.5 3v3.5a1.5 1.5 0 001.5 1.5h8a1.5 1.5 0 011.5 1.5V13M2.5 13V9.5M13.5 3v3.5"/>'),
+  split: svg('<path d="M8 2v12M3 5L1.5 8 3 11M13 5l1.5 3L13 11M1.5 8H6M10 8h4.5"/>'),
   tr: svg('<path d="M1.8 3.2h6.4M5 2v1.2M3.2 3.2c.5 2.2 1.8 3.7 3.8 4.6M6.8 3.2C6.3 5.6 4.6 7.2 2.2 8.2M8.6 14l2.6-6.4 2.6 6.4M9.6 11.8h3.2"/>'),
 };
 
@@ -78,14 +81,6 @@ function toast(msg, action) {
   toastT = setTimeout(() => { t.hidden = true; }, action ? 8000 : 4200);
 }
 
-/* 解析时间码：00:01:02,345、1:02.3、62.3 都可以；格式不对返回 null */
-function parseTc(v) {
-  const parts = String(v).trim().replace(',', '.').split(':');
-  if (!parts[0] || parts.length > 3) return null;
-  const n = parts.map(Number);
-  return n.some((x) => !Number.isFinite(x) || x < 0) ? null : n.reduce((acc, x) => acc * 60 + x, 0);
-}
-
 /* 导出菜单：选格式，写到源文件旁边。校对页和历史页共用 */
 /* 有译文时导出菜单里多出的选项：导出原文、双语还是只要译文，译文在上还是在下，ASS 里译文的字号和颜色 */
 function exportTr(jid) {
@@ -109,6 +104,7 @@ function exportMenu(jid, small = true) {
     <summary class="btn ${small ? 'sm' : ''} solid">${I.down}导出字幕</summary>
     <div class="menu-pop">
       ${exportTr(jid)}
+      <div class="xopts">${exportOpts(jid)}</div>
       <div class="fmts">${FORMATS.map((x) => `<button type="button" class="fmt mono${f.includes(x) ? ' on' : ''}" data-xf="${x}" aria-pressed="${f.includes(x)}">${x}</button>`).join('')}</div>
       <p>写在源文件所在的文件夹（写不进去时存到"文档\字幕对照组"），再次导出会覆盖上次导出的文件。</p>
       <button class="btn sm solid" type="button" data-xgo>导出</button>
@@ -125,9 +121,31 @@ function exportMenu(jid, small = true) {
   </details>`;
 }
 
+/* 导出菜单里的两个导出选项（只影响导出的文件，不改校对页里的文字）：去掉标点、字幕带说话人（有说话人时才有） */
+function exportInfo(jid) {
+  if (S.job && S.job.id === jid) return { no_punct: S.job.no_punct, speaker_tags: S.job.speaker_tags, spk: hasSpeakers(), j: S.job };
+  const h = (S.history || []).find((x) => x.id === jid);
+  return h ? { no_punct: h.no_punct, speaker_tags: h.speaker_tags, spk: h.speakers > 0, j: h } : null;
+}
+function exportOpts(jid) {
+  const x = exportInfo(jid);
+  if (!x) return '';
+  return `<label class="check" title="导出的字幕去掉全部句号，逗号和日语顿号改成空格；校对页里的文字不变"><input type="checkbox" data-xnp ${x.no_punct ? 'checked' : ''}><span>导出时去掉标点</span></label>`
+    + (x.spk ? `<label class="check" title="每条字幕前面加上说话人的名字，例如「说话人1：」"><input type="checkbox" data-xsp ${x.speaker_tags ? 'checked' : ''}><span>字幕前面带说话人</span></label>` : '');
+}
+function bindExportOpts(m) {
+  const jid = m.dataset.exp, x = exportInfo(jid);
+  const box = $('.xopts', m);
+  if (!box || !x) return;
+  box.innerHTML = exportOpts(jid);  // 打开时重画：校对页第一次标了说话人以后才有「带说话人」
+  const np = $('[data-xnp]', box), sp = $('[data-xsp]', box);
+  if (np) np.onchange = async () => { x.j.no_punct = np.checked; await api().set_no_punct(jid, np.checked); };
+  if (sp) sp.onchange = async () => { x.j.speaker_tags = sp.checked; await api().set_speaker_tags(jid, sp.checked); };
+}
+
 function bindExport(root = document) {
   $$('[data-exp]', root).forEach((m) => {
-    m.ontoggle = () => { if (m.open) $$('[data-exp]').forEach((o) => { if (o !== m) o.open = false; }); };
+    m.ontoggle = () => { if (m.open) { $$('[data-exp]').forEach((o) => { if (o !== m) o.open = false; }); bindExportOpts(m); } };
     $$('[data-xf]', m).forEach((b) => {
       b.onclick = () => {
         const f = S.expFormats || [...S.formats];
@@ -145,6 +163,7 @@ function bindExport(root = document) {
       e.target.classList.remove('busy');
       if (out.error) return toast(out.error);
       m.open = false;
+      if (f.join() !== S.formats.join()) { S.formats = f; api().save_config({ formats: f }); }  // 新建页没有格式选项，下次转写完沿用这次的格式
       const dir = out[0].replace(/[\\/][^\\/]*$/, '');
       toast(`已导出到 ${dir}：` + out.map(fileName).join('、'), { label: '打开文件夹', fn: () => api().reveal(out[0]) });
     };
@@ -214,7 +233,6 @@ function renderNew() {
   const running = S.status && S.status.running;
   const total = S.files.reduce((a, f) => a + (f.duration || 0), 0);
   const seg = Object.entries(LANGS).map(([id, l]) => `<button type="button" class="${S.lang === id ? 'on' : ''}" aria-pressed="${S.lang === id}" data-lang="${id}">${l}</button>`).join('');
-  const fmts = FORMATS.map((f) => `<button type="button" class="fmt mono${S.formats.includes(f) ? ' on' : ''}" aria-pressed="${S.formats.includes(f)}" data-fmt="${f}">${f}</button>`).join('');
   const queue = S.files.map((f, i) => `<div class="q-row"><span class="q-name" title="${esc(f.path)}">${esc(f.name)}</span><span class="q-meta mono">${hms(f.duration)}</span><span class="q-meta mono faint">${bytes(f.size)}</span><button class="x" type="button" aria-label="从队列移除 ${esc(f.name)}" data-rm="${i}">${I.x}</button></div>`).join('');
   // 处理流程：亮的是这次会跑的步骤
   const md = (name, on) => `<span class="md${on ? '' : ' off'}"><i></i>${esc(name)}</span>`;
@@ -247,9 +265,8 @@ function renderNew() {
               ${S.opt && S.cfg && !agentMode() && !S.cfg.has_key ? `<span class="warn">还没有保存 ${esc(proofName())} 的密钥，到设置里填写，或者改用复制给 Agent 的方式。<button class="gd-help" type="button" data-guide="proof:${proofProv()}">怎么获取密钥？</button></span>` : ''}</label>
           </div>` : ''}
           <label class="opt check"${S.mode === 'light' ? ' hidden' : ''}><input type="checkbox" id="dia" ${S.dia ? 'checked' : ''}><b>区分说话人</b>
-            <p>分出是谁在说话，标到每条字幕上。适合访谈、对谈和会议；一个人讲的视频不用开。</p></label>
+            <p>分出是谁在说话，标到每条字幕上，适合访谈、对谈和会议。MOSS 还会多给一份参考字幕，校对时可以对照，但转写会慢一些。</p></label>
         </div>
-        <div class="m-sec"><span class="lbl">字幕格式</span><div class="fmts" role="group" aria-label="字幕格式">${fmts}</div><span class="faint small">保存在源文件所在的文件夹。</span></div>
         <div class="m-sec"><label class="lbl" for="terms">词库导入</label>
           <textarea class="field terms" id="terms" rows="4" placeholder="每行一个词：人名、团体、作品名、梗……&#10;只对这次转写生效，设置里的术语表照常使用。">${esc(S.terms)}</textarea>
           <div class="t-bar"><button class="btn" type="button" id="tgen">AI 生成词库</button><button class="btn" type="button" id="timp">导入词库</button><button class="btn" type="button" id="tsave">保存词库</button><span class="faint small" id="tcount">${termCount()}</span></div>
@@ -258,7 +275,7 @@ function renderNew() {
       <div class="m-go">
         ${running
     ? '<a class="btn solid" href="#progress">有任务正在转写，查看进度</a><span class="faint">当前任务结束后才能开始新的转写。</span>'
-    : `<button class="btn solid" type="button" id="go" ${S.files.length && S.formats.length ? '' : 'disabled'}>开始转写</button><span class="faint">${!S.files.length ? '先添加要转写的文件。' : !S.formats.length ? '至少选一种字幕格式。' : `${S.files.length} 个文件，共 ${hms(total)}。`}</span>`}
+    : `<button class="btn solid" type="button" id="go" ${S.files.length ? '' : 'disabled'}>开始转写</button><span class="faint">${!S.files.length ? '先添加要转写的文件。' : `${S.files.length} 个文件，共 ${hms(total)}。`}</span>`}
       </div>
     </section>
   </main>
@@ -267,7 +284,7 @@ function renderNew() {
     <div class="fs wide"><span class="t">识别</span>${md('Qwen3-ASR 主识别，逐字对时、断句', true)}${md('MOSS 区分说话人', S.dia)}</div>
     <div class="fs${flow.compare ? '' : ' off'}"><span class="t">多模型对照</span>${Object.keys(uses).length ? Object.entries(uses).map(([m, ls]) => md(`${m}（${ls.join('、')}）`, flow.compare)).join('') : '<span class="d">没有可用的备用模型</span>'}</div>
     <div class="fs wide${flow.opt ? '' : ' off'}"><span class="t">AI 精度优化</span><span class="d">${flow.opt ? `${esc(proofName())}：大纲 → Qwen 复核 → 逐句校对` : '不运行'}</span></div>
-    <div class="fs"><span class="t">生成字幕</span><span class="d mono">${S.formats.join(' ') || '未选择格式'}</span></div>
+    <div class="fs"><span class="t">生成字幕</span><span class="d" title="写在源文件所在的文件夹；格式沿用上次导出时选的，校对完可以在导出菜单里换"><span class="mono">${S.formats.join(' ')}</span>（同上次导出）</span></div>
   </section>`;
   $$('[data-lang]').forEach((b) => { b.onclick = () => { S.lang = b.dataset.lang; renderNew(); }; });
   if ($('#tipnew')) $('#tipnew').onclick = () => { S.firstRun = false; renderNew(); };
@@ -275,7 +292,6 @@ function renderNew() {
   if ($('#opt')) $('#opt').onchange = (e) => { S.opt = e.target.checked; renderNew(); };
   if ($('#compare')) $('#compare').onchange = (e) => { S.compare = e.target.checked; renderNew(); };
   $('#dia').onchange = (e) => { S.dia = e.target.checked; renderNew(); };
-  $$('[data-fmt]').forEach((b) => { b.onclick = () => { const f = b.dataset.fmt; S.formats = S.formats.includes(f) ? S.formats.filter((x) => x !== f) : FORMATS.filter((x) => x === f || S.formats.includes(x)); renderNew(); }; });
   $$('[data-rm]').forEach((b) => { b.onclick = () => { S.files.splice(+b.dataset.rm, 1); renderNew(); }; });
   $('#pick').onclick = async () => { addFiles(await api().pick_files()); };
   if ($('#go')) $('#go').onclick = start;
@@ -291,7 +307,7 @@ function modeWarn() {
   const { opt, compare } = modeFlags(S.mode);
   const out = [];
   if (S.mode === 'light' && S.cfg && !S.cfg.light_ok) out.push('轻量模式要用 Qwen3-ASR 0.6B（631 MB），<a href="#settings">到设置的「本地模型」里</a>下载。');
-  if (S.mode === 'light') out.push('轻量模式不区分说话人。只导出 TXT 时不做逐字对齐，更快。');
+  if (S.mode === 'light') out.push('轻量模式不区分说话人。' + (S.formats.every((f) => f === 'TXT') ? '这次只生成 TXT，不做逐字对齐，更快。' : ''));
   if (opt && S.cfg && !agentMode() && !S.cfg.has_key) out.push(`AI 校对需要先设置：<a href="#settings">到设置里</a>填 ${esc(proofName())} 的 API 密钥，或者改用“复制给 Agent”（用你订阅的 AI，不需要密钥）。<button class="gd-help" type="button" data-guide="proof:${proofProv()}">怎么获取密钥？</button>`);
   if (compare && !activeBackups().some(([, ms]) => ms.length)) out.push('没有可用的备用模型，只会用主模型识别。<a href="#settings">到设置里</a>下载并勾选。');
   if (opt && agentMode() && S.mode !== 'custom') out.push('跑到 AI 校对时会暂停，在进度页把提示词复制给你的 Agent，再把回复粘贴回来。');
@@ -306,7 +322,6 @@ function addFiles(list) {
 
 async function start() {
   if (!S.files.length) return toast('请先添加文件');
-  if (!S.formats.length) return toast('请至少选择一种字幕格式');
   const { opt, compare } = modeFlags(S.mode);
   const r = await api().start(S.files.map((f) => f.path), S.lang, opt, S.formats, S.mode === 'light' ? false : S.dia, compare, S.terms, S.mode);
   if (r.error) return toast(r.error);
@@ -594,6 +609,7 @@ async function renderReview() {
         <button class="ico" type="button" aria-label="上一条" title="上一条" id="prev">${I.prev}</button>
         <button class="ico play" type="button" aria-label="播放" id="play">${I.play}</button>
         <button class="ico" type="button" aria-label="下一条" title="下一条" id="next">${I.next}</button>
+        <button class="btn sm ghost undo" type="button" id="undo" disabled title="没有可以撤销的修改">${I.undo}撤销</button>
         <span class="tc mono" id="clock">00:00:00,000</span><span class="of mono">/ ${hms(j.duration)}</span>
       </div>
       <div class="cmp" id="cmp"></div>
@@ -603,7 +619,7 @@ async function renderReview() {
         <select class="pick" id="jobsel" aria-label="切换转写结果">${options}</select>
         <div class="seg small" role="group" aria-label="筛选" id="flt"></div>
         <div class="seg small trv" role="group" aria-label="显示原文还是译文" id="trv"></div>
-        <div class="sp">${trMenu(j)}<select class="pick" id="linemax" aria-label="导出时每条字幕的字数" title="导出时一句太长就拆成几条字幕，在标点或停顿处拆开；列表里的竖线就是拆开的位置">${Object.entries(LINE_KINDS).map(([k, l]) => `<option value="${k}" ${(j.line_max || 'wide') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>${j.line_max === 'custom' ? `<span class="linenum" title="导出时每条字幕最多几个字，中文和日语（带假名的句子）分开算"><label>中文<input class="field" type="number" id="linezh" min="4" max="60" value="${lineNums(j)[0]}"></label><label>日语<input class="field" type="number" id="lineja" min="4" max="60" value="${lineNums(j)[1]}"></label></span>` : ''}<label class="check tags" title="导出的字幕去掉全部句号，逗号和日语顿号改成空格"><input type="checkbox" id="nopunct" ${j.no_punct ? 'checked' : ''}><span>去掉标点</span></label>${hasSpeakers() ? `<label class="check tags"><input type="checkbox" id="tags" ${j.speaker_tags ? 'checked' : ''}><span>字幕带说话人</span></label>` : ''}<button class="btn sm" type="button" id="fr" aria-expanded="false">${I.find}查找替换</button>${exportMenu(j.id)}</div>
+        <div class="sp">${trMenu(j)}<select class="pick" id="linemax" aria-label="导出时每条字幕的字数" title="导出时一句太长就拆成几条字幕，在标点或停顿处拆开；列表里的竖线就是拆开的位置">${Object.entries(LINE_KINDS).map(([k, l]) => `<option value="${k}" ${(j.line_max || 'wide') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>${j.line_max === 'custom' ? `<span class="linenum" title="导出时每条字幕最多几个字，中文和日语（带假名的句子）分开算"><label>中文<input class="field" type="number" id="linezh" min="4" max="60" value="${lineNums(j)[0]}"></label><label>日语<input class="field" type="number" id="lineja" min="4" max="60" value="${lineNums(j)[1]}"></label></span>` : ''}<button class="btn sm" type="button" id="fr" aria-expanded="false">${I.find}查找替换</button>${exportMenu(j.id)}</div>
       </div>
       <div class="frbar" id="frbar" hidden>
         <input class="field" id="f1" placeholder="查找" aria-label="查找"><input class="field" id="f2" placeholder="替换为" aria-label="替换为"><button class="btn sm" type="button" id="frgo">全部替换</button>
@@ -614,7 +630,7 @@ async function renderReview() {
     </section>
   </main>
   <section class="wave" aria-label="时间轴">
-    <div class="ov" id="ov" title="整段录音：彩色是已修正和存疑的位置，点击跳过去"></div>
+    <div class="ov" id="ov" title="整段录音：彩色是已修正和存疑的位置。点击或拖动跳到那里"></div>
     <div class="w-t mono" id="wt"></div>
     <canvas id="wc" height="52" aria-hidden="true"></canvas>
     <div class="w-s" id="ws"></div>
@@ -627,17 +643,22 @@ async function renderReview() {
   m.onplay = icon; m.onpause = icon;
   m.ontimeupdate = () => {
     $('#clock').textContent = hms(m.currentTime, true);
-    moveHead();
     if (S.stopAt != null && m.currentTime >= S.stopAt) { m.pause(); S.stopAt = null; }  // 播放这一条：到出点停
-    const seg = j.segments.find((s) => m.currentTime >= s.a && m.currentTime < s.b);
-    if (seg && seg.id !== S.sel && !m.paused) select(seg.id, false);
+    // 光标在输入框里时不跟着播放换句：换句会把输入框重画成下一句，正在改的字就写到下一句去了
+    const seg = S.scrub ? null : S.job.segments.find((s) => m.currentTime >= s.a && m.currentTime < s.b);
+    if (seg && seg.id !== S.sel && !m.paused && !editing()) select(seg.id, false);
+    if (!S.scrub && follow(m.currentTime)) drawWave(); else moveHead();  // 拖动进度条、边缘时时间条不翻页
   };
+  m.onclick = () => { S.stopAt = null; m.paused ? m.play() : m.pause(); };
+  $('#undo').onclick = undo;
+  drawUndo();
   $('#jobsel').onchange = async (e) => { await openJob(e.target.value); renderReview(); };
   if ($('#tiprev')) $('#tiprev').onclick = (e) => { tipHide('review'); e.currentTarget.parentElement.remove(); };
   const relimit = async (kind, zh, ja) => {
     // 换了每条字数：服务器按新字数重新拆，列表跟着变；选中的条目和播放位置尽量保持
     const m = $('#media'), pos = m ? m.currentTime : 0, at = current() ? current().a : 0;
     await api().set_line_max(j.id, kind, zh, ja);
+    S.undo = [];  // 重新拆过、编号全变了，之前的修改没法再撤销
     if (kind === 'custom' && S.cfg) [S.cfg.line_zh, S.cfg.line_ja] = [zh ?? lineNums(j)[0], ja ?? lineNums(j)[1]];
     await openJob(j.id);
     const hit = S.job.segments.find((s) => s.b > at + 0.01) || S.job.segments[0];
@@ -648,23 +669,20 @@ async function renderReview() {
   $('#linemax').onchange = (e) => relimit(e.target.value, null, null);
   const nums = () => relimit('custom', Number($('#linezh').value) || null, Number($('#lineja').value) || null);
   if ($('#linezh')) { $('#linezh').onchange = nums; $('#lineja').onchange = nums; }
-  $('#nopunct').onchange = async (e) => { j.no_punct = e.target.checked; await api().set_no_punct(j.id, e.target.checked); };
-  if ($('#tags')) $('#tags').onchange = async (e) => { j.speaker_tags = e.target.checked; await api().set_speaker_tags(j.id, e.target.checked); };
   $('#fr').onclick = () => { const b = $('#frbar'); b.hidden = !b.hidden; $('#fr').setAttribute('aria-expanded', !b.hidden); if (!b.hidden) $('#f1').focus(); };
   $('#frgo').onclick = async () => {
     const f = $('#f1').value;
     if (!f) return;
+    const before = snap(S.job.segments.filter((s) => (s.text || '').includes(f)), ['text']);
     const n = await api().replace_all(j.id, f, $('#f2').value);
+    if (n) pushUndo(`替换「${f}」${n} 处`, () => restore(before));
     await openJob(j.id);
     drawFilters(); drawList(); drawCmp(); drawWave(); drawTrMenu();
     toast(n ? `替换了 ${n} 处` : '没有找到');
   };
-  $('#ov').onclick = (e) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    const t = (e.clientX - r.left) / r.width * total();
-    const near = j.segments.reduce((a, s) => (Math.abs((s.a + s.b) / 2 - t) < Math.abs((a.a + a.b) / 2 - t) ? s : a), j.segments[0]);
-    if (near) select(near.id, true);
-  };
+  scrubber($('#ov'), (x) => x * total());
+  scrubber($('#wc'), (x) => windowStart() + x * SPAN);
+  window.onresize = () => { if ($('#wc')) drawWave(); };
   bindExport($('.e-bar'));
   bindTrMenu();
   drawFilters(); drawTrView(); drawList(); drawCmp(); drawWave(); drawTrBar();
@@ -839,6 +857,7 @@ async function trFinished(st) {
 }
 
 async function openJob(id) {
+  if (!S.job || S.job.id !== id) { S.undo = []; S.w0 = null; }  // 撤销只在同一个任务里有效
   S.job = await api().job(id);
   if (!S.job.segments.some((s) => s.id === S.sel)) S.sel = S.job.segments[0]?.id ?? 1;
 }
@@ -897,7 +916,7 @@ async function refreshCuts() {
 
 const fltHit = (s) => S.flt === 'all' || s.status === S.flt || (S.flt.startsWith('tr-') && trState(trHeadOf(s)) === S.flt.slice(3));
 
-/* 列表里每条原文下面的译文行：可以直接改，回车或点别处保存 */
+/* 列表里每条原文下面的译文行：和原文一样只显示，点这一条在左边改 */
 function trLine(s) {
   const st = trState(s);
   const head = trHeadOf(s);
@@ -908,7 +927,7 @@ function trLine(s) {
   if (st === 'keep') return `<span class="trl tr-keep"><span class="trx faint">已经是${TR_LANG[trLang()]}，不用翻译，原样保留</span></span>`;
   const empty = st === 'none' ? '还没有翻译' : '';
   const ph = empty ? ` data-ph="${empty}"` : '';
-  return `<span class="trl tr-${st}" lang="${trAttr(s)}"><span class="trx" contenteditable="plaintext-only" spellcheck="false" role="textbox" aria-label="第 ${s.id} 条的译文"${ph} data-tr="${s.id}" data-was="${esc(s.tr || '')}">${esc(s.tr || '')}</span>${st === 'ok' ? '' : trChip(st)}</span>`;
+  return `<span class="trl tr-${st}" lang="${trAttr(s)}"><span class="trx"${ph}>${esc(s.tr || '')}</span>${st === 'ok' ? '' : trChip(st)}</span>`;
 }
 
 function rowHtml(s) {
@@ -925,27 +944,17 @@ function drawList() {
   const rows = S.job.segments.filter(fltHit);
   $('#list').innerHTML = rows.map(rowHtml).join('') || '<p class="none-hit">这一类已经清空了。</p>';
   $$('.row').forEach((r) => {
-    r.onclick = (e) => { if (!e.target.closest('.trx[contenteditable]')) select(+r.dataset.id, true); };
-    r.onkeydown = (e) => { if (e.target === r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); select(+r.dataset.id, true); } };
-  });
-  bindTrEdits();
-}
-
-/* 列表里直接改译文：点进去时只切换选中，不重画列表（重画会丢掉光标） */
-function bindTrEdits() {
-  $$('#list .trx[contenteditable]').forEach((x) => {
-    const id = +x.dataset.tr;
-    x.onfocus = () => { if (S.sel !== id) select(id, false); };
-    x.onkeydown = (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); x.blur(); }
-      if (e.key === 'Escape') { x.textContent = x.dataset.was || ''; x.blur(); }
-    };
-    x.onblur = () => { const t = x.textContent.trim(); if (t !== (x.dataset.was || '').trim()) saveTr(id, t); };
+    r.onclick = () => select(+r.dataset.id, true);
+    r.onkeydown = (e) => { if (e.target === r && e.key === 'Enter') { e.preventDefault(); select(+r.dataset.id, true); } };  // 空格键是播放 / 暂停
   });
 }
 
 async function saveTr(id, text) {
+  // 改之前记下同一句各条的译文字段（整句译文挂在第一条上时，一改会动好几条）
+  const me = S.job.segments.find((x) => x.id === id);
+  const before = snap(S.job.segments.filter((x) => x === me || (me && me.src && x.src === me.src)), TR_KEYS);
   const out = await api().set_translation(S.job.id, id, text);
+  pushUndo(`第 ${id} 条的译文`, () => restore(before), id);
   for (const f of out) {
     const s = S.job.segments.find((x) => x.id === f.id);
     if (s) { Object.assign(s, f); s.tr_stale = false; }
@@ -954,20 +963,81 @@ async function saveTr(id, text) {
   for (const f of out) {
     const s = S.job.segments.find((x) => x.id === f.id);
     const el = s && $(`.row[data-id="${s.id}"] .trl`);
-    if (el && !el.contains(document.activeElement)) el.outerHTML = trLine(s);
+    if (el) el.outerHTML = trLine(s);
   }
   $$('.row').forEach((r) => r.classList.toggle('stale', !!(S.job.segments.find((x) => x.id === +r.dataset.id) || {}).tr_stale));
-  bindTrEdits();
   drawFilters(); drawCmpTr(); drawSub(); drawTrMenu();
 }
 
 function current() { return S.job.segments.find((s) => s.id === S.sel) || S.job.segments[0]; }
+
+/* 光标在输入框里（最终字幕、译文、说话人名、查找替换、字数……）：播放时不换句，空格键、Ctrl+Z 交给输入框 */
+function editing() {
+  const a = document.activeElement;
+  return !!(a && a.matches && (a.matches('input:not([type=checkbox]):not([type=radio]):not([type=button]), textarea, select') || a.isContentEditable));
+}
+
+/* 空格键：光标不在输入框里时，在校对页播放 / 暂停（按钮、列表条目获得焦点时也是，不触发它们的点击） */
+window.addEventListener('keydown', (e) => {
+  if (e.code !== 'Space' || e.ctrlKey || e.altKey || e.metaKey || e.repeat || editing()) return;
+  const m = $('#media');
+  if (!m || !$('#play')) return;
+  e.preventDefault();
+  S.stopAt = null;
+  m.paused ? m.play() : m.pause();
+}, true);
+
+/* ---------- 撤销 ----------
+   每次修改前记下这几条原来的字段，撤销时让服务器改回去，再重新读任务。最多记 UNDO_MAX 步，换任务清空。
+   合并、拆分会重新编号，撤销时连编号一起换回去，所以栈里更早的几步（按编号记的）照样对得上。 */
+const UNDO_MAX = 100;
+const TR_KEYS = ['tr', 'tr_by', 'tr_st', 'tr_why', 'tr_whole', 'tr_src'];
+const snap = (segs, keys) => segs.map((s) => Object.fromEntries([['id', s.id], ...keys.map((k) => [k, s[k] ?? null])]));
+const restore = (items, speakers) => api().restore_fields(S.job.id, items, speakers ?? null);
+function pushUndo(label, fn, sel) {
+  S.undo = S.undo || [];
+  S.undo.push({ label, fn, sel });
+  if (S.undo.length > UNDO_MAX) S.undo.shift();
+  drawUndo();
+}
+function drawUndo() {
+  const b = $('#undo');
+  if (!b) return;
+  const u = S.undo || [];
+  const top = u[u.length - 1];
+  b.disabled = !top;
+  b.title = top ? `撤销：${top.label}（Ctrl+Z）` : '没有可以撤销的修改';
+}
+async function undo() {
+  if (S.undoing) return;
+  const u = (S.undo || []).pop();
+  drawUndo();
+  if (!u) return;
+  S.undoing = true;
+  try {
+    await u.fn();
+    await openJob(S.job.id);
+    if (u.sel != null && S.job.segments.some((s) => s.id === u.sel)) S.sel = u.sel;
+    drawFilters(); drawList(); drawCmp(); drawWave(); drawTrMenu();
+    const r = $(`.row[data-id="${S.sel}"]`);
+    if (r) r.scrollIntoView({ block: 'nearest' });
+    toast(`已撤销：${u.label}`);
+  } finally { S.undoing = false; }
+}
+/* 校对页里光标不在输入框时，Ctrl+Z 撤销上一步修改；在输入框里交给输入框自己的撤销 */
+window.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z' || !$('#undo')) return;
+  if (editing()) return;
+  e.preventDefault();
+  undo();
+});
 
 function drawCmp() {
   const s = current();
   if (!s) { $('#cmp').innerHTML = '<p class="faint small">这份结果没有字幕条目。</p>'; return; }
   drawSub();
   const cands = [];
+  const first = S.job.segments[0] === s, last = S.job.segments[S.job.segments.length - 1] === s;
   const missed = !s.qwen;  // Qwen 没识别出、由其他模型补上的一条
   const backups = ((S.cfg && S.cfg.backup_names) || [['mimo', 'MiMo'], ['whisper', 'Whisper'], ['parakeet', 'Parakeet']]).filter(([k]) => s[k]);
   if (s.alt) backups.push(['alt', s.alt_name]);  // 支持多个备用模型之前的旧任务
@@ -987,39 +1057,39 @@ function drawCmp() {
     return `<div class="cd${ad ? ' ad' : ''}${alt ? ' alt' : ''}"><span class="who"${alt ? ' title="切块交界处时间没对齐，这个模型把这一段又听写了一遍，常带着前后句的一部分"' : ''}>${esc(who)}</span><span class="txt" lang="${langAttr(s.lang)}">${markDiff(t, other)}</span><button class="btn sm${ad ? ' ghost' : ''}" type="button" data-adopt="${esc(t)}" ${ad ? 'disabled' : ''}>${ad ? '已采用' : '采用'}</button></div>`;
   }).join('');
   $('#cmp').innerHTML = `
-    <div class="cmp-h"><h2>第 ${s.id} 条<span class="stt ${stc(s.status)}"><i class="dot"></i>${TAGS[s.status] || '初稿'}</span></h2>${hasSpeakers() ? speakerBar(s) : ''}</div>
+    <div class="cmp-h"><h2>第 ${s.id} 条<span class="stt ${stc(s.status)}"><i class="dot"></i>${TAGS[s.status] || '初稿'}</span></h2>${speakerBar(s)}</div>
     ${s.why ? `<p class="why${s.status === 'fix' ? ' fix' : ''}">${esc(s.why)}</p>` : ''}
     ${rows ? `<div class="cands">${rows}</div>` : ''}
-    <div class="final"><div class="final-h"><span>最终字幕</span><span id="trupd"></span></div><textarea class="field" id="final" rows="2" lang="${langAttr(s.lang)}" aria-label="最终字幕">${esc(s.text)}</textarea></div>
+    <div class="final"><div class="final-h"><span>最终字幕</span><span class="fh-r"><span id="trupd"></span><button class="btn sm ghost" type="button" id="cutseg" title="在光标处把这一条拆成两条（这句话在这里断开）">${I.split}在光标处拆开</button></span></div><textarea class="field" id="final" rows="2" lang="${langAttr(s.lang)}" aria-label="最终字幕">${esc(s.text)}</textarea></div>
     <div id="cmptr"></div>
-    <div class="tim">
-      ${[['a', '入点'], ['b', '出点']].map(([k, l]) => `<div class="tim-r"><span>${l}</span><input class="field mono" data-tc="${k}" value="${hms(s[k], true)}" aria-label="${l}"><button class="btn sm" type="button" data-nudge="${k}" data-d="-0.1" aria-label="${l}提前 0.1 秒">−0.1</button><button class="btn sm" type="button" data-nudge="${k}" data-d="0.1" aria-label="${l}推后 0.1 秒">+0.1</button><button class="btn sm ghost" type="button" data-here="${k}" title="设为当前播放位置">设为播放位置</button></div>`).join('')}
-    </div>
-    <div class="tim-acts"><span class="dur mono">时长 ${(s.b - s.a).toFixed(2)} 秒</span><button class="btn sm" type="button" id="playseg">${I.play}播放这一条</button>${s.status !== 'keep' ? '<button class="btn sm" type="button" id="ok" title="文字没问题，不用改">标为已确认</button>' : ''}<button class="btn sm ghost danger" type="button" id="del">${I.trash}删除这条</button></div>`;
-  $$('[data-adopt]').forEach((b) => { b.onclick = () => setText(b.dataset.adopt); });
-  $('#final').onchange = (e) => setText(e.target.value);
+    <div class="tim-acts"><span class="dur mono" title="出入点在底部时间条上拖方块的左右边缘来改">${hms(s.a, true)} → ${hms(s.b, true)} · ${(s.b - s.a).toFixed(2)} 秒</span><button class="btn sm" type="button" id="playseg">${I.play}播放这一条</button>${s.status !== 'keep' ? '<button class="btn sm" type="button" id="ok" title="文字没问题，不用改">标为已确认</button>' : ''}</div>
+    <div class="tim-acts edit-acts"><button class="btn sm ghost" type="button" id="joinprev" ${first ? 'disabled' : ''} title="和上一条合成一条">${I.merge}并入上一条</button><button class="btn sm ghost" type="button" id="joinnext" ${last ? 'disabled' : ''} title="和下一条合成一条">${I.merge}和下一条合并</button><button class="btn sm ghost danger" type="button" id="del">${I.trash}删除这条</button></div>`;
+  // 处理函数都用画面上的这一条 s，不用 current()：播放、点别的条目以后，保存时选中的可能已经换了
+  $$('[data-adopt]').forEach((b) => { b.onclick = () => setText(b.dataset.adopt, s); });
+  const fin = $('#final');
+  fin.onchange = () => { S.saving = setText(fin.value, s); };
+  const caret = () => { S.caret = { id: s.id, pos: fin.selectionStart, val: fin.value }; };
+  fin.onkeyup = caret; fin.onmouseup = caret; fin.onblur = caret; fin.onselect = caret;
+  $('#cutseg').onclick = () => splitSeg(s);
+  $('#joinprev').onclick = () => { const i = S.job.segments.indexOf(s); if (i > 0) mergeSeg(S.job.segments[i - 1], s); };
+  $('#joinnext').onclick = () => mergeSeg(s, null);
   drawCmpTr();
   const m = $('#media');
-  $$('[data-tc]').forEach((i) => {
-    i.onchange = () => {
-      const t = parseTc(i.value);
-      if (t == null) { toast('时间格式不对，例如 00:01:02,345'); drawCmp(); return; }
-      setTimes(i.dataset.tc, t);
-    };
-  });
-  $$('[data-nudge]').forEach((b) => { b.onclick = () => setTimes(b.dataset.nudge, s[b.dataset.nudge] + Number(b.dataset.d)); });
-  $$('[data-here]').forEach((b) => { b.onclick = () => setTimes(b.dataset.here, m.currentTime); });
   $('#playseg').onclick = () => { m.currentTime = s.a; S.stopAt = s.b; m.play(); };
-  $('#del').onclick = deleteSeg;
-  if ($('#ok')) $('#ok').onclick = confirmSeg;
-  if (!hasSpeakers()) return;
+  $('#del').onclick = () => deleteSeg(s);
+  if ($('#ok')) $('#ok').onclick = () => confirmSeg(s);
   $('#spk').onchange = async (e) => {
+    const before = snap([s], ['speaker']), names = { ...(S.job.speakers || {}) };
     await api().set_speaker(S.job.id, s.id, e.target.value);
+    pushUndo(`第 ${s.id} 条的说话人`, () => restore(before, names), s.id);
     await reloadSpeakers();
+    if (e.target.value === '+' && $('#spkname')) { $('#spkname').focus(); $('#spkname').select(); }  // 新说话人：接着就能改名
   };
   const name = $('#spkname');
   if (name) name.onchange = async (e) => {
+    const before = snap(S.job.segments.filter((x) => x.speaker === s.speaker), ['speaker']), names = { ...(S.job.speakers || {}) };
     await api().rename_speaker(S.job.id, s.speaker, e.target.value);
+    pushUndo(`说话人改名「${names[s.speaker] || ''}」`, () => restore(before, names), s.id);
     await reloadSpeakers();
   };
 }
@@ -1085,35 +1155,67 @@ async function reloadSpeakers() {
   drawList(); drawCmp();
 }
 
-/* 改入点或出点；服务器会把时间夹在前后两条之间，以返回的为准 */
-async function setTimes(k, t, s = current()) {
+/* 改入点或出点；服务器会把时间夹在前后两条之间，以返回的为准。quiet：拖动时由调用的地方统一记撤销、统一重画 */
+async function setTimes(k, t, s = current(), quiet = false) {
   const want = k === 'a' ? [t, s.b] : [s.a, t];
+  const before = snap([s], ['a', 'b']);
   const got = await api().set_times(S.job.id, s.id, want[0], want[1]);
   if (Math.abs(got[k] - t) > 0.0005) toast(k === 'a' ? '入点不能早于上一条的出点，也不能晚于出点' : '出点不能晚于下一条的入点，也不能早于入点');
+  if (!quiet && (got.a !== s.a || got.b !== s.b)) pushUndo(`第 ${s.id} 条的时间`, () => restore(before), s.id);
   s.a = got.a; s.b = got.b;
+  if (quiet) return;
   const m = $('#media');
-  if (m && k === 'a') m.currentTime = s.a;
+  if (m && k === 'a' && m.paused) m.currentTime = s.a;
   drawList(); drawCmp(); drawWave();
 }
 
-async function deleteSeg() {
+async function deleteSeg(s = current()) {
   const segs = S.job.segments;
-  const i = segs.findIndex((x) => x.id === S.sel);
+  const i = segs.indexOf(s);
   if (i < 0) return;
-  const r = await api().delete_segment(S.job.id, S.sel);
+  const r = await api().delete_segment(S.job.id, s.id);
   segs.splice(i, 1);
   S.sel = (segs[i] || segs[i - 1] || {}).id;
   drawFilters(); drawList(); drawCmp(); drawWave();
-  toast(`已删除第 ${r.seg.id} 条`, { label: '撤销', fn: async () => {
-    await api().restore_segment(S.job.id, r.seg, r.index);
-    await openJob(S.job.id);
-    S.sel = r.seg.id;
-    drawFilters(); drawList(); drawCmp(); drawWave();
-  } });
+  pushUndo(`删除第 ${r.seg.id} 条`, () => api().restore_segment(S.job.id, r.seg, r.index), r.seg.id);
+  toast(`已删除第 ${r.seg.id} 条`, { label: '撤销', fn: undo });
 }
 
-async function setText(t) {
-  const s = current();
+/* 把 a 和它的下一条合成一条（b 给了时是确认过的下一条，中途换过就不做） */
+async function mergeSeg(a, b) {
+  await S.saving;  // 先等正在保存的文字存完
+  const segs = S.job.segments, i = segs.indexOf(a);
+  if (i < 0 || i + 1 >= segs.length || (b && segs[i + 1] !== b)) return;
+  const r = await api().merge_segments(S.job.id, a.id);
+  await regrouped(r, `合并第 ${a.id}、${segs[i + 1].id} 条`, a.id);
+}
+
+/* 在最终字幕框的光标处把 s 拆成两条 */
+async function splitSeg(s) {
+  await S.saving;
+  const c = S.caret;
+  if (!c || c.id !== s.id) { toast('先在「最终字幕」里把光标放到要拆开的地方'); $('#final').focus(); return; }
+  if (c.val !== s.text) { toast('文字还没保存，点一下框外面再拆'); return; }
+  const r = await api().split_segment(S.job.id, s.id, c.pos);
+  await regrouped(r, `拆开第 ${s.id} 条`, s.id);
+}
+
+/* 合并、拆开以后：记撤销（连编号一起换回去），重新读任务 */
+async function regrouped(r, label, sel) {
+  if (r.error) { toast(r.error); return; }
+  pushUndo(label, () => api().replace_segments(S.job.id, r.index, r.count, r.old, r.ids), sel);
+  S.caret = null;
+  await openJob(S.job.id);
+  S.sel = r.sel;
+  drawFilters(); drawList(); drawCmp(); drawWave(); drawTrMenu();
+  const row = $(`.row[data-id="${S.sel}"]`);
+  if (row) row.scrollIntoView({ block: 'nearest' });
+}
+
+async function setText(t, s = current()) {
+  if (t === s.text) return;
+  const before = snap([s], ['text', 'status']);
+  pushUndo(`第 ${s.id} 条的文字`, () => restore(before), s.id);
   s.text = t;
   const st = await api().update_text(S.job.id, s.id, t);
   if (st) s.status = st;  // 改过以后变成已确认
@@ -1125,8 +1227,9 @@ async function setText(t) {
   }
 }
 
-async function confirmSeg() {
-  const s = current();
+async function confirmSeg(s = current()) {
+  const before = snap([s], ['status']);
+  pushUndo(`第 ${s.id} 条标为已确认`, () => restore(before), s.id);
   await api().confirm_segment(S.job.id, s.id);
   s.status = 'keep';
   drawFilters(); drawList(); drawCmp(); drawWave();
@@ -1140,6 +1243,7 @@ function select(id, seek) {
   const s = current();
   const m = $('#media');
   if (seek && m) m.currentTime = s.a;
+  if (s && (s.a < windowStart() || s.b > windowStart() + SPAN)) S.w0 = Math.max(0, s.a - 8);  // 选中的条目不在时间条里才挪
   $$('#list .row.sel').forEach((r) => r.classList.remove('sel'));
   const now = $(`.row[data-id="${id}"]`);
   if (now) now.classList.add('sel');
@@ -1155,10 +1259,51 @@ function step(d) {
   if (n) select(n.id, true);
 }
 
+/* 底部时间条显示 SPAN 秒。起点 S.w0 只在选中的条目或播放位置跑出去时才挪（以前跟着选中的条目走，
+   拖完一个边缘、点一下方块整条就跳，播放时光标不换句又会跑出时间条） */
 const SPAN = 32;
 function windowStart() {
-  const s = current();
-  return Math.max(0, (s ? s.a : 0) - 8);
+  if (S.w0 == null) { const s = current(); S.w0 = Math.max(0, (s ? s.a : 0) - 8); }
+  return S.w0;
+}
+/* 播放位置跑出时间条时翻一页（左边留 back 秒），返回挪没挪 */
+function follow(t, back = 2) {
+  const w0 = windowStart();
+  if (t >= w0 && t <= w0 + SPAN - 1) return false;
+  S.w0 = Math.max(0, t - back);
+  return true;
+}
+
+/* 进度条：在 el 上点击或拖动跳到那个时间（at 把 0–1 的横向位置换成秒）。拖动时只跳播放位置，松手选中那里的条目 */
+function scrubber(el, at) {
+  el.onpointerdown = (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const m = $('#media');
+    if (!m) return;
+    const r = el.getBoundingClientRect();
+    const seek = (ev) => {
+      const t = Math.min(total(), Math.max(0, at(Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)))));
+      m.currentTime = t;
+      $('#clock').textContent = hms(t, true);
+      moveHead(t);
+      return t;
+    };
+    S.scrub = true;
+    el.setPointerCapture(e.pointerId);
+    let t = seek(e);
+    el.onpointermove = (ev) => { t = seek(ev); };
+    el.onpointerup = el.onpointercancel = () => {
+      el.onpointermove = el.onpointerup = el.onpointercancel = null;
+      S.scrub = false;
+      // 选中那里的条目；落在两条之间的空隙时选最近的一条，免得左边和视频上还是很远的那条
+      const gap = (x) => (t < x.a ? x.a - t : t >= x.b ? t - x.b : 0);
+      const hit = S.job.segments.reduce((a, x) => (!a || gap(x) < gap(a) ? x : a), null);
+      follow(t, 8);
+      if (hit && hit.id !== S.sel && !editing()) select(hit.id, false);
+      drawWave();
+    };
+  };
 }
 
 function drawWave() {
@@ -1184,15 +1329,22 @@ function drawWave() {
   const vis = S.job.segments.filter((x) => x.b > t0 && x.a < t0 + SPAN);
   $('#ws').innerHTML = vis.map((x) => `<button type="button" class="blk ${stc(x.status)}${x.id === S.sel ? ' sel' : ''}" style="left:${(x.a - t0) / SPAN * 100}%;width:${(x.b - x.a) / SPAN * 100}%" data-b="${x.id}" aria-label="跳到第 ${x.id} 条" title="${esc(x.text)}">${x.id}<i class="eg l" title="拖动改入点"></i><i class="eg r" title="拖动改出点"></i></button>`).join('') + '<span class="head" id="head"></span>';
   $$('[data-b]').forEach((b) => { b.onclick = () => select(+b.dataset.b, true); });
+  $('#ws').onclick = (e) => {  // 点方块之间的空白：跳到那个时间
+    if (e.target.id !== 'ws') return;
+    const r = e.currentTarget.getBoundingClientRect(), m = $('#media');
+    if (m) m.currentTime = windowStart() + (e.clientX - r.left) / r.width * SPAN;
+    moveHead();
+  };
   bindEdges();
   // 总览：整段录音里已修正和存疑的位置，加一个框标出下面波形显示的范围
   const T = total();
   $('#ov').innerHTML = S.job.segments.filter((x) => x.status === 'ask' || x.status === 'fix').map((x) => `<i class="${stc(x.status)}" style="left:${x.a / T * 100}%;width:${(x.b - x.a) / T * 100}%"></i>`).join('')
-    + `<span class="vw" style="left:${t0 / T * 100}%;width:${Math.min(100, SPAN / T * 100)}%"></span>`;
+    + `<span class="vw" style="left:${t0 / T * 100}%;width:${Math.min(100, SPAN / T * 100)}%"></span><span class="ph" id="ovh"></span>`;
   moveHead();
 }
 
-/* 拖时间条的左右边缘改入点、出点：拖动时只挪方块，松手再保存 */
+/* 拖时间条的左右边缘改入点、出点：拖动时只挪方块（暂停时视频跟着跳到那一帧），松手再保存。
+   和相邻一条首尾相连时交界处一起移动，一次撤销两条一起改回去。 */
 function bindEdges() {
   $$('#ws .eg').forEach((h) => {
     h.onclick = (e) => e.stopPropagation();  // 拖完松手不算点击方块
@@ -1210,37 +1362,67 @@ function bindEdges() {
       const mblk = mate && $(`#ws [data-b="${mate.id}"]`);
       const box = $('#ws').getBoundingClientRect(), t0 = windowStart();
       const place = (el, a, b) => { el.style.left = (a - t0) / SPAN * 100 + '%'; el.style.width = (b - a) / SPAN * 100 + '%'; };
+      const m = $('#media'), wasPaused = !m || m.paused;
       let t = s[k];
       h.setPointerCapture(e.pointerId);
+      blk.classList.add('drag');
+      S.scrub = true;
       h.onpointermove = (ev) => {
         t = Math.min(hi, Math.max(lo, t0 + (ev.clientX - box.left) / box.width * SPAN));
         place(blk, k === 'a' ? t : s.a, k === 'b' ? t : s.b);
         if (mblk) place(mblk, mk === 'a' ? t : mate.a, mk === 'b' ? t : mate.b);
+        $('#clock').textContent = hms(t, true);
+        if (m && wasPaused) { m.currentTime = t; moveHead(t); }
       };
       h.onpointerup = h.onpointercancel = async () => {
         h.onpointermove = h.onpointerup = h.onpointercancel = null;
-        if (Math.abs(t - s[k]) < 0.005) return;
+        blk.classList.remove('drag');
+        S.scrub = false;
+        if (Math.abs(t - s[k]) < 0.005) { drawWave(); return; }
         t = Math.round(t * 1000) / 1000;
-        S.sel = s.id;
-        // 先让出位置的那条先改，免得服务器按旧的相邻时间把另一条夹住
-        const shrink = (k === 'a') === (t > s.a);
-        if (mate && !shrink) await setTimes(mk, t, mate);
-        await setTimes(k, t, s);
-        if (mate && shrink) await setTimes(mk, t, mate);
+        const before = snap(mate ? [s, mate] : [s], ['a', 'b']);
+        // 先改让出位置的那条，免得服务器按旧的相邻时间把另一条夹住：
+        // 拖入点往右、拖出点往左是这条变短（先改这条），反过来是相邻那条变短（先改那条）
+        const shrink = k === 'a' ? t > s.a : t < s.b;
+        if (mate && !shrink) await setTimes(mk, t, mate, true);
+        await setTimes(k, t, s, true);
+        if (mate && shrink) await setTimes(mk, t, mate, true);
+        pushUndo(`第 ${s.id} 条的${k === 'a' ? '入点' : '出点'}`, () => restore(before), s.id);
+        if (S.sel !== s.id) select(s.id, false);
+        drawList(); drawCmp(); drawWave();
       };
     };
   });
 }
 
-function moveHead() {
+/* 播放位置：时间条上的红线和总览条上的红线（t 不给时用视频的当前时间） */
+function moveHead(t) {
   const h = $('#head'), m = $('#media');
   if (!h || !m) return;
-  const p = (m.currentTime - windowStart()) / SPAN * 100;
+  if (t == null) t = m.currentTime;
+  const p = (t - windowStart()) / SPAN * 100;
   h.style.left = p + '%';
   h.style.display = p < 0 || p > 100 ? 'none' : '';
+  const o = $('#ovh');
+  if (o) o.style.left = Math.min(100, t / total() * 100) + '%';
 }
 
 /* ---------- 历史 ---------- */
+/* 历史页改了任务名以后，问要不要把源文件（用户自己的视频或音频）也改成这个名字 */
+async function askRenameSource(j, r) {
+  const from = fileName(r.source), to = fileName(r.src_to);
+  const dir = r.source.replace(/[\\/][^\\/]*$/, '');
+  if (!confirm(`任务已改名。要不要把源文件也改成同样的名字？\n\n${from}\n→ ${to}\n\n位置：${dir}\n剪辑软件里用到这个文件的工程会找不到它，要重新链接。`)) {
+    toast('已改名，源文件名没有改；之后导出的字幕用新名字');
+    return;
+  }
+  const out = await api().rename_source(j.id);
+  if (out.error) { toast(out.error); return; }
+  j.source = out.source;
+  if (S.job && S.job.id === j.id) S.job.source = out.source;
+  toast(`已改名，源文件也改成了「${to}」`);
+}
+
 async function renderHistory() {
   const jobs = S.history = await api().jobs();
   if (!jobs.length) {
@@ -1330,7 +1512,8 @@ function drawHistory() {
           else {
             j.name = r.name;
             if (S.job && S.job.id === j.id) S.job.name = r.name;
-            toast('已改名，之后导出的字幕用新名字');
+            if (r.src_to) await askRenameSource(j, r);
+            else toast('已改名，之后导出的字幕用新名字');
           }
         }
         drawHistory();
@@ -1848,7 +2031,7 @@ async function poll() {
 
 async function boot() {
   S.cfg = await api().config();
-  S.lang = S.cfg.lang; S.mode = S.cfg.mode || 'accurate'; S.opt = S.cfg.opt; S.compare = S.cfg.compare; S.dia = S.cfg.diarize; S.formats = S.cfg.formats;
+  S.lang = S.cfg.lang; S.mode = S.cfg.mode || 'accurate'; S.opt = S.cfg.opt; S.compare = S.cfg.compare; S.dia = S.cfg.diarize; S.formats = (S.cfg.formats || []).length ? S.cfg.formats : ['SRT', 'ASS'];
   showSys(S.cfg.gpu_backend);
   window.addEventListener('hashchange', route);
   const si = await api().setup_info();  // 运行库或必装模型缺了，先进引导页
