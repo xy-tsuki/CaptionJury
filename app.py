@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import webview
 from webview.dom import DOMEventHandler
@@ -27,6 +28,17 @@ TOKEN = secrets.token_urlsafe(16)
 OVERLAY_MIN = (320, 70)  # 悬浮字幕窗最小的宽和高
 NO_WINDOW = 0x08000000
 MIN_LEN = 0.2  # 一条字幕最短 0.2 秒
+def open_ok(url):
+    """open_url 放不放行：https、有主机名、不含空白和控制字符。"""
+    if not isinstance(url, str) or len(url) > 2000 or re.search(r"[\s\x00-\x1f\x7f]", url):
+        return False
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        return False
+    return u.scheme == "https" and bool(u.hostname) and not u.username
+
+
 MEDIA_EXT = "*.mp4;*.mkv;*.mov;*.webm;*.avi;*.ts;*.wav;*.mp3;*.flac;*.m4a;*.aac;*.ogg;*.opus"
 
 
@@ -691,6 +703,14 @@ class Api:
         subprocess.Popen(["explorer", "/select,", path])
         return {}
 
+    def open_url(self, url):
+        """用系统默认浏览器打开外部链接（教程里的官方页面）。只放行 https，防止页面里混进 file:、javascript: 之类的地址。"""
+        url = str(url or "")
+        if not open_ok(url):
+            return {"error": "只能打开 https 开头的网址"}
+        os.startfile(url)
+        return {}
+
     # ---------- settings ----------
     def config(self):
         cfg = store.load_config()
@@ -831,6 +851,8 @@ class Api:
             "size": sum(f["size"] for k, f in m["files"].items() if not Path(cfg[k]).is_file()),
             "use": [lang for lang in m.get("langs", ()) if name in picked.get(lang, [])],
             "cloud": bool(m.get("cloud")),
+            "short": m.get("short", m["label"]),
+            "provider": cloud_asr.SERVICES[m["cloud"]][0] if m.get("cloud") else "",  # 云端转写是哪家服务商，教程按它打开
         } for name, m in models.MODELS.items()]
 
     def cloud_key(self, name, key):

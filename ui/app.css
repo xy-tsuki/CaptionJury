@@ -538,3 +538,31 @@ mark:empty{display:none}
 .linenum { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: var(--fg2); }
 .linenum label { display: inline-flex; gap: 3px; align-items: center; }
 .linenum input { width: 52px; padding: 2px 4px; min-height: 0; height: 26px; }
+
+/* 「怎么获取密钥？」教程弹层（ui/guide.js） */
+.gd-back{position:fixed;inset:0;z-index:50;background:rgba(36,39,43,.38);display:flex;align-items:center;justify-content:center;padding:24px 16px}
+.gd{width:min(640px,100%);max-height:100%;display:flex;flex-direction:column;background:var(--bg);border:1px solid var(--line2);box-shadow:0 12px 40px rgba(0,0,0,.18)}
+.gd-head{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+.gd-head h2{flex:1;min-width:0;font-size:16px;font-weight:600;overflow-wrap:anywhere}
+.gd-body{overflow:auto;padding:16px;display:flex;flex-direction:column;gap:14px;overflow-wrap:anywhere}
+.gd-reg{max-width:100%}
+.gd-reg button{white-space:normal}
+.gd-cards{display:flex;flex-direction:column;gap:10px}
+.gd-card{display:flex;flex-direction:column;gap:4px;text-align:left;padding:12px 14px;background:var(--panel);border:1px solid var(--line);cursor:pointer;line-height:1.6;transition:border-color .16s var(--ease)}
+.gd-card:hover{border-color:var(--line2)}
+.gd-card.top{border-color:var(--acc)}
+.gd-name{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.gd-price{font-size:13px;color:var(--fg2)}
+.gd-go{font-size:13px;color:var(--acc)}
+.gd-inline{background:none;border:0;padding:0;color:var(--acc);cursor:pointer;font-size:12px;text-decoration:underline}
+.gd-price-list{margin:0;padding-left:18px;font-size:13px;color:var(--fg2);line-height:1.7}
+.gd-steps{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:14px}
+.gd-steps li{padding-left:2px;line-height:1.7}
+.gd-steps li>p{margin-top:4px;font-size:13px;color:var(--fg2)}
+.gd-steps li>.warn{color:#6E430D}
+.gd-links{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:6px}
+.gd-link{display:inline-flex;align-items:center;gap:4px;color:var(--acc);font-size:13px;text-decoration:underline;text-underline-offset:2px}
+.gd-link svg{width:12px;height:12px}
+.gd-help{background:none;border:0;padding:0;color:var(--acc);cursor:pointer;font-size:12px;text-decoration:underline;text-underline-offset:2px}
+.gd-h3{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+@media (max-width:520px){.gd-back{padding:0}.gd{height:100%;border:0}}

@@ -43,6 +43,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - `core/winpos.py`：悬浮窗按物理像素摆放（混合缩放的多屏下不经过 pywebview 的坐标换算），`place` 是可单测的纯函数。
 - `core/store.py`：配置、加密密钥和任务文件，全部在 `%LOCALAPPDATA%\CaptionJury`（可用环境变量 `CAPTIONJURY_HOME` 改位置；设了它就不做旧目录迁移）。
 - `ui/`：前端页面（`ui/vendor/` 是导图用的第三方库 markmap-view 和 d3，带许可证；首次运行引导、新建、进度、校对和逐句对照各模型结果、历史记录、设置）。左侧导航，没有构建步骤；颜色变量都在 `app.css` 开头，字幕状态（一致 / 已确认 / 已修正 / 存疑 / 初稿）在列表、筛选和时间轴上用同一套颜色。
+- `ui/guide.js`：「怎么获取密钥？」教程弹层。`GUIDES` 是每家服务商的推荐语、价格和分步教程（注册 → 实名或充值 → 创建密钥 → 复制 → 粘贴到哪一栏），`GUIDE_PICK` 是按地区（中国大陆 / 以外）和用途（`proof` 服务商接口、`free` 免费大模型、`cloud` 云端转写）推荐哪几家。任何带 `data-guide="用途[:服务商]"` 的按钮都打开它；带 `data-ext` 的链接经 `Api.open_url` 用系统浏览器打开（`app.open_ok` 只放行 https）。链接和价格是 2026-12-02 按官方页面核实的，官方改版时改这里。
 - `tests/`：单元测试和各种手动检查脚本，见下面"常用命令"。
 - `参考稿_*.txt`：测试视频的人工校对稿，用来算字错率。内容是私人录音，只放在本机，不进仓库（已写进 .gitignore）。
 
@@ -52,7 +53,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - 构建安装包：`powershell -ExecutionPolicy Bypass -File packaging\build.ps1`，输出 `build\installer\CaptionJury-Setup-<版本>.exe`。需要 Python 3.11 和 Inno Setup 6.5 以上；本机没有 Inno Setup 时加 `-SkipInstaller` 只出 `build\dist\CaptionJury\CaptionJury.exe`（目录结构和安装后一样，可以直接运行）。
 - 发版：改 `core/version.py` → 合并到 main → 推送 `vX.Y.Z` tag，`.github/workflows/release.yml` 会构建安装包并发 Release。在 Actions 页面手动运行同一个流程只构建、不发版，安装包在构建产物里，用来发版前试装。
 - 语法检查：`PY -m compileall -q app.py core tests`
-- 单元测试（不需要模型和网络）：`PY tests/speakers_unit.py`、`PY tests/deepseek_unit.py`、`PY tests/backups_unit.py`、`PY tests/download_unit.py`、`PY tests/extras_unit.py`、`PY tests/align_unit.py`、`PY tests/runtime_unit.py`、`PY tests/resume_unit.py`、`PY tests/migrate_unit.py`、`PY tests/translate_unit.py`、`PY tests/translate_app_unit.py`、`PY tests/live_unit.py`、`PY tests/winpos_unit.py`、`PY tests/live_ai_unit.py`、`PY tests/rename_unit.py`、`PY tests/engines_unit.py`（`translate_unit` 和 `translate_app_unit` 是翻译和双语导出，假的翻译接口；`translate_app_unit` 自己用临时数据目录）
+- 单元测试（不需要模型和网络）：`PY tests/speakers_unit.py`、`PY tests/deepseek_unit.py`、`PY tests/backups_unit.py`、`PY tests/download_unit.py`、`PY tests/extras_unit.py`、`PY tests/align_unit.py`、`PY tests/runtime_unit.py`、`PY tests/resume_unit.py`、`PY tests/migrate_unit.py`、`PY tests/translate_unit.py`、`PY tests/translate_app_unit.py`、`PY tests/live_unit.py`、`PY tests/winpos_unit.py`、`PY tests/live_ai_unit.py`、`PY tests/rename_unit.py`、`PY tests/engines_unit.py`、`PY tests/open_url_unit.py`（`translate_unit` 和 `translate_app_unit` 是翻译和双语导出，假的翻译接口；`translate_app_unit` 自己用临时数据目录）
 - 字错率：`PY tests/cer.py 参考稿_VID_1001.txt 结果.srt [job.json ...] [-v]`
 - 按读音的字错率（写法不同、读音相同不算错，日语内容用这个）：`PY tests/cer_kana.py 参考稿.txt 结果.srt job.json [-- 参考稿2.txt 结果2 ...] [-v]`，多段时给出加权合计。需要另装 `pykakasi`（不进 requirements.txt）。宣传和比较用的精度数字以它为准。
 - 需要本机模型的检查（不进 CI）：

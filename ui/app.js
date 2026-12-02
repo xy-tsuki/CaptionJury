@@ -244,7 +244,7 @@ function renderNew() {
               ${S.compare && !anyBackup ? '<span class="warn">没有可用的备用模型，到设置里下载并勾选。</span>' : ''}</label>
             <label class="opt check"><input type="checkbox" id="opt" ${S.opt ? 'checked' : ''}><b>AI 精度优化</b>
               <p>${esc(proofName())} 写全文大纲找出专有名词，Qwen 带着这些词再听一遍，最后对照各份结果逐句校对。只发送文字。${agentMode() ? '跑到这一步时会暂停，在进度页复制提示词给 Agent，再把回复粘贴回来。' : ''}</p>
-              ${S.opt && S.cfg && !agentMode() && !S.cfg.has_key ? `<span class="warn">还没有保存 ${esc(proofName())} 的密钥，到设置里填写，或者改用复制给 Agent 的方式。</span>` : ''}</label>
+              ${S.opt && S.cfg && !agentMode() && !S.cfg.has_key ? `<span class="warn">还没有保存 ${esc(proofName())} 的密钥，到设置里填写，或者改用复制给 Agent 的方式。<button class="gd-help" type="button" data-guide="proof:${proofProv()}">怎么获取密钥？</button></span>` : ''}</label>
           </div>` : ''}
           <label class="opt check"${S.mode === 'light' ? ' hidden' : ''}><input type="checkbox" id="dia" ${S.dia ? 'checked' : ''}><b>区分说话人</b>
             <p>分出是谁在说话，标到每条字幕上。适合访谈、对谈和会议；一个人讲的视频不用开。</p></label>
@@ -292,7 +292,7 @@ function modeWarn() {
   const out = [];
   if (S.mode === 'light' && S.cfg && !S.cfg.light_ok) out.push('轻量模式要用 Qwen3-ASR 0.6B（631 MB），<a href="#settings">到设置的「本地模型」里</a>下载。');
   if (S.mode === 'light') out.push('轻量模式不区分说话人。只导出 TXT 时不做逐字对齐，更快。');
-  if (opt && S.cfg && !agentMode() && !S.cfg.has_key) out.push(`AI 校对需要先设置：<a href="#settings">到设置里</a>填 ${esc(proofName())} 的 API 密钥，或者改用“复制给 Agent”（用你订阅的 AI，不需要密钥）。`);
+  if (opt && S.cfg && !agentMode() && !S.cfg.has_key) out.push(`AI 校对需要先设置：<a href="#settings">到设置里</a>填 ${esc(proofName())} 的 API 密钥，或者改用“复制给 Agent”（用你订阅的 AI，不需要密钥）。<button class="gd-help" type="button" data-guide="proof:${proofProv()}">怎么获取密钥？</button>`);
   if (compare && !activeBackups().some(([, ms]) => ms.length)) out.push('没有可用的备用模型，只会用主模型识别。<a href="#settings">到设置里</a>下载并勾选。');
   if (opt && agentMode() && S.mode !== 'custom') out.push('跑到 AI 校对时会暂停，在进度页把提示词复制给你的 Agent，再把回复粘贴回来。');
   return out.map((x) => `<span class="warn">${x}</span>`).join('');
@@ -1371,7 +1371,7 @@ async function renderSettings() {
   const files = (m) => m.files.map((f) => `<div class="mrow"><span>${m.files.length > 1 ? esc(f.key.replace(/^\w+_/, '')) : '文件'}</span><input class="field mono" data-cfg="${f.key}" value="${esc(f.path)}" aria-label="${esc(m.label)} 路径"><span class="ok${f.ok ? '' : ' bad'}">${f.ok ? '就绪' : '找不到文件'}</span></div>`).join('');
   // 云端转写不用下载：显示密钥框（和同一家服务商的校对接口共用密钥）
   const cloudRow = (m) => `<div class="key"><input class="field mono" type="password" autocomplete="off" style="flex:1;min-width:220px" data-ckey="${m.name}" placeholder="${m.installed ? '已保存，粘贴新密钥可替换' : '粘贴 API 密钥'}" aria-label="${esc(m.label)} 的 API 密钥"><button class="btn" type="button" data-csave="${m.name}">保存</button>${m.installed ? `<button class="btn ghost danger" type="button" data-cdel="${m.name}">删除密钥</button>` : ''}</div>`;
-  const card = (m) => `<div class="mcard"><div class="mhead"><b>${esc(m.label)}</b><span class="state${m.installed ? '' : ' no'}"><i></i>${m.cloud ? (m.installed ? '已填密钥' : '还没填密钥') : m.installed ? '已安装' : '未安装'}</span></div><p class="desc">${esc(m.desc)}</p>${m.cloud ? cloudRow(m) : fetchRow(m)}${m.role === 'backup' ? `<div class="muse">${m.langs.map((l) => `<label class="check"><input type="checkbox" data-bk="${m.name}" data-lang="${l}" ${m.use.includes(l) ? 'checked' : ''}><span>用于${LANG[l]}</span></label>`).join('')}${m.installed ? '' : `<span class="faint">${m.cloud ? '没填密钥时不会使用' : '未安装时不会使用'}</span>`}</div>` : ''}${m.cloud ? '' : files(m)}</div>`;
+  const card = (m) => `<div class="mcard"><div class="mhead"><b>${esc(m.label)}</b><span class="state${m.installed ? '' : ' no'}"><i></i>${m.cloud ? (m.installed ? '已填密钥' : '还没填密钥') : m.installed ? '已安装' : '未安装'}</span></div><p class="desc">${esc(m.desc)}</p>${m.cloud ? cloudRow(m) + `<p><button class="gd-help" type="button" data-guide="cloud:${m.provider}">怎么获取 ${esc(m.short)} 的密钥？</button></p>` : fetchRow(m)}${m.role === 'backup' ? `<div class="muse">${m.langs.map((l) => `<label class="check"><input type="checkbox" data-bk="${m.name}" data-lang="${l}" ${m.use.includes(l) ? 'checked' : ''}><span>用于${LANG[l]}</span></label>`).join('')}${m.installed ? '' : `<span class="faint">${m.cloud ? '没填密钥时不会使用' : '未安装时不会使用'}</span>`}</div>` : ''}${m.cloud ? '' : files(m)}</div>`;
   const group = (role) => ms.filter((m) => m.role === role).map(card).join('');
   view.innerHTML = `
   <main class="s-grid">
@@ -1382,12 +1382,12 @@ async function renderSettings() {
         <div class="stack">
           <label class="lab"><span>文件转写的校对用</span><select class="field" id="peng">${engOpts(c.choices.filter((x) => x.kind !== 'mt'), c.proof_engine)}</select></label>
           ${agentMode() ? '<p class="desc">复制给 Agent：适合订阅了 Claude、ChatGPT、Gemini 等、但没有 API 密钥的情况。跑到 AI 精度优化时转写会暂停，进度页给出提示词：复制给 Agent，等它回复完，把回复整段粘贴回来。每个文件要复制粘贴两次（先写大纲，再逐句校对），也可以跳过其中一步。实时转写等不及粘贴，用不了这种方式。</p>' : ''}
-          <h3>服务商接口</h3>
+          <div class="gd-h3"><h3>服务商接口</h3><button class="gd-help" type="button" data-guide="proof">怎么获取密钥？各地区推荐哪家</button></div>
           <div class="apis">${c.apis.map(apiCard).join('')}${S.apiDraft ? apiDraftCard() : ''}</div>
           <div><button class="btn" type="button" id="apiadd">＋ 添加接口</button> <span class="faint small">填接口地址会自动认出是哪家；同一家服务商的几个接口（比如两个模型）共用一个密钥。</span></div>
-          <h3>免费大模型</h3>
+          <div class="gd-h3"><h3>免费大模型</h3><button class="gd-help" type="button" data-guide="free">怎么获取密钥？</button></div>
           <p class="desc">硅基流动、智谱都有免费的小模型，注册拿 API 密钥，中国大陆能直接用。不认识游戏名、店名这类专有名词，适合要求不高、量大的地方。</p>
-          ${c.free_llm.map((f) => `<div class="lab"><span>${esc(f.label)} · ${esc(f.model)}</span><div class="key">
+          ${c.free_llm.map((f) => `<div class="lab"><span>${esc(f.label)} · ${esc(f.model)} <button class="gd-help" type="button" data-guide="free:${f.key}">怎么获取密钥？</button></span><div class="key">
             <input class="field mono" type="password" autocomplete="off" style="flex:1;min-width:220px" data-freekey="${f.key}" placeholder="${f.has_key ? '已保存，粘贴新密钥可替换' : '粘贴 API 密钥'}" aria-label="${esc(f.label)} 的 API 密钥">
             <button class="btn" type="button" data-freesave="${f.key}">保存</button>${f.has_key ? `<button class="btn ghost danger" type="button" data-freedel="${f.key}">删除</button>` : ''}</div></div>`).join('')}
           <p class="lock">${I.lock}<span>密钥都用 Windows DPAPI 加密保存，只有当前 Windows 账户能解开。</span></p>
@@ -1424,7 +1424,7 @@ async function renderSettings() {
           <h3>区分说话人</h3>${group('diarize')}
           <h3>轻量模式</h3>${group('light')}
           <h3>备用模型</h3>${ms.filter((m) => m.role === 'backup' && !m.cloud).map(card).join('')}
-          <h3>云端转写</h3><p class="desc">当作备用模型用：开启多模型对照时，勾选的云端模型和本机模型一起识别，不占显卡。音频会上传到对应的服务商，按音频时长或用量收费，花费记在历史页。</p>${ms.filter((m) => m.cloud).map(card).join('')}
+          <div class="gd-h3"><h3>云端转写</h3><button class="gd-help" type="button" data-guide="cloud">怎么获取密钥？各地区推荐哪家</button></div><p class="desc">当作备用模型用：开启多模型对照时，勾选的云端模型和本机模型一起识别，不占显卡。音频会上传到对应的服务商，按音频时长或用量收费，花费记在历史页。</p>${ms.filter((m) => m.cloud).map(card).join('')}
         </div>
       </section>
       <section class="sec" id="runtime">
@@ -1587,7 +1587,7 @@ function apiCard(a) {
     </div>
     <label class="lab"><span>接口地址（OpenAI 兼容格式；改了会自动认出服务商）</span><input class="field mono" data-af="url" value="${esc(a.url || '')}" placeholder="https://…/v1"></label>
     <div class="lab"><span>模型</span><div class="key"><input class="field mono" data-af="model" list="ml-${a.id}" value="${esc(a.model || '')}" style="flex:1;min-width:220px" placeholder="模型名"><datalist id="ml-${a.id}"></datalist><button class="btn" type="button" data-alist ${a.has_key ? '' : 'disabled'}>获取模型列表</button></div><span class="faint small" data-ast></span></div>
-    <div class="lab"><span>API 密钥（同一家服务商的接口共用）</span><div class="key">
+    <div class="lab"><span>API 密钥（同一家服务商的接口共用）${GUIDES[a.provider] ? ` <button class="gd-help" type="button" data-guide="proof:${a.provider}">怎么获取 ${esc(GUIDES[a.provider].name)} 的密钥？</button>` : ''}</span><div class="key">
       <input class="field mono" data-akeyin type="password" autocomplete="off" style="flex:1;min-width:220px" placeholder="${a.has_key ? '已保存，粘贴新密钥可替换' : '粘贴 API 密钥'}" aria-label="API 密钥">
       <button class="btn" type="button" data-akey>保存</button>${a.has_key ? '<button class="btn ghost danger" type="button" data-akeydel>删除密钥</button>' : ''}</div></div>
     <div><button class="btn ghost danger sm" type="button" data-adel>删除这个接口</button></div>
@@ -1603,6 +1603,7 @@ function apiDraftCard() {
       <label class="lab"><span>服务商</span><select class="field" data-dprov><option value="" selected disabled>请选择服务商…</option>${c.providers.map((p) => `<option value="${p.key}">${esc(p.label)}${p.has_key ? '（已有密钥）' : ''}</option>`).join('')}</select></label>
       <label class="lab"><span>或者直接填接口地址（会自动认出服务商）</span><input class="field mono" data-durl placeholder="https://…/v1"></label>
     </div>
+    <p class="small"><button class="gd-help" type="button" data-guide="proof">还没有密钥？看看各地区推荐哪家、怎么申请</button></p>
   </div>`;
 }
 
