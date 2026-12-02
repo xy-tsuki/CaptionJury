@@ -6,7 +6,7 @@
 - 阿里云百炼 qwen3-asr-flash：中国大陆直连，约 0.8 元/小时。密钥就是百炼（DashScope）的 API Key，
   和设置里「阿里云百炼」接口共用 keys\\qwen.key。
 - Google Gemini 3.8 Flash：约 0.9 元/小时（2027-01-01 起翻倍），和设置里「Google Gemini」接口共用 keys\\gemini.key。
-- xAI Grok Voice Transcribe 2.0：2026-12 加入待测，xAI 2026-04 公布的价格是 0.10 美元/小时（约 0.7 元）。密钥存 keys\\xai.key。
+- xAI Grok Voice Transcribe 2.0：名言集 6.57%（和百炼差不多），0.10 美元/小时（约 0.7 元），最便宜。密钥存 keys\\xai.key。
 
 接口地址：设置里加过同一家服务商的接口时用那个接口的地址（比如百炼的国际站），否则用默认地址。
 """

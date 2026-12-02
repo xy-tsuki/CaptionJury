@@ -78,7 +78,7 @@ MODELS = {
     "grok": {
         "label": "xAI Grok Voice Transcribe 2.0（云端）", "short": "Grok", "role": "backup", "langs": ("zh", "ja"), "cloud": "grok",
         "files": {},
-        "desc": "云端转写，xAI 的语音识别，约 0.7 元/小时，还没有实测成绩。密钥在 console.x.ai 申请；音频会上传到 xAI。",
+        "desc": "云端转写，xAI 的语音识别，约 0.7 元/小时，最便宜；2026-12 实测名言集字错率 6.57%，和百炼差不多。密钥在 console.x.ai 申请；音频会上传到 xAI。",
     },
 }
 
