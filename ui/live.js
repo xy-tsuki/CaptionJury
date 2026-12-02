@@ -339,7 +339,7 @@ function drawAi() {
       <ul>
         <li><b>即时译文</b>：字幕一定下来就翻，给悬浮窗看，要快。用免费的翻译接口，或便宜快的 AI（DeepSeek Flash、qwen-flash）。</li>
         <li><b>定稿</b>：下一句出来时把上一句连同前文交给 AI，一次改正同音字、专有名词并重新翻译，换掉即时译文；后文说明了前面的意思时还会回头改。要准，用设置里加的接口：GPT-6.1 Terra 最准，GPT-6 Luna 便宜，中国大陆可以用 DeepSeek。</li>
-        <li><b>纪要</b>：大约每半分钟按整段重写一次要点和思维导图，不急，用便宜的 GPT-6 Luna 就够。</li>
+        <li><b>纪要</b>：大约每分钟按整段重写一次要点和思维导图，不急，用便宜的 GPT-6 Luna 就够。</li>
         <li><b>译文语气</b>：直播选「可爱俏皮」或「自然口语」，讲座、会议选「严肃准确」；「自动」按背景信息判断。</li>
       </ul>
     </details>
@@ -472,7 +472,7 @@ function drawSum() {
       <button type="button" data-lvexp="mapmd" ${s && s.map ? '' : 'disabled'}>导图（Markdown，可导入 XMind、幕布等）</button>
       <button type="button" data-lvexp="png" ${s && s.map ? '' : 'disabled'}>导图图片（PNG）</button>
       <button type="button" data-lvexp="jpg" ${s && s.map ? '' : 'disabled'}>导图图片（JPG）</button></div></details></div>
-    <div class="faint small lv-sumnote">${busy ? '正在更新…' : s ? `写到 ${hms(s.upto)}，大约每半分钟更新一次。` : '说满半分钟左右出第一版，之后大约每半分钟更新一次。'}</div>`)) {
+    <div class="faint small lv-sumnote">${busy ? '正在更新…' : s ? `写到 ${hms(s.upto)}，大约每分钟更新一次。` : '说满半分钟左右出第一版，之后大约每分钟更新一次。'}</div>`)) {
     $$('[data-lvsv]', head).forEach((b) => { b.onclick = () => { LV.sumView = b.dataset.lvsv; drawSum(); }; });
     $('#lvsumbig').onclick = () => { LV.sumBig = !LV.sumBig; drawSum(); };
     $('#lvsumcopy').onclick = async () => {

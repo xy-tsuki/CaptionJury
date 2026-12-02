@@ -302,9 +302,14 @@ class Chat:
             return data["choices"][0]
         raise ValueError(f"{self.name} 一直拒绝请求：{r.text[:300]}")
 
-    def ask(self, system, payload, history=()):
-        """发一次请求，history 是同一段对话里之前的（回复, 反馈）。返回 (解析出的 JSON, 原文)，出错重试两次。"""
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
+    def ask(self, system, payload, history=(), stable=""):
+        """发一次请求，history 是同一段对话里之前的（回复, 反馈）。返回 (解析出的 JSON, 原文)，出错重试两次。
+        stable 是输入里不变的一段文字（实时纪要的文字稿前半段），放法同 ask_text。"""
+        user = json.dumps(payload, ensure_ascii=False)
+        if stable and self.cfg.get("proof_provider") == "openai":
+            messages = [{"role": "system", "content": system}, {"role": "system", "content": stable}, {"role": "user", "content": user}]
+        else:
+            messages = [{"role": "system", "content": system}, {"role": "user", "content": stable + "\n" + user if stable else user}]
         for reply, feedback in history:
             messages += [{"role": "assistant", "content": reply}, {"role": "user", "content": feedback}]
 

@@ -367,6 +367,21 @@ assert chat.calls[-1][1]["previous_map"].startswith("# 中心2")  # 带上一版
 assert sess.state["summary"]["md"].startswith("# 第3版") and sess.state["summary"]["map"].startswith("# 中心2")  # 导图不合格，沿用上一版
 live_ai.SUM_CHARS = keep
 
+# 文字稿凑满 SUM_BLOCK 行的部分作为不变的一段（stable）单独发，剩下的在 payload 的 transcript 里
+class StableChat(FakeChat):
+    def ask(self, system, payload, stable=""):
+        self.stable = stable
+        rest = payload["transcript"]
+        payload = dict(payload, transcript=(stable.split("\n", 1)[1] + "\n" if stable else "") + rest)
+        return FakeChat.ask(self, system, payload)
+sc = StableChat()
+sess, ai, chat, mt = make({"summary": True, "acc": API}, chat=sc)
+for i in range(45):
+    sess.add(i, i + 1, f"第{i}句")
+assert ai.step_sum()
+assert sc.stable.count("\n") == 40 and sc.stable.splitlines()[1] == "[00:00] 第0句", sc.stable
+assert sc.calls[-1][1]["transcript"].splitlines()[-1] == "[00:44] 第44句"
+
 # 文字稿超长时早期话题由程序保留：移出文字稿的话题定稿（最后一个可能没讲完，留给 AI），AI 重写的早期话题去掉
 MD3 = "# 标题\n\n## 甲 [00:05]\n- a1\n- a2\n  - x\n- a3\n\n## 乙 [10:00]\n- b\n\n## 丙 [85:45]\n- c\n\n## 结论\n- z"
 head, topics, tail = live_ai.md_parts(MD3)

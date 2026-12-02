@@ -75,7 +75,9 @@ FIN_TIMEOUT = 60.0  # 定稿请求一批二十句，要十几秒
 MT_GAP = 1.0  # 翻译接口两次请求至少隔这么久
 BACKOFF = (30.0, 300.0)  # 被限流（429）后先歇 30 秒，再犯就翻倍，最多 5 分钟
 SUM_FIRST = 30.0  # 第一版纪要攒这么多秒就出
-SUM_SEC = 30.0  # 之后每多这么多秒的新内容重写一次（以前 120 秒，2026-12-03 用户嫌太久：纪要用 GPT-6 Luna 这类便宜模型，一小时约一块钱）
+SUM_SEC = 60.0  # 之后每多这么多秒的新内容重写一次。以前 120 秒，2026-12-03 用户嫌太久；30 秒时 GPT-6 Luna 一小时估计约 9 毛
+# （花费大头是每次重写的输出，缓存省不了），用户定的是降不到 5 毛以下就用 1 分钟
+SUM_BLOCK = 20  # 文字稿每凑满这么多行，前面的部分作为不变的消息单独发（OpenAI 新模型只在消息边界命中缓存，见 fin_parts）
 SUM_CHARS = 12000  # 文字稿超过这么多字时只给最近一段，连同上一版纪要
 SUM_MD_MAX = 8000  # 纪要最长多少字
 # 让 AI 把纪要控制在这么多字以内：90 分钟的讲座照样写得下，回复不会长到被截断；被截断时压到 SUM_TIGHT 字再要一次
@@ -317,7 +319,7 @@ def tr_parse(reply, ks):
 SUM_SYS = """你在给一场正在进行的会议（或直播、课程、讲座、访谈）写实时纪要，用{lang}写，给正在听的人随时回顾用。
 输入：
 - info 是用户给的背景信息（谁的直播或会议、标题、出场的人等），用来认出话题和专有名词；
-- transcript 是语音识别的文字稿（每行开头 [分:秒]）。会有同音错字：遇到说不通的词，先按读音推断原词
+- transcript 是语音识别的文字稿（每行开头 [分:秒]；文字稿长时前面一大段在第二条 system 消息里，user 里的 transcript 接着往下）。会有同音错字：遇到说不通的词，先按读音推断原词
   （例：讲天气反常却写成「以上気象」，按读音和上下文应为「異常気象」）；推断不出就不写这一点，
   不要按字面硬解释，也不要写成另一件说得通的事。terms 是词库，写法以它为准。
 - names 是前几版定下的人名、地名、术语的写法（原文 → 写法），照用，不要换译名；
@@ -637,8 +639,10 @@ class LiveAI:
                 chat.client.timeout = FIN_TIMEOUT
         return chat
 
-    def _ask(self, purpose, lane, system, payload):
+    def _ask(self, purpose, lane, system, payload, stable=""):
         chat = self._chat(purpose)
+        if stable:
+            return self._timed(lane, lambda: chat.ask(system, payload, stable=stable)[0])
         return self._timed(lane, lambda: chat.ask(system, payload)[0])
 
     def step(self, ending=False):
@@ -935,19 +939,23 @@ class LiveAI:
                     break
                 keep.append(r)
             rows = keep[::-1]
+            drop = -(-(len(items) - len(rows)) // SUM_BLOCK) * SUM_BLOCK  # 从前面去掉整块：起点凑满一块才挪，不变的那段能命中缓存
+            rows = [f"[{_mmss(x['a'])}] {x['text']}" for x in items[drop:]] or rows
             # 移出文字稿的早期话题由程序原样保留：光靠提示词“不要删”保不住，1:49 的讲座实测到第 8 版时
             # 前 29 分钟的话题整节没了（2026-12-02）
             frozen, prev = freeze(old.get("md", ""), int(items[len(items) - len(rows)]["a"]))
-        text = "\n".join(rows)
+        n = (len(rows) - 1) // SUM_BLOCK * SUM_BLOCK if rows else 0
+        stable = "transcript 的前面一段（user 里的 transcript 接着往下）：\n" + "\n".join(rows[:n]) if n else ""
+        text = "\n".join(rows[n:])
         # 顺序：词库、文字稿（只往后加）在前，会变的 names、上一版纪要和导图在后，前面的部分能命中缓存。
         # 上一版导图每次都给（以前只在文字稿太长时给）：让它沿用一级分支，不然导图每两分钟换一次结构（2026-12-02 讲座实测）
         payload = {"info": self.info(), "terms": self.s.terms[:40], "transcript": text, "names": old.get("names") or {},
                    "frozen": "\n\n".join(b for _, b in frozen), "previous": prev, "previous_map": old.get("map") or ""}
         try:
-            reply = self._ask("sum", "sum", SUM_SYS.format(lang=lang, budget=SUM_BUDGET), payload)
+            reply = self._ask("sum", "sum", SUM_SYS.format(lang=lang, budget=SUM_BUDGET), payload, stable)
         except deepseek.Truncated:  # 原样重发还是一样长：要求写短一点再要一次
             payload["limit"] = f"上一次回复太长被截断了：这次大纲全文压缩到 {SUM_TIGHT} 字以内，导图只留三层"
-            reply = self._ask("sum", "sum", SUM_SYS.format(lang=lang, budget=SUM_TIGHT), payload)
+            reply = self._ask("sum", "sum", SUM_SYS.format(lang=lang, budget=SUM_TIGHT), payload, stable)
         md = check_md(reply)
         if md is None:
             raise ValueError("回复格式不对，过一会儿再试")

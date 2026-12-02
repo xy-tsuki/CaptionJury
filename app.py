@@ -1197,8 +1197,8 @@ class Api:
         改完大小重新变透明（winpos.reshow）。"""
         if not (self._overlay and self._ov_hwnd) or kind not in winpos.HT:
             return False
-        moved = winpos.drag(self._ov_hwnd, kind, OVERLAY_MIN, user32=self._drag_user32)
-        if kind == "size" and moved:
+        moved, crossed = winpos.drag(self._ov_hwnd, kind, OVERLAY_MIN, user32=self._drag_user32)
+        if moved and (kind == "size" or crossed):  # 改过大小、跨过显示器（缩放变了要重画）后透明窗口会变灰，重新显示一次
             winpos.reshow(self._ov_hwnd)
         self._overlay_track()
         return True
