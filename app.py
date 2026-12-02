@@ -1153,7 +1153,7 @@ class Api:
         # 窗口一出现就按物理像素摆到该放的地方（core/winpos.py：混合缩放的多屏下 pywebview 的坐标换算会把窗口放到屏幕外）。
         # 不能用 hidden=True 建：pywebview 的透明窗口靠“先显示再隐藏、开始加载时再显示”这套流程，隐藏着建会丢掉透明，
         # 变成一整块灰底、圆角外露白边。
-        # easy_drag 关掉：拖动和改大小都由页面在按下鼠标时调 live_overlay_grab，交给系统自己做（core/winpos.grab）
+        # easy_drag 关掉：拖动和改大小都由页面在按下鼠标时调 live_overlay_grab，由 core/winpos.drag 跟着光标挪窗口
         self._ov_hwnd = None
         self._overlay = webview.create_window("实时字幕", self._url + "overlay.html", js_api=self, width=winpos.SIZE[0],
                                               height=winpos.SIZE[1], on_top=True, frameless=True, easy_drag=False,
