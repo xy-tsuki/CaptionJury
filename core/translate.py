@@ -501,7 +501,7 @@ class Baidu:
         salt = str(salt if salt is not None else random.randint(32768, 65536))
         return {"q": q, "from": self.CODES[src], "to": self.CODES[tgt], "appid": self.appid, "salt": salt, "sign": self.sign(q, salt)}
 
-    ERRORS = {"52003": "APP ID 或密钥不对", "54001": "签名错误，请检查密钥", "54003": "请求太频繁", "54004": "账户余额不足或免费额度用完了",
+    ERRORS = {"52003": "APP ID 不对或没开通通用文本翻译（APP ID 在「开发者信息」页）", "54001": "签名错误，请检查密钥", "54003": "请求太频繁", "54004": "账户余额不足或免费额度用完了",
               "58001": "不支持这个语言方向", "58002": "服务没有开通", "90107": "认证没有通过或者还没生效"}
 
     @classmethod

@@ -1413,7 +1413,7 @@ async function renderSettings() {
               <button class="btn" type="button" id="trksave">保存</button>
               ${c.has_tr_key ? '<button class="btn ghost danger" type="button" id="trkdel">删除</button>' : ''}
             </div>
-            <span class="faint small">在控制台开通「通用文本翻译」后能拿到，个人认证后每月有免费额度。</span>
+            <span class="faint small">登录百度翻译开放平台，在「管理控制台 → 开发者信息」页拿 APP ID（一串数字）和密钥，再开通「通用文本翻译」。「API Key管理」页的 Key 用不上。个人认证后每月有免费额度。</span>
           </div>
         </div>
       </section>

@@ -536,6 +536,9 @@ class Api:
         appid, secret = str(appid).strip(), str(secret).strip()
         if not appid or not secret:
             return {"error": "APP ID 和密钥都要填"}
+        if not appid.isdigit():  # 常见的填错：把「API Key管理」里的 Key 当成了 APP ID
+            return {"error": "APP ID 是一串数字（像 2015063000000001），在百度翻译开放平台「管理控制台 → 开发者信息」页，"
+                             "和密钥在一起；「API Key管理」页的 Key 不是 APP ID"}
         store.set_key(appid + "\n" + secret, TR_KEY)
         return {}
 
