@@ -2,17 +2,18 @@
    链接和步骤在 2026-12-02 按各家官方页面核实过；官方改版后改这里的 GUIDES。
    外部链接带 data-ext，点了经 Api.open_url 用系统浏览器打开（只放行 https）。 */
 
-/* 用在哪：proof 服务商接口（校对 AI），free 免费大模型，cloud 云端转写 */
+/* 用在哪：proof 服务商接口（校对 AI），free 免费大模型，cloud 云端转写，mt 翻译接口（设置 → 翻译） */
 const GUIDE_CTX = {
   proof: { title: '校对 AI 用哪家', desc: '校对只发送识别出的文字。一小时视频的校对，一般只要几毛钱。' },
   free: { title: '免费大模型', desc: '不花钱，但模型小：不认识游戏名、店名这类专有名词，适合要求不高、量大的翻译。' },
   cloud: { title: '云端转写用哪家', desc: '音频会上传到服务商，按音频时长收费。不占显卡，和本机模型一起跑。' },
+  mt: { title: '翻译接口用哪家', desc: '只发送要翻译的字幕文字，每月有免费额度，一般用不完。翻得快，但不看上下文、不认词库；要人名、术语前后一致，用 AI 翻译。' },
 };
 
 /* 每个地区、每种用途推荐哪几家，第一个是首选 */
 const GUIDE_PICK = {
-  cn: { proof: ['qwen', 'deepseek'], free: ['siliconflow', 'zhipu'], cloud: ['qwen'] },
-  intl: { proof: ['openai', 'gemini', 'deepseek'], free: ['gemini'], cloud: ['gemini', 'elevenlabs'] },
+  cn: { proof: ['qwen', 'deepseek'], free: ['siliconflow', 'zhipu'], cloud: ['qwen'], mt: ['baidu', 'microsoft'] },
+  intl: { proof: ['openai', 'gemini', 'deepseek'], free: ['gemini'], cloud: ['gemini', 'elevenlabs'], mt: ['microsoft', 'baidu'] },
 };
 
 const KEEP_KEY = '密钥通常只在创建时完整显示一次，关掉窗口就看不到了。先复制下来存好（比如粘贴到记事本），再回到这里粘贴。';
@@ -107,9 +108,9 @@ const GUIDES = {
     model: 'gemini-3.8-flash',
   },
   elevenlabs: {
-    name: 'ElevenLabs Scribe v2', region: 'intl',
+    name: 'ElevenLabs Scribe v3', region: 'intl',
     tag: '只做云端转写，在我们的几份测试稿上都排前几名。密钥要开 Speech to Text 权限。',
-    price: { cloud: 'Scribe v2 0.20 美元/小时音频，带词库再加 0.05 美元，约 1.8 元/小时；免费账号每月有 4.5 小时。' },
+    price: { cloud: 'Scribe v3 0.20 美元/小时音频，带词库再加 0.05 美元，约 1.8 元/小时；免费账号每月有 4.5 小时。' },
     steps: [
       { t: '注册 ElevenLabs', d: '打开注册页，用邮箱或 Google 账号注册。免费账号就能用接口转写。', links: [['注册页', 'https://elevenlabs.io/app/sign-up']] },
       { t: '打开 API Keys 页面', d: '登录后打开 API Keys 设置页（也可以点左下角头像进设置找「API Keys」）。', links: [['API Keys 页面', 'https://elevenlabs.io/app/settings/api-keys']] },
@@ -118,18 +119,43 @@ const GUIDES = {
     ],
     links: [['价格', 'https://elevenlabs.io/pricing/api'], ['密钥权限说明', 'https://elevenlabs.io/docs/overview/administration/workspaces/api-keys']],
   },
+  microsoft: {
+    name: '微软翻译（Azure AI Translator）', region: 'intl',
+    tag: '微软官方翻译接口，中日互译质量稳定。要一个 Azure 账号，注册时要绑信用卡验证身份（免费档不扣钱）。',
+    price: { mt: '免费档（F0）每月 200 万字符，一小时视频的字幕大约一两万字符；超出要换付费档（S1），约 10 美元/百万字符。' },
+    steps: [
+      { t: '注册 Azure 账号', d: '打开 Azure 免费账户页，用微软账号登录并按提示注册。要填手机号和信用卡做身份验证，选免费档不会扣钱。', links: [['Azure 免费账户', 'https://azure.microsoft.com/free/']] },
+      { t: '创建「翻译」资源', d: '登录 Azure 门户，点下面的链接直接打开创建页（或在顶部搜索「Translator」）。订阅选你的订阅；资源组没有就点「新建」随便起个名；区域选离你近的（如 East Asia）；名称随便填；定价层选「Free F0」。点「查看 + 创建」→「创建」，等一两分钟部署完成。', links: [['创建翻译资源', 'https://portal.azure.com/#create/Microsoft.CognitiveServicesTextTranslation']] },
+      { t: '复制密钥和区域', d: '部署完点「转到资源」，左侧选「密钥和终结点」（Keys and Endpoint）。复制「密钥 1」，再记下「位置/区域」那一栏（如 eastasia）。两个都要填。' },
+    ],
+    links: [['价格', 'https://azure.microsoft.com/pricing/details/cognitive-services/translator/'], ['官方创建教程', 'https://learn.microsoft.com/azure/ai-services/translator/create-translator-resource']],
+  },
+  baidu: {
+    name: '百度翻译开放平台', region: 'cn',
+    tag: '中国大陆直连、注册简单，用手机号和实名认证就行，不用信用卡。',
+    price: { mt: '通用文本翻译每月有免费字符额度，个人认证后额度更高，一般个人用不完；超出按字符计费。具体额度以官网为准。' },
+    steps: [
+      { t: '登录百度翻译开放平台', d: '用百度账号登录（没有就用手机号注册一个），首次进入按提示「成为开发者」，填写基本信息。', links: [['百度翻译开放平台', 'https://fanyi-api.baidu.com/']] },
+      { t: '完成个人认证', d: '在管理控制台按提示做个人实名认证（填身份证信息），通过后免费额度更高。不认证也能用，只是额度少。' },
+      { t: '开通「通用文本翻译」', d: '在产品服务里找到「通用文本翻译」，点「开通」，选标准版或高级版（个人认证后可以选高级版）。', links: [['通用文本翻译', 'https://fanyi-api.baidu.com/product/11']] },
+      { t: '复制 APP ID 和密钥', d: '打开「管理控制台 → 开发者信息」，复制 APP ID（一串数字）和密钥。注意：「API Key 管理」页的 Key 用不上，要的是开发者信息页这两个。', links: [['开发者信息页', 'https://fanyi-api.baidu.com/manage/developer']] },
+    ],
+    links: [['百度翻译开放平台', 'https://fanyi-api.baidu.com/']],
+  },
 };
 
 /* 最后一步「回到软件粘贴」：按入口说粘贴到哪一栏 */
 function guidePaste(id, ctx) {
   const g = GUIDES[id];
   const both = g.price.proof && g.price.cloud;
+  if (id === 'microsoft') return '设置 → 翻译 → 「微软翻译」一栏：左边粘贴密钥，右边填区域（如 eastasia），点「保存」。之后翻译方式就能选「微软翻译」。';
+  if (id === 'baidu') return '设置 → 翻译 → 「百度翻译」一栏：左边填 APP ID，右边粘贴密钥，点「保存」。之后翻译方式就能选「百度翻译」。';
   if (ctx === 'free' && ['siliconflow', 'zhipu'].includes(id)) return `设置 → API 接口 → 「免费大模型」，在 ${esc(g.name)} 那一行的密钥框里粘贴，点「保存」。`;
   if (ctx === 'cloud') {
     return '设置 → API 接口 → 「云端转写」，在这家的卡片里粘贴密钥，点「保存」，再勾上「用于中文」「用于日语」。开启多模型对照时就会一起识别。'
       + (both ? `这个密钥和同一页 ${esc(g.name)} 的服务商接口共用，填一处两边都能用。` : '');
   }
-  return `设置 → API 接口 → 点「＋ 添加接口」，服务商选「${esc(g.name.replace('ElevenLabs Scribe v2', 'ElevenLabs'))}」，在「API 密钥」一栏粘贴，点「保存」，再点「获取模型列表」选模型${g.model ? `（推荐 ${esc(g.model)}）` : ''}。`
+  return `设置 → API 接口 → 点「＋ 添加接口」，服务商选「${esc(g.name.replace('ElevenLabs Scribe v3', 'ElevenLabs'))}」，在「API 密钥」一栏粘贴，点「保存」，再点「获取模型列表」选模型${g.model ? `（推荐 ${esc(g.model)}）` : ''}。`
     + (both ? '同一个密钥也能用于云端转写。' : '');
 }
 
@@ -194,7 +220,7 @@ function guide(ctx, id) {
       const g = GUIDES[cur];
       const steps = g.steps.map((s) => `<li><b>${esc(s.t)}</b><p>${esc(s.d)}</p>${s.keep ? `<p class="warn">${KEEP_KEY}</p>` : ''}${(s.links || []).length ? `<div class="gd-links">${s.links.map(extLink).join('')}</div>` : ''}</li>`).join('')
         + `<li><b>回到本软件粘贴</b><p>${guidePaste(cur, ctx)}</p><p class="faint small">密钥用 Windows DPAPI 加密保存在本机，只有当前 Windows 账户能解开。不要把密钥发给别人或贴到网上。</p></li>`;
-      const price = ['proof', 'cloud', 'free'].filter((k) => g.price[k]).map((k) => `<li>${{ proof: '校对', cloud: '云端转写', free: '免费' }[k]}：${esc(g.price[k])}</li>`).join('');
+      const price = ['proof', 'cloud', 'free', 'mt'].filter((k) => g.price[k]).map((k) => `<li>${{ proof: '校对', cloud: '云端转写', free: '免费', mt: '翻译' }[k]}：${esc(g.price[k])}</li>`).join('');
       body = `${head(`怎么获取 ${esc(g.name)} 的密钥`, true)}
         <div class="gd-body">
           <p>${esc(g.tag)}</p>

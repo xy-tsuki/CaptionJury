@@ -1584,22 +1584,22 @@ async function renderSettings() {
         <div class="stack">
           <label class="lab"><span>默认翻译方式</span><select class="field" id="treng">${engOpts([{ id: 'proof', label: `跟着校对 AI（现在是 ${proofName()}）`, ok: true }].concat(c.choices), c.tr_engine === 'llm' ? 'free:' + (c.tr_llm_provider || 'siliconflow') : (c.tr_engine || 'proof'))}</select></label>
           <p class="desc">AI（服务商接口、免费大模型、Agent）会沿用这次转写的大纲、词库和文件名，人名和术语前后一致，并按拆好的条数分段。谷歌、微软、百度不看上下文、不认词库：词库里的词会原样保留在译文里，没保住的标成存疑。</p>
-          <div class="lab"><span>微软翻译（Azure AI Translator）的密钥和区域</span>
+          <div class="lab"><span class="lab-row">微软翻译（Azure AI Translator）的密钥和区域<button class="gd-help" type="button" data-guide="mt:microsoft">怎么获取密钥？</button></span>
             <div class="key">
               <input class="field mono" id="msid" type="password" autocomplete="off" style="flex:2;min-width:200px" placeholder="${c.has_ms_key ? '已保存，填新的可替换' : '密钥'}" aria-label="微软翻译密钥">
               <input class="field mono" id="msreg" autocomplete="off" style="flex:1;min-width:110px" placeholder="区域，如 eastasia" aria-label="区域">
               <button class="btn" type="button" id="mssave">保存</button>${c.has_ms_key ? '<button class="btn ghost danger" type="button" id="msdel">删除</button>' : ''}
             </div>
-            <span class="faint small">在 Azure 门户建一个「翻译」资源，选免费档（F0，每月 200 万字符），在「密钥和终结点」里拿密钥和位置（区域）。</span>
+            <span class="faint small">免费档每月 200 万字符。密钥和区域都在 Azure 门户里翻译资源的「密钥和终结点」页。</span>
           </div>
-          <div class="lab"><span>百度翻译开放平台（fanyi-api.baidu.com）的 APP ID 和密钥</span>
+          <div class="lab"><span class="lab-row">百度翻译开放平台的 APP ID 和密钥<button class="gd-help" type="button" data-guide="mt:baidu">怎么获取密钥？</button></span>
             <div class="key">
               <input class="field mono" id="trid" autocomplete="off" style="flex:1;min-width:160px" placeholder="${c.has_tr_key ? '已保存，填新的可替换' : 'APP ID'}" aria-label="APP ID">
               <input class="field mono" id="trsec" type="password" autocomplete="off" style="flex:1;min-width:160px" placeholder="密钥" aria-label="密钥">
               <button class="btn" type="button" id="trksave">保存</button>
               ${c.has_tr_key ? '<button class="btn ghost danger" type="button" id="trkdel">删除</button>' : ''}
             </div>
-            <span class="faint small">登录百度翻译开放平台，在「管理控制台 → 开发者信息」页拿 APP ID（一串数字）和密钥，再开通「通用文本翻译」。「API Key管理」页的 Key 用不上。个人认证后每月有免费额度。</span>
+            <span class="faint small">APP ID 和密钥在「管理控制台 → 开发者信息」页（「API Key 管理」页的 Key 用不上），还要开通「通用文本翻译」。</span>
           </div>
         </div>
       </section>
