@@ -11,8 +11,8 @@ os.environ["CAPTIONJURY_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.stdout.reconfigure(encoding="utf-8")
 
-from core import live_ai  # noqa: E402
-from core.live_ai import LiveAI, accept_fix, check_map, check_md, summary_md  # noqa: E402
+from core import deepseek, live_ai  # noqa: E402
+from core.live_ai import LiveAI, accept_fix, check_map, check_md, check_names, summary_md  # noqa: E402
 live_ai.MT_GAP = 0  # 测试里不用隔开请求
 live_ai.FIN_SEC, live_ai.FIX_WAIT = 8.0, 15.0  # 下面的定稿用例按这两个数写的
 API, FREE = "api:a1", "free:zhipu"
@@ -107,7 +107,8 @@ class FakeChat:
         lines = payload["transcript"].splitlines()
         md = f"# 第{len(self.calls)}版\n## 话题 {lines[0][:7]}\n" + "\n".join(f"- {x[8:]}" for x in lines)
         bad = len(self.calls) == 3  # 第三次请求的导图不合格：应该沿用上一版
-        return {"md": md, "map": "乱写" if bad else f"# 中心{len(self.calls)}\n" + "\n".join(f"- {x[8:]}" for x in lines)}, ""
+        return {"md": md, "map": "乱写" if bad else f"# 中心{len(self.calls)}\n" + "\n".join(f"- {x[8:]}" for x in lines),
+                "names": {"バーク": "伯克"}}, ""
 
     def ask_text(self, system, user):
         """定稿：改正原文（ジャンル→ジャーナル、リュガゴ→龍が如く；「乱改」整句改成别的，应该不采用），再翻译。"""
@@ -327,12 +328,15 @@ assert not ai.step_sum()
 sess.add(15, 31, "实验结果", st="tent")
 assert ai.step_sum() and sess.state["summary"]["md"].startswith("# 第1版") and sess.state["srev"] == 1
 assert sess.state["summary"]["upto"] == 31 and "- 实验结果" in sess.state["summary"]["md"]
-assert sess.state["summary"]["map"].startswith("# 中心1") and "previous_map" not in chat.calls[-1][1]
+assert sess.state["summary"]["map"].startswith("# 中心1") and chat.calls[-1][1]["previous_map"] == ""
+assert sess.state["summary"]["names"] == {"バーク": "伯克"} and chat.calls[-1][1]["names"] == {}
 assert chat.calls[-1][1]["transcript"] == "[00:00] 开场\n[00:15] 实验结果" and chat.calls[-1][1]["previous"] == ""
 assert list(chat.calls[-1][1])[:2] == ["terms", "transcript"]  # 文字稿在上一版纪要前面：前缀一样，能命中缓存
 sess.add(31, 60, "讨论")
 assert not ai.step_sum()
+assert check_names({"names": {" バーク ": "伯克", "x": 1, "": "空"}}) == {"バーク": "伯克"} and check_names({"names": []}) is None
 assert ai.step_sum(ending=True) and "- 开场" in sess.state["summary"]["md"] and "- 讨论" in sess.state["summary"]["md"]  # 整份重写
+assert chat.calls[-1][1]["previous_map"].startswith("# 中心1") and chat.calls[-1][1]["names"] == {"バーク": "伯克"}  # 导图和译名每次都给
 
 # 文字稿太长：只给最近一段，带上一版纪要
 live_ai.SUM_CHARS, keep = 30, live_ai.SUM_CHARS
@@ -342,6 +346,78 @@ assert chat.calls[-1][1]["transcript"].startswith("[01:00]") and "开场" not in
 assert chat.calls[-1][1]["previous_map"].startswith("# 中心2")  # 带上一版导图
 assert sess.state["summary"]["md"].startswith("# 第3版") and sess.state["summary"]["map"].startswith("# 中心2")  # 导图不合格，沿用上一版
 live_ai.SUM_CHARS = keep
+
+# 文字稿超长时早期话题由程序保留：移出文字稿的话题定稿（最后一个可能没讲完，留给 AI），AI 重写的早期话题去掉
+MD3 = "# 标题\n\n## 甲 [00:05]\n- a1\n- a2\n  - x\n- a3\n\n## 乙 [10:00]\n- b\n\n## 丙 [85:45]\n- c\n\n## 结论\n- z"
+head, topics, tail = live_ai.md_parts(MD3)
+assert head == "# 标题" and [t for t, _ in topics] == [5, 600, 5145] and tail == "## 结论\n- z"
+fr, prev = live_ai.freeze(MD3, 700)
+assert [t for t, _ in fr] == [5] and prev.startswith("# 标题\n\n## 乙 [10:00]") and "甲" not in prev and prev.endswith("- z")
+assert live_ai.freeze(MD3, 3)[0] == [] and live_ai.freeze("", 700) == ([], "")
+AI3 = "# 新标题\n\n## 甲 [00:05]\n- 重写\n\n## 乙 [10:00]\n- b2\n\n## 丁 [90:00]\n- d\n\n## 结论\n- z2"
+out = live_ai.join_frozen(AI3, fr)
+assert out.startswith("# 新标题\n\n## 甲 [00:05]\n- a1") and "重写" not in out and "- b2" in out and out.endswith("## 结论\n- z2")
+assert "  - x" not in live_ai.join_frozen(AI3, fr, 80) and "- a1" in live_ai.join_frozen(AI3, fr, 80)  # 超长：定稿话题只留前两条要点
+assert "- a1" not in live_ai.join_frozen(AI3, fr, 75) and "## 甲 [00:05]" in live_ai.join_frozen(AI3, fr, 75)  # 还超：只留标题
+assert live_ai.join_frozen(AI3, []) == AI3
+
+
+# 整条路径：文字稿超长时，上一版里移出文字稿的话题交给 AI 时放在 frozen，回来后原样接在 AI 写的话题前面
+class Window(FakeChat):
+    def ask(self, system, payload):
+        self.calls.append(("sum", payload))
+        if not payload["previous"]:
+            md = "# 全场\n\n## 开头 [00:00]\n- 第一段\n\n## 中间 [01:00]\n- 第二段\n\n## 结论\n- 甲"
+        else:
+            md = "# 全场新\n\n## 中间 [01:00]\n- 第二段改\n\n## 后面 [03:20]\n- 第三段\n\n## 结论\n- 乙"
+        return {"md": md, "map": "# 中心\n- a\n- b"}, ""
+
+
+live_ai.SUM_CHARS, keep = 30, live_ai.SUM_CHARS
+sess, ai, chat, mt = make({"summary": True, "acc": API}, chat=Window())
+sess.add(0, 50, "第一段")
+assert ai.step_sum()
+sess.add(60, 190, "第二段")
+sess.add(200, 400, "第三段很长" * 3)
+assert ai.step_sum() and chat.calls[-1][1]["frozen"] == "## 开头 [00:00]\n- 第一段"
+assert "开头" not in chat.calls[-1][1]["previous"] and "## 中间 [01:00]" in chat.calls[-1][1]["previous"]
+md = sess.state["summary"]["md"]
+assert md.startswith("# 全场新\n\n## 开头 [00:00]\n- 第一段\n\n## 中间 [01:00]\n- 第二段改") and md.endswith("## 结论\n- 乙"), md
+live_ai.SUM_CHARS = keep
+
+# 纪要被截断（带思考的模型思考也算输出）：不原样重发，要求压缩字数再要一次；第二次也截断就报错，保留上一版
+class Long(FakeChat):
+    def __init__(self, cut):
+        super().__init__()
+        self.cut = cut
+
+    def ask(self, system, payload):
+        if self.cut:
+            self.cut -= 1
+            self.calls.append(("sum", dict(payload)))
+            raise deepseek.Truncated("DeepSeek 的输出被截断")
+        return super().ask(system, payload)
+
+
+sess, ai, chat, mt = make({"summary": True, "acc": API}, chat=Long(1))
+sess.add(0, 40, "开场")
+assert ai.step_sum() and sess.state["summary"]["md"] and len(chat.calls) == 2
+assert "limit" not in chat.calls[0][1] and str(live_ai.SUM_TIGHT) in chat.calls[1][1]["limit"]
+sess, ai, chat, mt = make({"summary": True, "acc": API}, chat=Long(2))
+sess.add(0, 40, "开场")
+try:
+    ai.step_sum()
+    raise AssertionError("两次都截断应该报错")
+except deepseek.Truncated:
+    pass
+assert sess.state["summary"] is None and len(chat.calls) == 2
+n = []
+try:
+    deepseek._retry(lambda: n.append(1) or (_ for _ in ()).throw(deepseek.Truncated("截断")))
+except deepseek.Truncated:
+    pass
+assert n == [1]  # 截断不重试
+assert "{budget}" not in live_ai.SUM_SYS.format(lang="中文", budget=2500) and "2500 字" in live_ai.SUM_SYS.format(lang="中文", budget=2500)
 
 # 各用途用哪个服务：纪要可以单独选，空的跟定稿，再空跟快的那层（快的那层是翻译接口时没有）
 sess, ai, chat, mt = make({"summary": True, "fast": "google", "acc": FREE, "sum_eng": API})

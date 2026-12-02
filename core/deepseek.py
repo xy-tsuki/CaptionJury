@@ -280,7 +280,7 @@ class Chat:
         def once():
             choice = self._post(messages)
             if choice.get("finish_reason") == "length":
-                raise ValueError(f"{self.name} 的输出被截断")
+                raise Truncated(f"{self.name} 的输出被截断")
             text = choice["message"]["content"] or ""
             return parse_reply(text), text
         return _retry(once)
@@ -292,7 +292,7 @@ class Chat:
         def once():
             choice = self._post(messages)
             if choice.get("finish_reason") == "length":
-                raise ValueError(f"{self.name} 的输出被截断")
+                raise Truncated(f"{self.name} 的输出被截断")
             return parse_reply(choice["message"]["content"] or "")
         return _retry(once)
 
@@ -323,10 +323,18 @@ def check_shape(step, reply):
     return None
 
 
+class Truncated(ValueError):
+    """回复超过 max_tokens 被截断。原样重发还是一样长，所以不重试，交给调用的地方决定（比如要求写短一点再发）。
+    带思考的模型（如 deepseek-flash）思考的 token 也算在 max_tokens 里：2026-12-02 一次纪要请求输出 5281 个 token，
+    其中 3919 个是思考。"""
+
+
 def _retry(call):
     for attempt in range(3):
         try:
             return call()
+        except Truncated:
+            raise
         except (httpx.HTTPError, KeyError, ValueError, TypeError):
             if attempt == 2:
                 raise

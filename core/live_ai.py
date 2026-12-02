@@ -56,6 +56,9 @@ SUM_FIRST = 30.0  # 第一版纪要攒这么多秒就出
 SUM_SEC = 120.0  # 之后每多这么多秒的新内容重写一次
 SUM_CHARS = 12000  # 文字稿超过这么多字时只给最近一段，连同上一版纪要
 SUM_MD_MAX = 8000  # 纪要最长多少字
+# 让 AI 把纪要控制在这么多字以内：90 分钟的讲座照样写得下，回复不会长到被截断；被截断时压到 SUM_TIGHT 字再要一次
+SUM_BUDGET = 2500
+SUM_TIGHT = 1500
 MAP_MAX = 4000  # 导图最长多少字
 RETRY_AFTER = {"tr": 5.0, "fix": 20.0, "sum": 20.0}  # 请求失败后隔这么久再试
 LANE_NAME = {"tr": "翻译", "fix": "定稿", "sum": "纪要"}
@@ -101,9 +104,9 @@ def make_chat(cfg, eid):
     """按 engines 编号建接口连接；缺东西时抛 RuntimeError，写明怎么补。"""
     if not eid:
         raise RuntimeError("还没有选用哪个 AI")
-    chat = engines.make_chat(cfg, eid, 60)
-    chat.max_tokens = 4096  # 纪要较长；免费模型单次最多 4096
-    return chat
+    # 不再统一压到 4096：带思考的模型思考也算输出，纪要一次就要五千多个 token，4096 必然截断（2026-12-02 讲座实测，
+    # 结束时那版纪要因此丢了）。免费模型的 4096 上限由 engines.make_chat 设。
+    return engines.make_chat(cfg, eid, 60)
 
 
 # ---------- 翻译接口 ----------
@@ -249,27 +252,42 @@ def tr_parse(reply, ks):
     return got
 
 
-SUM_SYS = """你在给一场正在进行的会议（或直播、课程、访谈）写实时纪要，用{lang}写，给正在听的人随时回顾用。
-输入：transcript 是语音识别的文字稿（每行开头 [分:秒]，可能有同音错字，按上下文和 terms 词库理解）；
-previous 是上一版纪要（文字稿太长时只给最近一段，这时在上一版的基础上补充，不要删掉上一版的内容；previous 为空就从头写）。
+SUM_SYS = """你在给一场正在进行的会议（或直播、课程、讲座、访谈）写实时纪要，用{lang}写，给正在听的人随时回顾用。
+输入：
+- transcript 是语音识别的文字稿（每行开头 [分:秒]）。会有同音错字：遇到说不通的词，先按读音推断原词
+  （例：讲天气反常却写成「以上気象」，按读音和上下文应为「異常気象」）；推断不出就不写这一点，
+  不要按字面硬解释，也不要写成另一件说得通的事。terms 是词库，写法以它为准。
+- names 是前几版定下的人名、地名、术语的写法（原文 → 写法），照用，不要换译名；
+- previous 是上一版纪要（文字稿太长时只给最近一段，这时在上一版的基础上补充，不要删掉上一版的内容；previous 为空就从头写）；
+- frozen 是更早的话题（文字稿里已经不给了），程序会原样放在你写的话题前面：不要再写这些话题，只写 previous 和 transcript
+  里的话题；但一级标题和结尾要概括整场，包括 frozen。
 写成多层级的 Markdown 大纲：
 # 一句话标题（概括这场在讲什么）
 ## 话题标题 [分:秒]（按时间顺序，话题的开始时间照抄文字稿里的时间）
 - 要点：一句完整的话，写具体内容：谁、说了什么、数字、理由、结论
   - 细节或例子（需要时再分一层，最多三层）
-最后两节固定为“## 决定”和“## 待办”（待办写清谁、做什么、什么时候），没有就写“- 暂无”。
+结尾按场合二选一：
+- 会议、讨论：最后两节是“## 决定”和“## 待办”（待办写清谁、做什么、什么时候），只写真有的，没有就整节省略；
+- 课程、讲座、演讲、直播：最后一节是“## 结论”，1–3 条，写讲者的核心主张或这一段的落点；还没讲到结论就先省略。
 要求：按意思归纳，不要逐句复述；同一件事只写一次；话题 3–10 个，每个 2–6 条要点；不确定的识别内容不要编造。
+讲者自己的观点和他介绍的别人的观点分开写清楚。只写内容，不写关于文字稿本身的说明（如“文字稿未展开”“转录不完整”）；
+外语词翻成{lang}，不要照搬原文的汉字词（如「勉強」写成“学习”，「大丈夫」写成“没问题”）。
+篇幅：大纲全文不超过 {budget} 字；内容多时把早期的话题压缩成一两条要点，不要整节删掉。
 
 另写一份思维导图 map。它不是大纲换个样子：大纲按时间记“说了什么”，导图按概念理清“这些东西之间是什么关系”，帮人一眼看懂整体结构。
-- 第一行 “# 中心主题”：整场围绕的核心对象或问题，2–10 个字的关键词，不是一句话。
-- 一级分支（“- ”）3–7 个：按概念分，比如核心对象（人、项目、产品、作品）、要解决的问题、各方观点、方案、影响；
-  不按时间先后、不照抄大纲的话题标题；不同时间说到的同一件事归到同一分支下。
-- 下面每层缩进两个空格，用层级表示关系：组成部分、原因 → 结果、问题 → 方案、对比的两边、谁持什么观点、关键数字和例子。
-  可以用“原因”“方案”“分歧”“例子”“待定”这样的短词做中间节点，把下面的内容归类。
+- 第一行 “# 中心主题”：整场围绕的核心问题或核心主张，2–12 个字（如“该不该涨价”“远程办公利大于弊”），不要只写一个人名或泛泛的名词。
+- 一级分支（“- ”）3–7 个：按概念分，比如核心对象（人、项目、产品、作品）、要解决的问题、各方观点、方案、影响、结论；
+  不按时间先后、不照抄大纲的话题标题；不同时间说到的同一件事归到同一分支下。已经讲出结论时，要有一支写结论。
+- 下面每层缩进两个空格，用层级表示关系：组成部分、原因 → 结果（结果挂在原因下面）、问题 → 方案、谁持什么观点、关键数字和例子。
+  对比的两边（甲方案 / 乙方案、A 国 / B 国）放在同一个父节点下。可以用“原因”“方案”“分歧”“例子”“待定”这样的短词做中间节点。
 - 每个节点是关键词或短语，一般不超过 12 个字，不写完整句子，不带时间；2–4 层，每个节点下 2–6 个。
-- previous_map 是上一版导图（文字稿太长时才给），在它的基础上调整和补充。
+  叶子节点要带信息，不要只列名词（不要“过去 / 现在 / 未来”这种）。
+- previous_map 是上一版导图：沿用它的中心主题和一级分支，新内容优先挂到已有分支下；只有原来的分法明显不合适时才改，
+  免得听的人每看一次结构都在变。previous_map 为空就从头画。
 
-只回复 JSON：{{"md": "Markdown 大纲", "map": "导图 Markdown"}}"""
+另给 names：这场里出现的人名、地名、作品名、术语和你用的写法，{{"原文": "写法"}}，包括 names 里原有的，最多 40 个。
+
+只回复 JSON：{{"md": "Markdown 大纲", "map": "导图 Markdown", "names": {{"原文": "写法"}}}}"""
 
 _FENCE = re.compile(r"^```[a-zA-Z]*\s*|\s*```$")
 
@@ -298,6 +316,69 @@ def check_map(reply):
     if not lines[0].startswith("# "):
         lines.insert(0, "# 导图")
     return "\n".join(lines)[:MAP_MAX]
+
+
+_TOPIC = re.compile(r"^##\s.*\[(\d+):(\d{2})\]")
+
+
+def md_parts(md):
+    """把大纲拆成 (开头, [(话题开始秒数, 整节文字)], 结尾)：开头是 # 标题那几行，话题是带 [分:秒] 的 ## 节，
+    第一个话题之后不带时间的 ## 节（决定、待办、结论）连同后面的都算结尾。"""
+    head, topics, tail, cur = [], [], [], None
+    for ln in (md or "").splitlines():
+        m = _TOPIC.match(ln)
+        if m and not tail:
+            cur = [int(m[1]) * 60 + int(m[2]), [ln]]
+            topics.append(cur)
+        elif ln.startswith("## ") and (topics or tail):
+            tail.append(ln)
+            cur = None
+        elif tail:
+            tail.append(ln)
+        elif cur:
+            cur[1].append(ln)
+        else:
+            head.append(ln)
+    return "\n".join(head).strip(), [(t, "\n".join(x).strip()) for t, x in topics], "\n".join(tail).strip()
+
+
+def freeze(prev, start):
+    """文字稿只给 start 秒之后时，上一版纪要里开始得更早的话题定稿：返回 (定稿的话题, 交给 AI 接着写的上一版)。
+    最后一个早于 start 的话题可能还没讲完，留给 AI；以前定稿的话题原样在里面（start 只会往后走）。"""
+    head, topics, tail = md_parts(prev)
+    old = [x for x in topics if x[0] < start][:-1]
+    rest = topics[len(old):]
+    return old, "\n\n".join(x for x in [head] + [b for _, b in rest] + [tail] if x)
+
+
+def join_frozen(md, frozen, limit=None):
+    """把定稿的话题放回 AI 写的大纲：标题和结尾用 AI 的，AI 又写了一遍的早期话题去掉。
+    超过 limit 字时定稿的话题只留标题和前两条要点，还超就只留标题。"""
+    if not frozen:
+        return md
+    limit = limit or SUM_MD_MAX
+    head, topics, tail = md_parts(md)
+    last = frozen[-1][0]
+    topics = [x for x in topics if x[0] > last]
+
+    def build(fr):
+        return "\n\n".join(x for x in [head] + fr + [b for _, b in topics] + [tail] if x)
+
+    out = build([b for _, b in frozen])
+    if len(out) > limit:
+        out = build(["\n".join([ln for ln in b.splitlines() if ln.startswith("- ") or ln.startswith("##")][:3]) for _, b in frozen])
+    if len(out) > limit:
+        out = build([b.splitlines()[0] for _, b in frozen])
+    return out
+
+
+def check_names(reply):
+    """译名表：{原文: 写法}，只留字符串、最多 40 个；不对返回 None（沿用上一版）。"""
+    n = reply.get("names") if isinstance(reply, dict) else None
+    if not isinstance(n, dict):
+        return None
+    out = {k.strip(): v.strip() for k, v in n.items() if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()}
+    return dict(list(out.items())[:40]) or None
 
 
 def summary_md(s, title=""):
@@ -764,7 +845,8 @@ class LiveAI:
         文字稿太长时只给最近一段，连同上一版纪要，让它在上一版上补充。"""
         lang = TR_LANGS.get(self.conf["tr"], "简体中文")
         rows = [f"[{_mmss(x['a'])}] {x['text']}" for x in items]
-        prev = ""
+        prev, frozen = "", []
+        old = self.s.state["summary"] or {}
         if sum(len(r) + 1 for r in rows) > SUM_CHARS:
             keep, n = [], 0
             for r in reversed(rows):
@@ -773,19 +855,26 @@ class LiveAI:
                     break
                 keep.append(r)
             rows = keep[::-1]
-            prev = (self.s.state["summary"] or {}).get("md", "")
-        old = self.s.state["summary"] or {}
+            # 移出文字稿的早期话题由程序原样保留：光靠提示词“不要删”保不住，1:49 的讲座实测到第 8 版时
+            # 前 29 分钟的话题整节没了（2026-12-02）
+            frozen, prev = freeze(old.get("md", ""), int(items[len(items) - len(rows)]["a"]))
         text = "\n".join(rows)
-        # 顺序：词库、文字稿（只往后加）在前，上一版纪要在后，前面的部分能命中缓存
-        payload = {"terms": self.s.terms[:40], "transcript": text, "previous": prev}
-        if prev:
-            payload["previous_map"] = old.get("map") or ""
-        reply = self._ask("sum", "sum", SUM_SYS.format(lang=lang), payload)
+        # 顺序：词库、文字稿（只往后加）在前，会变的 names、上一版纪要和导图在后，前面的部分能命中缓存。
+        # 上一版导图每次都给（以前只在文字稿太长时给）：让它沿用一级分支，不然导图每两分钟换一次结构（2026-12-02 讲座实测）
+        payload = {"terms": self.s.terms[:40], "transcript": text, "names": old.get("names") or {},
+                   "frozen": "\n\n".join(b for _, b in frozen), "previous": prev, "previous_map": old.get("map") or ""}
+        try:
+            reply = self._ask("sum", "sum", SUM_SYS.format(lang=lang, budget=SUM_BUDGET), payload)
+        except deepseek.Truncated:  # 原样重发还是一样长：要求写短一点再要一次
+            payload["limit"] = f"上一次回复太长被截断了：这次大纲全文压缩到 {SUM_TIGHT} 字以内，导图只留三层"
+            reply = self._ask("sum", "sum", SUM_SYS.format(lang=lang, budget=SUM_TIGHT), payload)
         md = check_md(reply)
         if md is None:
             raise ValueError("回复格式不对，过一会儿再试")
+        md = join_frozen(md, frozen)
         upto = items[-1]["b"]
         self.sum_upto = upto
         # 导图这一版不合格时沿用上一版，不让导图忽有忽无
-        self.s.state["summary"] = {"md": md, "map": check_map(reply) or old.get("map"), "upto": upto}
+        self.s.state["summary"] = {"md": md, "map": check_map(reply) or old.get("map"), "upto": upto,
+                                   "names": check_names(reply) or old.get("names") or {}}
         self.s.state["srev"] += 1
