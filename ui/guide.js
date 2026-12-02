@@ -12,7 +12,7 @@ const GUIDE_CTX = {
 /* 每个地区、每种用途推荐哪几家，第一个是首选 */
 const GUIDE_PICK = {
   cn: { proof: ['qwen', 'deepseek'], free: ['siliconflow', 'zhipu'], cloud: ['qwen'] },
-  intl: { proof: ['gemini', 'deepseek'], free: ['gemini'], cloud: ['gemini', 'elevenlabs'] },
+  intl: { proof: ['openai', 'gemini', 'deepseek'], free: ['gemini'], cloud: ['gemini', 'elevenlabs'] },
 };
 
 const KEEP_KEY = '密钥通常只在创建时完整显示一次，关掉窗口就看不到了。先复制下来存好（比如粘贴到记事本），再回到这里粘贴。';
@@ -72,6 +72,21 @@ const GUIDES = {
       { t: '复制密钥', d: '在列表里点复制，拿到整串密钥。', keep: true },
     ],
     links: [['价格', 'https://open.bigmodel.cn/pricing']],
+  },
+  openai: {
+    name: 'OpenAI', region: 'intl',
+    tag: 'GPT-6 Luna 又便宜又快，实时译文、定稿和纪要实测综合最好。只能做校对和翻译，不能转写音频。中国大陆和香港不能用。',
+    price: { proof: 'GPT-6 Luna 约 0.10 美元/百万 token 输入、0.50 美元输出；实时定稿加纪要实测每小时约 7 角钱人民币，即时译文约 8 角。' },
+    note: '要先在结算页绑卡充值，余额用完请求会失败。',
+    steps: [
+      { t: '确认所在地区能用', d: 'OpenAI API 只在列表里的国家和地区开放（中国大陆、香港不在列表里，台湾、日本在）。在列表以外使用可能被封号。', links: [['可用地区列表', 'https://developers.openai.com/api/docs/supported-countries']] },
+      { t: '注册登录开放平台', d: '打开 OpenAI 开放平台，用邮箱或 Google、微软账号注册登录（和 ChatGPT 是同一个账号，但 API 另外计费，ChatGPT 订阅不包含 API 额度）。', links: [['OpenAI 开放平台', 'https://platform.openai.com/signup']] },
+      { t: '绑卡充值', d: '打开结算页，添加付款方式，充一点余额（API 按用量从余额扣）。', links: [['结算页', 'https://platform.openai.com/settings/organization/billing/overview']] },
+      { t: '创建 API Key', d: '打开 API keys 页面，点「Create new secret key」，名字随便填，点创建。', links: [['API keys 页面', 'https://platform.openai.com/api-keys']] },
+      { t: '马上复制密钥', d: '弹窗里 sk- 开头的一串就是密钥，点复制。关掉弹窗后就看不到完整的了。', keep: true },
+    ],
+    links: [['价格', 'https://developers.openai.com/api/docs/pricing']],
+    model: 'gpt-6-luna',
   },
   gemini: {
     name: 'Google Gemini', region: 'intl',
@@ -173,7 +188,7 @@ function guide(ctx, id) {
           <div class="seg gd-reg" role="group" aria-label="你在哪里"><button type="button" data-greg="cn" class="${reg === 'cn' ? 'on' : ''}" aria-pressed="${reg === 'cn'}">我在中国大陆</button><button type="button" data-greg="intl" class="${reg === 'intl' ? 'on' : ''}" aria-pressed="${reg === 'intl'}">我在中国大陆以外</button></div>
           <div class="gd-cards">${pick.map(card).join('')}</div>
           ${rest.length ? `<p class="faint small">其他地区推荐的：${rest.map((k) => `<button class="gd-inline" type="button" data-gopen="${k}">${esc(GUIDES[k].name)}</button>`).join('、')}</p>` : ''}
-          ${ctx === 'proof' ? '<p class="faint small">设置里还能选 OpenAI、Kimi、OpenRouter、Claude 等，做法都一样：到官网控制台找「API Keys」创建密钥，复制后在「添加接口」里粘贴。没有 API 密钥、只订阅了 Claude、ChatGPT 这类网页版，可以把校对方式改成「复制给 Agent」。</p>' : ''}
+          ${ctx === 'proof' ? '<p class="faint small">设置里还能选 Kimi、OpenRouter、Claude 等，做法都一样：到官网控制台找「API Keys」创建密钥，复制后在「添加接口」里粘贴。没有 API 密钥、只订阅了 Claude、ChatGPT 这类网页版，可以把校对方式改成「复制给 Agent」。</p>' : ''}
         </div>`;
     } else {
       const g = GUIDES[cur];

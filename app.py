@@ -805,7 +805,7 @@ class Api:
         # 设置页「API 接口」的接口列表，以及各处选择框能选的（接口、免费大模型、免费翻译接口、Agent）
         # shared：和它共用同一个密钥文件的接口有几个（含自己），删密钥前提醒会一起失效
         names = [engines.key_name(a) for a in cfg["apis"]]
-        cfg["apis"] = [dict(a, has_key=store.has_key(engines.key_name(a)), label=engines.api_label(a),
+        cfg["apis"] = [dict(a, has_key=store.has_key(engines.key_name(a)), label=engines.api_label(a), default_model=engines.DEFAULT_MODEL.get(a.get("provider"), ""),
                             shared=names.count(engines.key_name(a))) for a in cfg["apis"]]
         cfg["choices"] = engines.choices(cfg, mt=True, agent=True)
         cfg["has_ms_key"] = store.has_key(engines.MS_KEY)

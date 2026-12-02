@@ -289,7 +289,7 @@ function drawAi() {
       ${row('lvaiacc', '<span class="lv-sub">定稿用</span>', tr || c.fix, opt(ai, c.acc, tr ? '不做（只用即时译文）' : '不修正'), '定稿的修正和翻译用哪个 AI')}
       ${row('lvaisume', `<label class="check"><input type="checkbox" id="lvaisum" ${c.summary ? 'checked' : ''}>会议纪要</label>`, c.summary, opt(ai, c.sum_eng, '和定稿一样'), '纪要用哪个 AI')}
     </div>
-    <p class="faint small">即时译文跟着字幕出，给悬浮窗看；定稿大约每 20 秒把说完的一批交给 AI，一次请求同时修正原文和翻译，换上更准的译文。纪要大约每两分钟按整段重写一次。建议即时译文用免费的，定稿和纪要用设置里加的接口（比如 DeepSeek）。</p>
+    <p class="faint small">即时译文跟着字幕出，给悬浮窗看；定稿大约每 20 秒把说完的一批交给 AI，一次请求同时修正原文和翻译，换上更准的译文。纪要大约每两分钟按整段重写一次。建议即时译文用免费的翻译接口或便宜的 AI（qwen-flash、GPT-6 Luna），定稿和纪要用设置里加的接口：GPT-6 Luna 实测质量和花费综合最好（每小时约 7 角钱），中国大陆可以用 DeepSeek。</p>
     ${notes.join('')}
     <p class="faint small">${AI_ON(c) ? '开着的这几项会把识别出的文字发给所选服务。转写中也能改。' : '都不开就只在本机识别，不联网。'}</p>
     <p class="small" id="lvaistate"></p>`;

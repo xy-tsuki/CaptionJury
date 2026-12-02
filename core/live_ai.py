@@ -174,6 +174,15 @@ def bad_tr(src, tr):
     return not tr or len(tr) > 4 * len(src) + 30
 
 
+def key_of(it):
+    """回复里条目的编号：有的模型（qwen-flash）把编号写成字符串 "1"，按数字认（2026-12-02 实测因此一句定稿都没对上）。"""
+    k = it.get("k") if isinstance(it, dict) else None
+    try:
+        return int(str(k).strip())
+    except (TypeError, ValueError):
+        return None
+
+
 def _mmss(t):
     t = int(t or 0)
     return f"{t // 60:02d}:{t % 60:02d}"
@@ -556,6 +565,8 @@ class LiveAI:
         eid = self.eid(purpose)
         if purpose not in self.chats or self.chats[purpose][0] != eid:
             self.chats[purpose] = (eid, usage.attach(self.make(eid), self.meter, purpose))
+            if purpose != "sum" and hasattr(self.chats[purpose][1], "think"):
+                self.chats[purpose][1].think = False  # 译文和定稿要快，不要思考；纪要不急，留着接口默认
         chat = self.chats[purpose][1]
         if getattr(chat, "client", None) is not None:
             if purpose in ("tr", "draft"):
@@ -744,9 +755,9 @@ class LiveAI:
         by_k = {x["k"]: x for x in todo}
         done, changed = set(), 0
         for it in reply.get("items") or []:
-            if not isinstance(it, dict) or it.get("k") not in by_k:
+            if key_of(it) not in by_k:
                 continue
-            x = by_k[it["k"]]
+            x = by_k[key_of(it)]
             src = str(it.get("src") or "").strip()
             if fix and accept_fix(x["text"], src):
                 x.setdefault("asr", x["text"])
@@ -777,7 +788,7 @@ class LiveAI:
         for it in reply.get("items") or []:
             if not isinstance(it, dict):
                 continue
-            x = by_k.get(it.get("k"))
+            x = by_k.get(key_of(it))
             new = str(it.get("text") or "").strip()
             if x is None or not accept_fix(x["text"], new):
                 continue

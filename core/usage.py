@@ -23,6 +23,11 @@ PRICES = [
     ("gemini", "3.8-flash", (0.75 * USD, 0.075 * USD, 3.75 * USD)),
     # Gemini 3.5 Flash-Lite（实时定稿、纪要常用）：0.30 / 缓存 0.03 / 2.50 美元（2026-12-02 官方价格页，输出含思考 token）
     ("gemini", "3.5-flash-lite", (0.30 * USD, 0.03 * USD, 2.50 * USD)),
+    # 以下 2026-12-02 按官方价格页（输出含思考 token）
+    ("gemini", "4-hydrogen", (1.50 * USD, 0.075 * USD, 7.50 * USD)),
+    ("openai", "gpt-6-luna", (0.10 * USD, 0.01 * USD, 0.50 * USD)),
+    ("openai", "gpt-6.2-sol", (2.00 * USD, 0.10 * USD, 10.0 * USD)),
+    ("qwen", "qwen-flash", (0.15, 0.03, 1.5)),  # 百炼北京，输入 128K 以内，元
 ]
 
 # 按音频时长计费的云端转写：(服务商, 模型名里包含的字) -> 元 / 秒
@@ -49,14 +54,17 @@ def price(provider, model, table=None):
 
 
 def parse(usage):
-    """从接口回复的 usage 取 (输入, 命中缓存的输入, 输出)。DeepSeek 用 prompt_cache_hit_tokens，
+    """从接口回复的 usage 取 (输入, 命中缓存的输入, 输出含思考)。DeepSeek 用 prompt_cache_hit_tokens，
     OpenAI 兼容的多数接口用 prompt_tokens_details.cached_tokens。"""
     u = usage or {}
     inp = int(u.get("prompt_tokens") or 0)
     hit = u.get("prompt_cache_hit_tokens")
     if hit is None:
         hit = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
-    return inp, min(int(hit or 0), inp), int(u.get("completion_tokens") or 0)
+    out = int(u.get("completion_tokens") or 0)
+    # Gemini 的 OpenAI 兼容接口：completion_tokens 不含思考，思考只算在 total_tokens 里（按输出价计费），补上
+    extra = int(u.get("total_tokens") or 0) - inp - out
+    return inp, min(int(hit or 0), inp), out + max(0, extra)
 
 
 class Meter:

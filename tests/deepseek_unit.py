@@ -188,4 +188,18 @@ assert deepseek._row(x)["only_others"] is True and deepseek._row(x)["primary"] =
 assert deepseek.structure_error({"ids": [3], "text": ""}, {3: x}, set()) is None
 assert deepseek.structure_error({"ids": [1], "text": ""}, {1: g2[0]}, set())
 assert "only_others" in deepseek.PROOF_SYSTEM and "调整分界" in deepseek.PROOF_SYSTEM
+# think=False：DeepSeek 关思考，OpenAI 用 low，并改用 max_completion_tokens；别家不加
+class _R:
+    status_code = 200
+    def json(self):
+        return {"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}], "usage": {}}
+for prov, want, absent in (("deepseek", {"thinking": {"type": "disabled"}, "max_tokens": deepseek.MAX_OUTPUT_TOKENS}, ("reasoning_effort",)),
+                           ("openai", {"reasoning_effort": "low", "max_completion_tokens": deepseek.MAX_OUTPUT_TOKENS}, ("thinking", "max_tokens", "temperature")),
+                           ("gemini", {}, ("thinking", "reasoning_effort"))):
+    c = deepseek.Chat({"proof_provider": prov, "proof_model": "gpt-6-luna" if prov == "openai" else "m"}, "k")
+    sent = []
+    c.client.post = lambda path, json=None, **k: (sent.append(json), _R())[1]
+    c.think = False
+    c._post([{"role": "user", "content": "x"}])
+    assert all(sent[0].get(k) == v for k, v in want.items()) and not any(k in sent[0] for k in absent), (prov, sent[0])
 print("all passed")

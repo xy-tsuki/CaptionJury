@@ -179,7 +179,7 @@ PROVIDERS = {
     "anthropic": ("Anthropic Claude", "https://api.anthropic.com/v1"),
     "custom": ("自定义（OpenAI 兼容）", ""),
 }
-TUNABLE = ("response_format", "temperature", "max_tokens")  # 有的接口不认这些参数，报错时去掉再试
+TUNABLE = ("response_format", "temperature", "max_tokens", "thinking", "reasoning_effort")  # 有的接口不认这些参数，报错时去掉再试
 
 
 def label(cfg):
@@ -224,6 +224,10 @@ class Chat:
             headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
         self.client = httpx.Client(base_url=url, headers=headers, timeout=timeout)
         self.drop, self.max_tokens = set(), MAX_OUTPUT_TOKENS
+        # think=False 时少思考：DeepSeek 关掉思考（默认开着、档位 high，实时译文和定稿用不着，2026-12-02 实测关掉后
+        # 定稿快 5 倍、便宜 5 倍，译文质量差不多）；OpenAI 用 reasoning_effort=low（GPT-6 Luna 默认 medium，实测的是 low）。
+        # Gemini 4 的思考关不掉（none 被忽略、minimal 被拒），不处理。None 是接口默认
+        self.think = None
         self.meter, self.purpose = None, ""  # 用量计量（core/usage.py）：挂上 Meter 后每次请求记一笔
 
     def __enter__(self):
@@ -244,10 +248,18 @@ class Chat:
             body = {"model": self.cfg["proof_model"], "messages": messages, "stream": False}
             if as_json and "response_format" not in self.drop:
                 body["response_format"] = {"type": "json_object"}
-            if "temperature" not in self.drop:
+            prov = self.cfg.get("proof_provider")
+            # OpenAI 的推理模型（GPT-6 系列、o 系列）只认默认的 temperature，发了先被拒一次，直接不发
+            fixed_t = prov == "openai" and re.match(r"(gpt-[6-9]|o\d)", str(self.cfg.get("proof_model") or ""))
+            if "temperature" not in self.drop and not fixed_t:
                 body["temperature"] = 0.2
             if "max_tokens" not in self.drop:
-                body["max_tokens"] = self.max_tokens
+                # OpenAI 新模型（GPT-6 系列）不认 max_tokens，要 max_completion_tokens（老模型也认）
+                body["max_completion_tokens" if prov == "openai" else "max_tokens"] = self.max_tokens
+            if self.think is False and prov == "deepseek" and "thinking" not in self.drop:
+                body["thinking"] = {"type": "disabled"}
+            if self.think is False and prov == "openai" and "reasoning_effort" not in self.drop:
+                body["reasoning_effort"] = "low"
             r = self.client.post("/chat/completions", json=body)
             if r.status_code in (400, 422):
                 low = r.text.lower()

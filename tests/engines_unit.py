@@ -63,4 +63,12 @@ assert both["total"]["calls"] == 2 * s["total"]["calls"]
 # 接着上次的记
 m2 = usage.Meter(s)
 assert m2.summary()["total"]["in"] == s["total"]["in"]
+# Gemini 兼容接口的思考只算在 total_tokens 里，补进输出
+assert usage.parse({"prompt_tokens": 230, "completion_tokens": 10, "total_tokens": 573}) == (230, 0, 343)
+assert usage.parse({"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}) == (10, 0, 5)
+assert usage.price("openai", "gpt-6-luna")[2] == 0.5 * usage.USD
+# 模型名留空时用默认模型
+assert engines.model_of({"provider": "openai", "model": ""}) == "gpt-6-luna"
+assert engines.find({"apis": [{"id": "x", "provider": "qwen", "model": ""}]}, "api:x")["model"] == "qwen-flash"
+assert engines.find({"apis": [{"id": "x", "provider": "openai", "model": "gpt-6.2-sol"}]}, "api:x")["model"] == "gpt-6.2-sol"
 print("engines_unit: 全部通过")

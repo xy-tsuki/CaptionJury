@@ -48,6 +48,16 @@ def migrate(saved):
         saved["proof_engine"] = "agent" if saved.get("proof_mode") == "agent" else "api:a1"
 
 
+# 模型名没填时用的默认模型（设置里加接口时留空就用它）。GPT-6 Luna：2026-12-02 实时译文、定稿、纪要实测，
+# 质量和成本综合最好（定稿 + 纪要每小时约 0.7 元，比 Gemini 3.5 Flash-Lite 便宜三分之二，定稿译文最接近人工）
+DEFAULT_MODEL = {"deepseek": "deepseek-flash", "openai": "gpt-6-luna", "qwen": "qwen-flash",
+                 "gemini": "models/gemini-3.5-flash-lite"}
+
+
+def model_of(api):
+    return api.get("model") or DEFAULT_MODEL.get(api.get("provider"), "")
+
+
 def key_name(api):
     """接口的密钥文件名：同一家服务商的几个接口（比如 DeepSeek 的两个模型）共用一个密钥，自定义的各存各的。"""
     return f"custom{api['id']}" if api.get("provider") == "custom" else api.get("provider") or "deepseek"
@@ -55,7 +65,7 @@ def key_name(api):
 
 def api_label(api):
     name = api.get("name") or deepseek.PROVIDERS.get(api.get("provider"), ("自定义",))[0]
-    return f"{name} · {api['model']}" if api.get("model") else name
+    return f"{name} · {model_of(api)}" if model_of(api) else name
 
 
 def find(cfg, eid):
@@ -65,7 +75,7 @@ def find(cfg, eid):
         api = next((a for a in cfg.get("apis") or [] if a.get("id") == eid[4:]), None)
         if api:
             return {"provider": api.get("provider"), "url": api.get("url") or deepseek.PROVIDERS.get(api.get("provider"), ("", ""))[1],
-                    "model": api.get("model") or "", "key": key_name(api), "label": api_label(api), "free": False}
+                    "model": model_of(api), "key": key_name(api), "label": api_label(api), "free": False}
     if eid.startswith("free:") and eid[5:] in translate.FREE_LLM:
         p = eid[5:]
         return {"provider": p, "url": deepseek.PROVIDERS[p][1], "model": translate.FREE_LLM[p], "key": p,

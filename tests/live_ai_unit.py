@@ -615,4 +615,7 @@ except ValueError as e:
     assert "密钥" in str(e)
 assert live_ai.FREE_LLM is translate.FREE_LLM
 
+# 回复里的编号写成字符串也认（qwen-flash）
+assert live_ai.key_of({"k": "3"}) == 3 and live_ai.key_of({"k": 3}) == 3 and live_ai.key_of({"k": "x"}) is None and live_ai.key_of("3") is None
+
 print("live_ai_unit: 全部通过")
