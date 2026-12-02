@@ -250,7 +250,7 @@ function drawLive(st) {
     d.querySelector('.x').textContent = st.draft.text;
   } else if (d) d.remove();
   if (!LV.items.length && !st.draft) {
-    box.innerHTML = `<div class="lv-empty faint">${LV.phase === 'idle' ? (LV.engine !== 'local' ? '选好音源后点「开始实时转写」，说的话会出现在这里：正在说的这句先出草稿，说完一句换成云端的定稿。' : '选好音源后点「开始实时转写」，说的话会一段段出现在这里。先显示的是浅色的暂定结果，攒够十几秒或停下来时，会把这段整段再识别一遍，换成更准的定稿。') : LV.phase === 'live' ? '正在听……' : ''}</div>`;
+    box.innerHTML = `<div class="lv-empty faint">${LV.phase === 'idle' ? (LV.engine !== 'local' ? '选好音源后点「开始实时转写」，说的话会出现在这里：正在说的这句先出灰色草稿，说完一句换成云端的定稿。' : '选好音源后点「开始实时转写」，说的话会出现在这里：正在说的这句先出灰色草稿，说完一句就定下来。') : LV.phase === 'live' ? '正在听……' : ''}</div>`;
     box.dataset.n = 0;
   } else $('.lv-empty', box)?.remove();
   if (LV.follow) box.scrollTop = box.scrollHeight;

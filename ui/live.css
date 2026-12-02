@@ -20,6 +20,7 @@
 .lv-empty{padding:24px 0;line-height:1.8;max-width:520px}
 .lv-foot{display:flex;align-items:center;gap:12px;min-height:56px;padding:10px 32px;border-top:1px solid var(--line);flex-wrap:wrap}
 .lv-foot .warn{font-size:12px;padding:4px 8px}
+.lv-foot:empty{display:none}
 .lv-meter{width:160px;height:6px;background:var(--sunk);overflow:hidden}
 .lv-meter i{display:block;height:100%;background:var(--keep);transition:width .2s}
 .lv-range{display:grid;grid-template-columns:40px minmax(0,1fr) 48px;align-items:center;gap:10px;font-size:13px;color:var(--fg2)}

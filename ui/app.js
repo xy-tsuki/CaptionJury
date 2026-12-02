@@ -625,7 +625,7 @@ async function renderReview() {
         <input class="field" id="f1" placeholder="查找" aria-label="查找"><input class="field" id="f2" placeholder="替换为" aria-label="替换为"><button class="btn sm" type="button" id="frgo">全部替换</button>
       </div>
       <div class="trbar" id="trbar" hidden></div>
-      ${tipSeen('review') ? '' : `<div class="tip"><span>${Object.entries(TAGS).map(([k, l]) => `<span class="stt ${stc(k)}"><i class="dot"></i>${l}</span>`).join('')}　点一条，左边会列出各模型的写法，可以一键采用；先看<b>存疑</b>的就行。</span><button class="x" type="button" id="tiprev" aria-label="关掉提示">${I.x}</button></div>`}
+      ${tipSeen('review') ? '' : `<div class="tip"><span>${Object.entries(TAGS).map(([k, l]) => `<span class="stt ${stc(k)}"><i class="dot"></i>${l}</span>`).join('')}　点一条，在左边对照各模型的写法、一键采用；先看<b>存疑</b>的。</span><button class="x" type="button" id="tiprev" aria-label="关掉提示">${I.x}</button></div>`}
       <div class="list" id="list"></div>
     </section>
   </main>
@@ -1446,16 +1446,18 @@ function drawHistory() {
   $('#hn').textContent = q ? `${rows.length} / ${S.history.length} 个` : `${S.history.length} 个`;
   const live = S.status && S.status.running && S.status.current ? S.status.current.id : null;
   const chips = (j) => [LANGS[j.lang], j.compare && '对照', j.opt && 'AI 优化', j.speakers && '说话人'].filter(Boolean).map((t) => `<span class="chip">${t}</span>`).join('');
+  // 操作区每行同样的四个格位（主操作 | 导出 | 重新转写、实时页查看上下叠放 | 文件夹、删除），缺的按钮留空位，
+  // 不然各行按钮多少不同，整列对不齐（2026-12-03 用户反馈）
   const acts = (j) => {
-    if (j.id === live) return '<span class="undone">正在转写</span>';
+    const icons = `<div class="h-a4"><button class="btn sm ghost" type="button" data-reveal="${esc(j.source)}" title="在资源管理器里显示源文件" aria-label="打开源文件所在文件夹">${I.folder}</button>
+      <button class="btn sm ghost danger" type="button" data-del="${j.id}" title="删除这条记录" aria-label="删除这条记录">${I.trash}</button></div>`;
+    if (j.id === live) return '<div class="h-a1"><span class="undone">正在转写</span></div><div></div><div></div><div></div>';
     const usable = j.done && j.count > 0 || !j.params && j.count > 0;  // 没做完、能接着跑的不打开校对，免得改了又被覆盖
     const resumable = !j.done && j.params;
-    return `${resumable ? `<button class="btn sm solid" type="button" data-resume="${j.id}" title="已经跑完的模型不重跑，从停下的那一步开始">继续转写</button>` : ''}
-      ${usable ? `<button class="btn sm" type="button" data-open="${j.id}">打开校对</button>${exportMenu(j.id)}` : ''}
-      ${j.live && j.done ? `<button class="btn sm ghost" type="button" data-liveview="${j.id}" title="回到实时页看这次的文字稿、纪要要点和导图，以及当时的背景信息和词库">实时页查看</button>` : ''}
-      <button class="btn sm ghost" type="button" data-again="${j.id}" title="用同一个源文件重新转写，可以先改设置">重新转写</button>
-      <button class="btn sm ghost" type="button" data-reveal="${esc(j.source)}" title="在资源管理器里显示源文件" aria-label="打开源文件所在文件夹">${I.folder}</button>
-      <button class="btn sm ghost danger" type="button" data-del="${j.id}" title="删除这条记录" aria-label="删除这条记录">${I.trash}</button>`;
+    return `<div class="h-a1">${resumable ? `<button class="btn sm solid" type="button" data-resume="${j.id}" title="已经跑完的模型不重跑，从停下的那一步开始">继续转写</button>` : usable ? `<button class="btn sm" type="button" data-open="${j.id}">打开校对</button>` : ''}</div>
+      <div class="h-a2">${usable ? exportMenu(j.id) : ''}</div>
+      <div class="h-a3"><button class="btn sm ghost" type="button" data-again="${j.id}" title="用同一个源文件重新转写，可以先改设置">重新转写</button>${j.live && j.done ? `<button class="btn sm ghost" type="button" data-liveview="${j.id}" title="回到实时页看这次的文字稿、纪要要点和导图，以及当时的背景信息和词库">实时页查看</button>` : ''}</div>
+      ${icons}`;
   };
   $('#hlist').innerHTML = `<div class="h-row h-head"><span>文件</span><span class="h-when">识别时间</span><span class="h-dur">时长</span><span class="h-chips">处理</span><span class="h-count">条目</span><span></span></div>`
     + rows.map((j) => `<div class="h-row${S.job && S.job.id === j.id ? ' cur' : ''}">
