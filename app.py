@@ -373,6 +373,25 @@ class Api:
                 return {"error": f"{Path(p).name} 不是文本文件，或者编码认不出来"}
         return {"text": "\n".join(x for x in parts if x), "files": [Path(p).name for p in res]}
 
+    def save_export(self, name, content, b64=False):
+        """实时纪要的导出：弹保存框存成文件。content 是文字（Markdown），b64 时是图片的 data URL（png / jpg）。"""
+        ext = Path(name).suffix.lower()
+        kinds = {".md": "Markdown (*.md)", ".png": "PNG 图片 (*.png)", ".jpg": "JPG 图片 (*.jpg)"}
+        if ext not in kinds:
+            return {"error": "不支持的格式"}
+        res = self._window.create_file_dialog(webview.SAVE_DIALOG, save_filename=re.sub(r'[\\/:*?"<>|]', "_", name), file_types=(kinds[ext],))
+        if not res:
+            return None
+        path = res if isinstance(res, str) else res[0]
+        if not path.lower().endswith(ext):
+            path += ext
+        if b64:
+            import base64
+            Path(path).write_bytes(base64.b64decode(str(content).split(",", 1)[-1]))
+        else:
+            Path(path).write_text(str(content), encoding="utf-8")
+        return {"path": path}
+
     def save_terms(self, text):
         """把词库存成 txt（UTF-8，每行一个词），返回保存的路径；取消返回 None。"""
         res = self._window.create_file_dialog(webview.SAVE_DIALOG, save_filename="词库.txt", file_types=("词库文件 (*.txt)",))
@@ -816,7 +835,9 @@ class Api:
         """新加或修改一个服务商接口。服务商没选时按地址认；地址没填时用服务商预置的。返回新的接口列表。"""
         cfg = store.load_config()
         apis = [dict(x) for x in cfg["apis"]]
-        a = {k: str((a or {}).get(k) or "").strip() for k in ("id", "name", "provider", "url", "model")}
+        a = {k: str((a or {}).get(k) or "").strip() for k in ("id", "name", "provider", "url", "model", "think")}
+        if a["think"] not in engines.THINK:
+            a["think"] = ""
         if not a["provider"] or a["provider"] not in deepseek.PROVIDERS:
             a["provider"] = engines.guess_provider(a["url"])
         if not a["url"]:
@@ -1042,6 +1063,13 @@ class Api:
 
     def live_stop(self):
         self._live.stop()
+
+    def live_load(self, jid):
+        """历史页「在实时页查看」：把这次实时转写的文字稿、纪要、导图、背景信息和词库放回实时页。"""
+        try:
+            return self._live.load(jid)
+        except RuntimeError as e:
+            return {"error": str(e)}
 
     def live_info(self, info):
         """改背景信息（谁的直播、标题、出场的人），转写中改了下一次请求就用。"""

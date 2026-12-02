@@ -179,6 +179,14 @@ assert sess.state["cap"][-1] is sess.state["items"][-1] and len(sess.state["item
 sess._on_final("そう。じゃあね", 26.0, 27.0, [])  # 最后一截是碎片：前面的定下来，「じゃあね」留着
 assert [x["text"] for x in sess.state["items"]] == ["今日はいい天気ですね。", "だから明日は休みにしよう。", "そう。じゃあね"] or sess.held
 sess.n = int(40 * RATE)
+sess._on_final("ね。", 39.0, 39.3, [])
+assert sess.held is not None
+sess.n = int(43 * RATE)
+sess._on_partial("それでさ", 40.0)  # 停了 3 秒多，但服务端还在回草稿（还在说）：留着的碎片接着等
+sess._flush_held()
+assert sess.held is not None
+sess.state["draft"] = None
+sess.n = int(47 * RATE)  # 草稿停了 3 秒多：放出来
 sess._flush_held()
 assert sess.held is None and all(x.get("ov") for x in sess.state["items"]), sess.state["items"]
 sess.state.update(items=[items[0]], cap=[items[0]])

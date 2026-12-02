@@ -63,9 +63,14 @@ def key_name(api):
     return f"custom{api['id']}" if api.get("provider") == "custom" else api.get("provider") or "deepseek"
 
 
+# 每个接口可以定死思考档位（同一家服务商加两个接口，一个快一个准）；空的是自动：程序按用途定（见 deepseek.Chat.think）
+THINK = {"": "自动", "off": "不思考", "low": "少想（low）", "medium": "中等（medium）", "high": "多想（high）"}
+
+
 def api_label(api):
     name = api.get("name") or deepseek.PROVIDERS.get(api.get("provider"), ("自定义",))[0]
-    return f"{name} · {model_of(api)}" if model_of(api) else name
+    label = f"{name} · {model_of(api)}" if model_of(api) else name
+    return label + (f" · {THINK[api['think']]}" if api.get("think") in THINK and api.get("think") and not api.get("name") else "")
 
 
 def find(cfg, eid):
@@ -75,11 +80,12 @@ def find(cfg, eid):
         api = next((a for a in cfg.get("apis") or [] if a.get("id") == eid[4:]), None)
         if api:
             return {"provider": api.get("provider"), "url": api.get("url") or deepseek.PROVIDERS.get(api.get("provider"), ("", ""))[1],
-                    "model": model_of(api), "key": key_name(api), "label": api_label(api), "free": False}
+                    "model": model_of(api), "key": key_name(api), "label": api_label(api), "free": False,
+                    "think": api.get("think") if api.get("think") in THINK else ""}
     if eid.startswith("free:") and eid[5:] in translate.FREE_LLM:
         p = eid[5:]
         return {"provider": p, "url": deepseek.PROVIDERS[p][1], "model": translate.FREE_LLM[p], "key": p,
-                "label": f"{deepseek.PROVIDERS[p][0]} · 免费", "free": True}
+                "label": f"{deepseek.PROVIDERS[p][0]} · 免费", "free": True, "think": ""}
     return None
 
 
@@ -95,7 +101,8 @@ def apply_proof(cfg):
         f = find(cfg, eid)
     if f is None:
         return cfg
-    cfg.update(proof_mode="api", proof_provider=f["provider"], proof_url=f["url"], proof_model=f["model"], proof_key=f["key"])
+    cfg.update(proof_mode="api", proof_provider=f["provider"], proof_url=f["url"], proof_model=f["model"], proof_key=f["key"],
+               proof_think=f["think"])
     return cfg
 
 
@@ -104,7 +111,8 @@ def chat_cfg(cfg, eid):
     f = find(cfg, eid)
     if f is None:
         raise RuntimeError("选的 AI 接口不存在了，请重新选一个")
-    return dict(cfg, proof_mode="api", proof_provider=f["provider"], proof_url=f["url"], proof_model=f["model"], proof_key=f["key"])
+    return dict(cfg, proof_mode="api", proof_provider=f["provider"], proof_url=f["url"], proof_model=f["model"], proof_key=f["key"],
+                proof_think=f["think"])
 
 
 def make_chat(cfg, eid, timeout=60):

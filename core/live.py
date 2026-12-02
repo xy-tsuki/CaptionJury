@@ -438,7 +438,7 @@ class Session:
         self.k = 0  # 定稿的编号（不随列表重排变），AI 修正、翻译按它对回
         self.g = 0  # 第二遍的组号
         self.state.update(phase="loading", error="", items=[], cap=[], draft=None, elapsed=0, lag=None, job=None, level=0,
-                          device="", warnings=[], rev=self.state.get("rev", 0) + 1)
+                          device="", warnings=[], rev=self.state.get("rev", 0) + 1, view="")
         self.ai = live_ai.LiveAI(self)
         self.ai.set_conf(live_ai.conf(cfg))
         threading.Thread(target=self._boot, daemon=True).start()
@@ -725,6 +725,10 @@ class Session:
         d = self.state["draft"]
         a = a if a is not None else (d or {}).get("a", self.n / RATE)
         self.state["draft"] = {"a": round(a, 2), "b": round(self.n / RATE, 2), "text": text}
+        if self.held and text:
+            # 还在说（服务端在回草稿）：留着的碎片接着等。云端一句说完才回定稿，下一句的定稿常在 3 秒以后才到，
+            # 只按 HOLD_MAX 计时会把「ね。」「これ。」单独放出来（2026-12-02 Scribe 实测）
+            self.held_at = self.n / RATE
 
     def _on_cloud_error(self, e):
         """云端连接断了、重连也不行：不丢已经转写的，按正常结束存成任务，原因写进警告。"""
@@ -902,7 +906,7 @@ class Session:
         duration = self.n / RATE
         job = to_job(sorted(self.state["items"], key=lambda x: x["a"]), self.lang, duration, self.rec_path,
                      self.terms, self.state["device"], self.cfg.get("line_max", "wide"))
-        job.update(line_zh=self.cfg.get("line_zh"), line_ja=self.cfg.get("line_ja"))
+        job.update(line_zh=self.cfg.get("line_zh"), line_ja=self.cfg.get("line_ja"), live_info=self.info)
         jid, d = store.new_job_dir()
         job["id"] = jid
         try:  # 校对页从任务目录里的 audio.wav 播放；同一个盘上硬链接，不占双份空间
@@ -936,6 +940,27 @@ class Session:
             s.stop()
         self.servers = {}
 
+    def load(self, jid):
+        """历史页「在实时页查看」：把存好的实时转写放回实时页（文字稿、纪要和导图），只看，不能接着转写。
+        返回当时的背景信息和词库，界面填回输入框。"""
+        if self.state["phase"] in ("loading", "live", "saving"):
+            raise RuntimeError("正在实时转写，结束后再打开")
+        job = store.load_job(jid)
+        if not job or not job.get("live"):
+            raise RuntimeError("这条记录不是实时转写")
+        p = store.JOBS / jid / "live.json"
+        try:
+            items = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):  # 没有 live.json（老任务）：用断好句的字幕
+            items = [{"k": n + 1, "a": s["a"], "b": s["b"], "text": s["text"], "st": "final", "tr": s.get("tr", "")}
+                     for n, s in enumerate(job.get("segments") or [])]
+        for n, x in enumerate(items):
+            x["i"] = n
+        self.state.update(phase="done", error="", items=items, cap=[], draft=None, elapsed=job.get("duration") or 0, lag=None,
+                          job=jid, level=0, device=job.get("device", ""), warnings=[], rev=self.state.get("rev", 0) + 1,
+                          summary=job.get("live_summary"), srev=self.state.get("srev", 0) + 1, view=job.get("name", ""))
+        return {"info": job.get("live_info", ""), "terms": job.get("terms") or [], "name": job.get("name", ""), "lang": job.get("lang")}
+
     def status(self, since=0, rev=None, srev=None):
         """给界面轮询。since 是界面已有几条；rev 和现在的对不上（第二遍替换、AI 改过、或者新开了一次）时整份重给，reset 为 True。
         srev 是界面手上摘要的版本，对不上才带摘要。"""
@@ -946,5 +971,5 @@ class Session:
         return {"phase": s["phase"], "error": s["error"], "items": [{k: v for k, v in x.items() if k != "words"} for x in items[since:]],
                 "total": len(items), "rev": s["rev"], "reset": reset, "draft": s["draft"], "elapsed": s["elapsed"], "device": s["device"],
                 "lag": s["lag"], "job": s["job"], "level": s["level"], "warnings": s.get("warnings", [])[-3:],
-                "ai": s.get("ai"), "srev": s.get("srev", 0),
+                "ai": s.get("ai"), "srev": s.get("srev", 0), "view": s.get("view", ""),
                 "summary": s.get("summary") if srev != s.get("srev", 0) else None}

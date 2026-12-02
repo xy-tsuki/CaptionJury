@@ -69,11 +69,11 @@ class FakeSession:
 
 def parse_user(u):
     """把 tr_user / fin_user 拼的纯文本拆回来，便于断言。"""
-    out, sec = {"terms": [], "before": [], "context": [], "first_pass": [], "lines": []}, None
+    out, sec = {"terms": [], "before": [], "context": [], "first_pass": [], "recent": [], "lines": []}, None
     for ln in u.splitlines():
         if ln.startswith("terms："):
             out["terms"] = ln[6:].split("、")
-        elif ln in ("before：", "lines：", "context：", "first_pass："):
+        elif ln in ("before：", "lines：", "context：", "first_pass：", "recent："):
             sec = ln[:-1]
         elif sec == "lines":
             k, _, text = ln.partition("|")
@@ -125,6 +125,11 @@ class FakeChat:
                 it["src"] = src
             if x["text"] != "漏掉的一句":
                 out.append(it)
+        if any("もしもし" in x["text"] for x in p["lines"]):  # 后文说明了「かけます」是打电话：回头改前面那句
+            for r in p["recent"]:
+                k, _, rest = r.partition("|")
+                if "描けます" in rest:
+                    out.append({"k": int(k), "src": "かけます", "tr": "我来打（电话）。"})
         return {"items": out}
 
     def text(self, system, user):
@@ -631,3 +636,21 @@ assert u.splitlines()[0] == "info：湊あくあ的直播，标题：雑談", u
 assert live_ai.fin_user([], [], [], [{"k": 1, "text": "a"}]).splitlines()[0] == "context："
 assert live_ai.tr_user([], [], [{"k": 1, "text": "a"}], "会议").splitlines()[0] == "info：会议"
 print("背景信息 ok")
+
+live_ai.FIX_NEXT = 6.0
+# 回头改：后文（もしもし）说明了前面的「描けます」是打电话，AI 给出前面那句的编号就改前面那句
+sess, ai, chat, mt = make({"fix": True, "tr": "zh", "acc": API})
+sess.add(0, 3, "描けます")
+sess.state["elapsed"] = 20
+assert ai.step_fix() and sess.state["items"][0]["text"] == "描けます"
+sess.add(3, 6, "もしもし")
+sess.state["elapsed"] = 30
+assert ai.step_fix()
+p = chat.calls[-1][1]
+assert p["recent"] == ["1|描けます => 译：描けます"], p
+a = sess.state["items"][0]
+assert a["text"] == "かけます" and a["asr"] == "描けます" and a["tr"] == "我来打（电话）。" and a["ai_re"], a
+old = sess.add(100, 103, "ずっと後の話") or sess.state["items"][-1]
+sess.state["elapsed"] = 200
+assert ai.step_fix() and chat.calls[-1][1]["recent"] == [], chat.calls[-1][1]["recent"]  # 太早的不再附上
+print("回头改 ok")

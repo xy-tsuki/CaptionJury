@@ -214,4 +214,14 @@ c.client.post = lambda path, json=None, **k: (sent.append(json), _R(400, "The AP
 c._post([{"role": "user", "content": "x"}])
 c._post([{"role": "user", "content": "x"}])
 assert [x["reasoning_effort"] for x in sent] == ["none", "low", "low"], sent
+# 设置里给接口定了档位：照用（DeepSeek medium/high 开思考，OpenAI、Gemini 发对应的 reasoning_effort）
+for prov, think, want in (("deepseek", "high", {"thinking": {"type": "enabled"}}), ("deepseek", "low", {"thinking": {"type": "disabled"}}),
+                          ("openai", "medium", {"reasoning_effort": "medium"}), ("openai", "off", {"reasoning_effort": "none"}),
+                          ("gemini", "high", {"reasoning_effort": "high"})):
+    c = deepseek.Chat({"proof_provider": prov, "proof_model": "m", "proof_think": think}, "k")
+    assert c.think_fixed and c.think == think
+    sent = []
+    c.client.post = lambda path, json=None, **k: (sent.append(json), _R())[1]
+    c._post([{"role": "user", "content": "x"}])
+    assert all(sent[0].get(k) == v for k, v in want.items()), (prov, think, sent[0])
 print("all passed")

@@ -38,6 +38,10 @@ BAIDU_KEY = engines.BAIDU_KEY
 # 请求同时只有一个，上一个没回来时新定下来的几句攒着下次一起交。
 FIX_NEXT = 6.0
 FIX_MAX = 20  # 一次最多这么多句
+# 回头改：定稿请求附上最近已经定好的几句（recent），后文说明了前面一个词的意思时（2026-12-02 实测：
+# 先说「かけます」被改成「描けます」，几十秒后才「もしもし」；「ピア」二十秒后才说「ペアになってた」），可以把那几句也改了。
+RECHECK_N = 8
+RECHECK_SEC = 90.0
 CTX_MAX = 6000  # 定稿请求带的上文超过这么多字时，只留最近 CTX_KEEP 字（换一次前缀，之后又能命中缓存）
 CTX_KEEP = 2500
 TR_MAX_AI = 6  # AI 翻译一次最多几句（越少越快，积压时先翻最新的）
@@ -195,6 +199,9 @@ def _mmss(t):
 FIX_SYS = """给实时语音识别（Qwen3-ASR，中文/日语/混说）的字幕改错。
 输入：info 背景信息（谁的直播、标题、出场的人，用来推断专有名词）；terms 词库（专有名词以它为准）；before 前文（不输出）；lines 要检查的句子；first_pass 同段第一遍识别（和 lines 不同处常是错处）。
 只改有把握的识别错误：同音近音字、专有名词、明显漏字多字、日语汉字假名写错。不润色、不改语气词、不改标点、不合并拆分。没把握就不改。
+假名写的词不要随手换成汉字：同音多义的（かける＝電話を掛ける / 描ける / 書ける / 賭ける，とる，きく……）
+  上下文看不出是哪个意思就保持假名，改错了比不改更糟（2026-12-02 实测把打电话的「かけます」改成了「描けます」）。
+  说不通的片假名多半是外来语、网络用语听错了，按读音找话题里说得通的词（例：讲换头像时的「ピア」是「ペア」，情头）。
 只回复 JSON：{"items": [{"k": 编号, "text": "改后整句", "reason": "很短的原因"}]}，只列改了的，没有就 {"items": []}。"""
 
 # 定稿的修正和翻译一次做完（2026-12-02 起取代单独的修正请求、改原文请求和定稿重翻）。
@@ -207,16 +214,22 @@ FIN_SYS = """你是直播、会议字幕的校对兼翻译。字幕来自语音�
 - terms：词库，专有名词以它为准。
 - context：前面已经定好的字幕（「原文 => 译文」），只用来理解话题和专有名词，不要输出。
 - first_pass：同一段话第一遍识别的写法，和 lines 不同的地方多半是识别错处。
+- recent：最近已经定好的几句，每行「编号|原文 => 译文」。看了后面的句子才明白的地方（某个词其实是另一个意思、
+  专有名词后来说清楚了），可以在 items 里给出那句的编号和改好的内容；没问题的不要列。
 - lines：要处理的句子，每行「编号|原文」。
 {fix}- tr：把{tr_of}译成{lang}。游戏名、作品名、店名、人名用通行的译名，词库里有的按词库；口语、简洁，像字幕；
   每句只译它自己的内容，是半句就译成半句，不要把下一句的意思提前写进来；只有语气词或原文已经是{lang}时写空字符串。
-只回复 JSON：{{"items": [{{"k": 编号, {src}"tr": "译文"}}]}}，lines 里每句都要有。"""
+  语气按 info 说的场合：学术、讲座、会议严肃准确；直播、闲聊用口语，贴合主播或角色的人设（可爱、俏皮、毒舌……），不要书面腔。
+只回复 JSON：{{"items": [{{"k": 编号, {src}"tr": "译文"}}]}}，lines 里每句都要有，recent 里只列要改的。"""
 FIN_FIX = """- src：改正后的原文。只改有把握的识别错误：同音近音字、专有名词、明显的漏字多字、日语汉字假名写错；
-  结合 context 的话题推断原意。不润色、不改口语和语气词、不改标点、不合并拆分句子；没把握就照抄原文。
+  结合 info、context 和后面的句子推断原意。不润色、不改口语和语气词、不改标点、不合并拆分句子；没把握就照抄原文。
+  假名写的词不要随手换成汉字：同音多义的（かける＝電話を掛ける / 描ける / 書ける / 賭ける，とる，きく……）
+  上下文看不出是哪个意思就保持假名，改错了比不改更糟（2026-12-02 实测把打电话的「かけます」改成了「描けます」）。
+  说不通的片假名多半是外来语、网络用语听错了，按读音找话题里说得通的词（例：讲换头像时的「ピア」是「ペア」，情头）。
 """
 
 
-def fin_user(terms, ctx, first_pass, lines, info=""):
+def fin_user(terms, ctx, first_pass, lines, info="", recent=()):
     """定稿请求的输入：不变的在前（背景信息、词库、上文），变的在后。"""
     out = ["info：" + info] if info else []
     if terms:
@@ -226,6 +239,9 @@ def fin_user(terms, ctx, first_pass, lines, info=""):
     if first_pass:
         out.append("first_pass：")
         out += first_pass
+    if recent:
+        out.append("recent：")
+        out += [f"{x['k']}|{x['text']} => {x.get('tr', '')}" for x in recent]
     out.append("lines：")
     out += [f"{x['k']}|{x['text']}" for x in lines]
     return "\n".join(out)
@@ -237,6 +253,7 @@ TR_FAST = """你是直播同传字幕员，把语音识别结果实时译成{lan
 info 是背景信息（谁的直播、标题、出场的人），before 是前面几句（原文 => 已给出的译文），lines 是刚识别出的句子（可能只是半句），每行开头是编号。
 - 识别常有同音错字、专有名词写错：结合前文推断原意；游戏名、作品名、店名、人名用通行的译名，terms 里有的按 terms。
 - 译文口语、自然、简洁，像人工校对过的字幕，标点完整；半句就译半句，不要提前写下一句的意思，也不要重复前文已译的内容。
+- 语气按 info 说的场合：学术、讲座、会议严肃准确；直播、闲聊用口语，贴合主播或角色的人设（可爱、俏皮、毒舌……），不要书面腔。
 每句输出一行「编号|译文」，不要别的文字；只有语气词、或原文已经是{lang}时，竖线后面留空。"""
 _TR_LINE = re.compile(r"^\s*(\d+)\s*[|｜]\s?(.*)$")
 
@@ -574,7 +591,8 @@ class LiveAI:
         eid = self.eid(purpose)
         if purpose not in self.chats or self.chats[purpose][0] != eid:
             self.chats[purpose] = (eid, usage.attach(self.make(eid), self.meter, purpose))
-            if purpose != "sum" and hasattr(self.chats[purpose][1], "think"):
+            c = self.chats[purpose][1]
+            if purpose != "sum" and hasattr(c, "think") and not getattr(c, "think_fixed", False):
                 self.chats[purpose][1].think = "off"  # 译文和定稿要快，不要思考；纪要不急，用默认的 low
         chat = self.chats[purpose][1]
         if getattr(chat, "client", None) is not None:
@@ -758,12 +776,19 @@ class LiveAI:
         groups = sorted({x.get("g") for x in todo} - {None})
         system = FIN_SYS.format(fix=FIN_FIX if fix else "", tr_of="改正后的原文" if fix else "原文", lang=TR_LANGS[lang],
                                 src='"src": "改正后的原文", ' if fix else "")
-        user = fin_user(self.s.terms[:TERMS_FIX], self._context(), [self.p1[g] for g in groups if g in self.p1], todo, self.info())
+        recent = self._recent(finals, todo)
+        user = fin_user(self.s.terms[:TERMS_FIX], self._context(), [self.p1[g] for g in groups if g in self.p1], todo, self.info(), recent)
         chat = self._chat("final")
         reply = self._timed("fix", lambda: chat.ask_text(system, user))
         by_k = {x["k"]: x for x in todo}
+        old = {x["k"]: x for x in recent}
         done, changed = set(), 0
         for it in reply.get("items") or []:
+            if not isinstance(it, dict):
+                continue
+            if key_of(it) in old:  # 回头改前面已经定好的句子
+                changed += self._revisit(old[key_of(it)], it, fix, lang)
+                continue
             if key_of(it) not in by_k:
                 continue
             x = by_k[key_of(it)]
@@ -783,6 +808,26 @@ class LiveAI:
                 self.ctx.append(f"{x['text']} => {x.get('tr', '')}" if x.get("tr") else x["text"])
         self.s.state["ai"]["fixed"] += changed
         self.s.bump()
+
+    def _recent(self, finals, todo):
+        """最近已经定好的几句（不超过 RECHECK_N 句、RECHECK_SEC 秒），附在定稿请求里，让 AI 看了后文回头改。"""
+        i = finals.index(todo[0]) if todo[0] in finals else len(finals)
+        a = todo[0]["a"] - RECHECK_SEC
+        return [x for x in finals[max(0, i - RECHECK_N):i] if x.get("ai_ok") and x["b"] >= a]
+
+    def _revisit(self, x, it, fix, lang):
+        """AI 回头改了一句已经定好的：原文按同样的规则才采用，译文跟着换。返回改没改原文（0 / 1）。"""
+        src = str(it.get("src") or "").strip()
+        n = 0
+        if fix and accept_fix(x["text"], src):
+            x.setdefault("asr", x["text"])
+            x.update(text=src, why="AI 看了后文回头修正", ai="fix")
+            n = 1
+        tr = str(it.get("tr") or "").strip()
+        if tr and not bad_tr(x["text"], tr):
+            self._set_tr(x, tr, lang, self.tr_by("final"))
+        x["ai_re"] = True
+        return n
 
     def fix(self, finals, todo):
         """只修正、不翻译时：只要改了的句子。"""

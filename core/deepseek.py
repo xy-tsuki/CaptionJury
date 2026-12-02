@@ -231,6 +231,10 @@ class Chat:
         #   "off"（实时译文、定稿）用 none：Luna 不思考译文质量不变、便宜三分之一、更快；不认 none 的（GPT-6.2 Sol）退回 low；
         # - Gemini 4 的思考关不掉（none 被忽略、minimal 被拒），不处理。None 是接口默认（只给测试用）
         self.think = "low"
+        # 用户在设置里给这个接口定了档位（off / low / medium / high）：一律照用，不再按用途改（think_fixed）
+        self.think_fixed = cfg.get("proof_think") in ("off", "low", "medium", "high")
+        if self.think_fixed:
+            self.think = cfg["proof_think"]
         self.effort_none = True  # 这个模型认不认 reasoning_effort=none
         self.meter, self.purpose = None, ""  # 用量计量（core/usage.py）：挂上 Meter 后每次请求记一笔
 
@@ -261,9 +265,12 @@ class Chat:
                 # OpenAI 新模型（GPT-6 系列）不认 max_tokens，要 max_completion_tokens（老模型也认）
                 body["max_completion_tokens" if prov == "openai" else "max_tokens"] = self.max_tokens
             if self.think and prov == "deepseek" and "thinking" not in self.drop:
-                body["thinking"] = {"type": "disabled"}
-            if self.think and prov == "openai" and "reasoning_effort" not in self.drop:
-                body["reasoning_effort"] = "none" if self.think == "off" and self.effort_none else "low"
+                # 自动和 off / low 都关思考；用户定了 medium / high 才开（接口默认的 high 档）
+                body["thinking"] = {"type": "enabled" if self.think_fixed and self.think in ("medium", "high") else "disabled"}
+            if self.think and prov in ("openai", "gemini") and "reasoning_effort" not in self.drop and (prov == "openai" or self.think_fixed):
+                # Gemini 只在用户定了档位时发（它的思考关不掉，off 发 none 会被忽略）
+                eff = self.think if self.think_fixed and self.think != "off" else "low"
+                body["reasoning_effort"] = "none" if self.think == "off" and self.effort_none else eff
             r = self.client.post("/chat/completions", json=body)
             if r.status_code in (400, 422):
                 low = r.text.lower()

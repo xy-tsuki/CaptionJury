@@ -363,6 +363,7 @@ def list_jobs():
             "state": j.get("state", "done" if "written" in j else "failed"), "error": j.get("error", ""),
             "params": j.get("params"), "diarize": bool(j.get("speakers")) or bool((j.get("params") or {}).get("diarize")),
             "no_punct": bool(j.get("no_punct")), "speaker_tags": bool(j.get("speaker_tags")),  # 导出选项，历史页的导出菜单用
+            "live": bool(j.get("live")),
             "usage": (j.get("usage") or {}).get("total"),  # 这个任务用 AI 的合计（转写、实时和之后的翻译，usage.Meter）
         })
     return sorted(out, key=lambda x: x["created"], reverse=True)

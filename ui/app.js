@@ -1452,6 +1452,7 @@ function drawHistory() {
     const resumable = !j.done && j.params;
     return `${resumable ? `<button class="btn sm solid" type="button" data-resume="${j.id}" title="已经跑完的模型不重跑，从停下的那一步开始">继续转写</button>` : ''}
       ${usable ? `<button class="btn sm" type="button" data-open="${j.id}">打开校对</button>${exportMenu(j.id)}` : ''}
+      ${j.live && j.done ? `<button class="btn sm ghost" type="button" data-liveview="${j.id}" title="回到实时页看这次的文字稿、纪要要点和导图，以及当时的背景信息和词库">实时页查看</button>` : ''}
       <button class="btn sm ghost" type="button" data-again="${j.id}" title="用同一个源文件重新转写，可以先改设置">重新转写</button>
       <button class="btn sm ghost" type="button" data-reveal="${esc(j.source)}" title="在资源管理器里显示源文件" aria-label="打开源文件所在文件夹">${I.folder}</button>
       <button class="btn sm ghost danger" type="button" data-del="${j.id}" title="删除这条记录" aria-label="删除这条记录">${I.trash}</button>`;
@@ -1467,6 +1468,7 @@ function drawHistory() {
     </div>`).join('')
     + (rows.length ? '' : '<p class="none-hit" style="padding:28px 32px">没有文件名包含这个词的记录。</p>');
   $$('[data-open]').forEach((b) => { b.onclick = async () => { await openJob(b.dataset.open); S.flt = 'all'; location.hash = '#review'; }; });
+  $$('[data-liveview]').forEach((b) => { b.onclick = () => liveView(b.dataset.liveview); });
   $$('[data-reveal]').forEach((b) => { b.onclick = async () => { const r = await api().reveal(b.dataset.reveal); if (r && r.error) toast(r.error); }; });
   $$('[data-resume]').forEach((b) => {
     b.onclick = async () => {
@@ -1691,7 +1693,7 @@ async function renderSettings() {
     const id = card.dataset.aid;
     const val = (k) => { const el = $(`[data-af="${k}"]`, card); return el ? el.value.trim() : ''; };
     const save = async (patch) => {
-      const r = await api().api_save(Object.assign({ id, name: val('name'), provider: val('provider'), url: val('url'), model: val('model') }, patch));
+      const r = await api().api_save(Object.assign({ id, name: val('name'), provider: val('provider'), url: val('url'), model: val('model'), think: val('think') }, patch));
       if (r.error) return toast(r.error);
       toast('已保存');
       goto('api');
@@ -1757,6 +1759,7 @@ function engOpts(list, cur) {
 }
 
 /* 设置页的一个服务商接口：折叠时一行（名字、模型、密钥状态），点「修改」展开 */
+const THINK_OPTS = { '': '自动（按用途）', off: '不思考', low: '少想（low）', medium: '中等（medium）', high: '多想（high）' };
 function apiCard(a) {
   const c = S.cfg;
   const open = S.apiOpen === a.id;
@@ -1770,6 +1773,8 @@ function apiCard(a) {
     </div>
     <label class="lab"><span>接口地址（OpenAI 兼容格式；改了会自动认出服务商）</span><input class="field mono" data-af="url" value="${esc(a.url || '')}" placeholder="https://…/v1"></label>
     <div class="lab"><span>模型</span><div class="key"><input class="field mono" data-af="model" list="ml-${a.id}" value="${esc(a.model || '')}" style="flex:1;min-width:220px" placeholder="${esc(a.default_model ? `留空用 ${a.default_model}` : '模型名')}"><datalist id="ml-${a.id}"></datalist><button class="btn" type="button" data-alist ${a.has_key ? '' : 'disabled'}>获取模型列表</button></div><span class="faint small" data-ast></span></div>
+    <label class="lab"><span>思考</span><select class="field" data-af="think">${Object.entries(THINK_OPTS).map(([k, l]) => `<option value="${k}" ${k === (a.think || '') ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <span class="faint small">自动：实时译文和定稿不思考，文件校对、纪要少想（DeepSeek 一律不思考）。想让翻译和定稿用同一家的不同模型或档位，就再加一个这家的接口（密钥共用），在各处分别选。</span></label>
     <div class="lab"><span>API 密钥（同一家服务商的接口共用）${GUIDES[a.provider] ? ` <button class="gd-help" type="button" data-guide="proof:${a.provider}">怎么获取 ${esc(GUIDES[a.provider].name)} 的密钥？</button>` : ''}</span><div class="key">
       <input class="field mono" data-akeyin type="password" autocomplete="off" style="flex:1;min-width:220px" placeholder="${a.has_key ? '已保存，粘贴新密钥可替换' : '粘贴 API 密钥'}" aria-label="API 密钥">
       <button class="btn" type="button" data-akey>保存</button>${a.has_key ? '<button class="btn ghost danger" type="button" data-akeydel>删除密钥</button>' : ''}</div></div>

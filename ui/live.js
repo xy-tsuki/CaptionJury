@@ -51,11 +51,11 @@ async function renderLive() {
         <div class="m-sec"><span class="lbl">识别引擎</span><div class="seg" role="group" aria-label="识别引擎">${LV.ai.asr.map((e) => `<button type="button" class="${LV.engine === e.id ? 'on' : ''}" aria-pressed="${LV.engine === e.id}" data-leng="${e.id}" ${e.ready ? '' : 'data-nokey="1"'}>${esc(e.label)}</button>`).join('')}</div>
           <span class="faint small" id="lvengnote"></span></div>
         <div class="m-sec"><label class="lbl" for="lvinfo">背景信息</label>
-          <textarea class="field terms" id="lvinfo" rows="2" placeholder="谁的直播 / 会议、标题、会出现的人……&#10;交给实时 AI（译文、定稿、纪要）当前提，专有名词更准；转写中也能改。">${esc(LV.info)}</textarea>
+          <textarea class="field terms" id="lvinfo" rows="2" placeholder="谁的直播 / 会议、标题、会出现的人、想要的语气……&#10;交给实时 AI（译文、定稿、纪要）当前提：专有名词更准，译文按场合定语气（讲座严肃、直播贴合人设）。转写中也能改。">${esc(LV.info)}</textarea>
         </div>
         <div class="m-sec"><label class="lbl" for="lvterms">词库</label>
           <textarea class="field terms" id="lvterms" rows="3" placeholder="每行一个词：人名、项目名、术语……&#10;开始前定好，作为识别的提示（本机 Qwen 和云端都用）；设置里的术语表照常使用。">${esc(LV.terms)}</textarea>
-          <div class="t-bar"><button class="btn sm" type="button" id="lvimp">导入词库</button><button class="btn sm" type="button" id="lvcopy">用新建页的词库</button><button class="btn sm" type="button" id="lvgen">按背景信息让 AI 生成</button></div>
+          <div class="t-bar"><button class="btn sm" type="button" id="lvimp">导入词库</button><button class="btn sm" type="button" id="lvcopy">用新建页的词库</button><button class="btn sm" type="button" id="lvexpterms">导出词库</button><button class="btn sm" type="button" id="lvgen">按背景信息让 AI 生成</button></div>
         </div>
         <div class="m-sec" id="lvai"></div>
         <div class="m-sec"><span class="lbl">悬浮字幕</span>
@@ -146,6 +146,11 @@ function bindLive() {
       toast(add.length ? `加了 ${add.length} 个词，看一眼再开始` : '没有新的词');
     } finally { b.disabled = false; b.textContent = '按背景信息让 AI 生成'; }
   };
+  $('#lvexpterms').onclick = async () => {
+    if (!LV.terms.trim()) return toast('词库是空的');
+    const r = await api().save_terms(LV.terms);
+    if (r) toast('已保存：' + r.path);
+  };
   $('#lvcopy').onclick = () => {
     if (!S.terms.trim()) return toast('新建页的词库是空的');
     LV.terms = S.terms; $('#lvterms').value = LV.terms;
@@ -201,6 +206,17 @@ function drawGo() {
   });
 }
 
+/* 历史页「实时页查看」：后台把这次的文字稿和纪要放回实时页（Api.live_load），背景信息和词库填回输入框 */
+async function liveView(jid) {
+  const r = await api().live_load(jid);
+  if (r.error) return toast(r.error);
+  LV.info = r.info || '';
+  LV.terms = (r.terms || []).join('\n');
+  if (r.lang) LV.lang = r.lang;
+  LV.items = []; LV.since = 0; LV.rev = null; LV.srev = null; LV.summary = null; LV.follow = false;
+  if (location.hash === '#live') renderLive(); else location.hash = '#live';
+}
+
 async function startLive() {
   const r = await api().live_start(liveSources().map(String), LV.lang, LV.terms, LV.engine, LV.info);
   if (r.error) return toast(r.error);
@@ -253,7 +269,7 @@ function drawLive(st) {
     $('#lvlevel').style.width = Math.min(100, st.level * 2) + '%';
   } else if (LV.phase === 'error') setHtml(foot, `<span class="warn">${esc(st.error)}</span>`);
   else if (LV.phase === 'done' && st.job) {
-    if (!setHtml(foot, `<span>已存成任务。</span><button class="btn solid sm" type="button" id="lvrev">去校对</button><button class="btn sm" type="button" id="lvfull">补跑完整流程</button>${warn}`)) return drawGo();
+    if (!setHtml(foot, `<span>${st.view ? `正在看历史记录：${esc(st.view)}` : '已存成任务。'}</span><button class="btn solid sm" type="button" id="lvrev">去校对</button><button class="btn sm" type="button" id="lvfull">补跑完整流程</button>${warn}`)) return drawGo();
     $('#lvrev').onclick = async () => { await openJob(st.job); S.flt = 'all'; location.hash = '#review'; };
     $('#lvfull').onclick = async () => {
       const j = await api().job(st.job);
@@ -271,6 +287,8 @@ async function pollLive() {
   try {
     const st = await api().live_status(LV.since, LV.rev, LV.srev);
     if (st.summary) { LV.summary = st.summary; LV.srev = st.srev; }
+    else if (st.srev !== LV.srev && LV.srev != null) { LV.summary = null; LV.srev = st.srev; }  // 换了一段（看历史、新开）但这段没有纪要
+    LV.viewName = st.view || '';
     // reset：第二遍定稿替换了暂定段，或者新开了一次，整份重给，正文整页重画
     if (st.reset) { LV.items = st.items; const box = $('#lvtext'); if (box) box.dataset.n = ''; }
     else LV.items = LV.items.concat(st.items);
@@ -313,7 +331,7 @@ function drawAi() {
       ${row('lvaiacc', '<span class="lv-sub">定稿用</span>', tr || c.fix, opt(ai, c.acc, tr ? '不做（只用即时译文）' : '不修正'), '定稿的修正和翻译用哪个 AI')}
       ${row('lvaisume', `<label class="check"><input type="checkbox" id="lvaisum" ${c.summary ? 'checked' : ''}>会议纪要</label>`, c.summary, opt(ai, c.sum_eng, '和定稿一样'), '纪要用哪个 AI')}
     </div>
-    <p class="faint small">即时译文跟着字幕出，给悬浮窗看；定稿大约每 20 秒把说完的一批交给 AI，一次请求同时修正原文和翻译，换上更准的译文。纪要大约每两分钟按整段重写一次。建议即时译文用免费的翻译接口或便宜的 AI（qwen-flash、GPT-6 Luna），定稿和纪要用设置里加的接口：GPT-6 Luna 实测质量和花费综合最好（每小时约 6 毛钱），中国大陆可以用 DeepSeek。</p>
+    <p class="faint small">即时译文跟着字幕出，给悬浮窗看；定稿在下一句出来时把上一句交给 AI（带着前文，后文说明了前面的意思时也会回头改），一次请求同时修正原文和翻译，换上更准的译文。纪要大约每两分钟按整段重写一次。建议即时译文用免费的翻译接口或便宜的 AI（qwen-flash、GPT-6 Luna），定稿和纪要用设置里加的接口：GPT-6 Luna 实测质量和花费综合最好（每小时约 6 毛钱），中国大陆可以用 DeepSeek。</p>
     ${notes.join('')}
     <p class="faint small">${AI_ON(c) ? '开着的这几项会把识别出的文字发给所选服务。转写中也能改。' : '都不开就只在本机识别，不联网。'}</p>
     <p class="small" id="lvaistate"></p>`;
@@ -435,7 +453,12 @@ function drawSum() {
   if (setHtml(head, `<div class="lv-sumhead"><b>纪要</b>
     <div class="seg small" role="group" aria-label="纪要的显示方式">${view('list', '要点')}${view('map', '导图')}</div>
     <button class="btn sm" type="button" id="lvsumbig" aria-pressed="${!!LV.sumBig}">${LV.sumBig ? '收起' : '放大'}</button>
-    <button class="btn sm" type="button" id="lvsumcopy" ${s ? '' : 'disabled'}>复制</button></div>
+    <button class="btn sm" type="button" id="lvsumcopy" ${s ? '' : 'disabled'}>复制</button>
+    <details class="lv-exp"><summary class="btn sm" ${s ? '' : 'aria-disabled="true"'}>导出</summary><div class="lv-menu" role="menu">
+      <button type="button" data-lvexp="md">要点（Markdown）</button>
+      <button type="button" data-lvexp="mapmd" ${s && s.map ? '' : 'disabled'}>导图（Markdown，可导入 XMind、幕布等）</button>
+      <button type="button" data-lvexp="png" ${s && s.map ? '' : 'disabled'}>导图图片（PNG）</button>
+      <button type="button" data-lvexp="jpg" ${s && s.map ? '' : 'disabled'}>导图图片（JPG）</button></div></details></div>
     <div class="faint small lv-sumnote">${busy ? '正在更新…' : s ? `写到 ${hms(s.upto)}，大约每两分钟按整段重写一次。` : '说满半分钟左右出第一版，之后大约每两分钟按整段重写一次。'}</div>`)) {
     $$('[data-lvsv]', head).forEach((b) => { b.onclick = () => { LV.sumView = b.dataset.lvsv; drawSum(); }; });
     $('#lvsumbig').onclick = () => { LV.sumBig = !LV.sumBig; drawSum(); };
@@ -443,6 +466,8 @@ function drawSum() {
       const m = LV.sumView === 'map' && LV.summary.map;  // 看导图时复制导图
       if (await copyText(m || LV.summary.md)) toast(m ? '导图已复制（Markdown，可导入 XMind 等）' : '纪要已复制（Markdown）');
     };
+    $('.lv-exp summary', head).onclick = (e) => { if (!LV.summary || !LV.summary.md) e.preventDefault(); };
+    $$('[data-lvexp]', head).forEach((b) => { b.onclick = () => { b.closest('details').open = false; exportSum(b.dataset.lvexp); }; });
   }
   const body = $('#lvsumbody', box);
   body.onclick = (e) => {
@@ -459,6 +484,64 @@ function drawSum() {
   } else {
     dropMindmap();
     setHtml(body, !s ? '' : LV.sumView === 'map' ? '<p class="faint small">这一版纪要还没有导图，下次更新时再画。</p>' : sumListHtml(mdTree(s.md)));
+  }
+}
+
+/* 导出纪要：要点和导图各一份 Markdown，导图也能存成图片 */
+async function exportSum(kind) {
+  const s = LV.summary;
+  if (!s || !s.md) return;
+  const base = (LV.viewName || '实时转写').replace(/\.[^.]+$/, '');
+  let r;
+  if (kind === 'md') r = await api().save_export(`${base} 纪要.md`, s.md);
+  else if (kind === 'mapmd') r = await api().save_export(`${base} 导图.md`, s.map);
+  else {
+    let url;
+    try { url = await mapImage(s.map, kind); } catch (e) { return toast('导图图片生成失败：' + e.message); }
+    r = await api().save_export(`${base} 导图.${kind}`, url, true);
+  }
+  if (r && r.error) toast(r.error);
+  else if (r) toast('已保存：' + r.path);
+}
+
+/* 导图画成图片：在屏幕外用 markmap 按完整大小再画一遍（全部展开），把颜色、字体写死进 svg，再画到 canvas 上。
+   白底黑字（JPG 没有透明，PNG 也用白底，贴到文档里都好看） */
+async function mapImage(md, kind) {
+  const holder = document.createElement('div');
+  holder.style.cssText = 'position:fixed;left:-10000px;top:0;width:2400px;height:1600px';
+  holder.className = 'lv-map';
+  holder.innerHTML = '<svg width="2400" height="1600"></svg>';
+  document.body.appendChild(holder);
+  try {
+    const svg = holder.firstChild;
+    const mm = window.markmap.Markmap.create(svg, { duration: 0, maxWidth: 260, spacingVertical: 10, paddingX: 12, autoFit: false, initialExpandLevel: -1 });
+    await mm.setData(mmData(mdTree(md)));
+    await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
+    const box = svg.querySelector('g').getBBox();
+    const pad = 32, scale = 2;
+    const bg = '#ffffff', fg = '#1a1a1a';
+    const clone = svg.cloneNode(true);
+    clone.querySelector('g').removeAttribute('transform');
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('viewBox', `${box.x - pad} ${box.y - pad} ${box.width + pad * 2} ${box.height + pad * 2}`);
+    const W = Math.ceil((box.width + pad * 2) * scale), H = Math.ceil((box.height + pad * 2) * scale);
+    clone.setAttribute('width', W);
+    clone.setAttribute('height', H);
+    clone.setAttribute('style', `--markmap-text-color:${fg};--markmap-circle-open-bg:${bg};--markmap-font:400 13px/18px "Microsoft YaHei UI","Noto Sans SC",sans-serif;color:${fg};background:${bg}`);
+    mm.destroy();
+    const img = new Image();
+    const src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(clone));
+    await new Promise((ok, bad) => { img.onload = ok; img.onerror = () => bad(new Error('画不出这张图')); img.src = src; });
+    const cv = document.createElement('canvas');
+    cv.width = W;
+    cv.height = H;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+    ctx.drawImage(img, 0, 0, W, H);
+    return cv.toDataURL(kind === 'jpg' ? 'image/jpeg' : 'image/png', 0.92);
+  } finally {
+    holder.remove();
   }
 }
 

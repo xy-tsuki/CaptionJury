@@ -72,3 +72,11 @@ assert engines.model_of({"provider": "openai", "model": ""}) == "gpt-6-luna"
 assert engines.find({"apis": [{"id": "x", "provider": "qwen", "model": ""}]}, "api:x")["model"] == "qwen-flash"
 assert engines.find({"apis": [{"id": "x", "provider": "openai", "model": "gpt-6.2-sol"}]}, "api:x")["model"] == "gpt-6.2-sol"
 print("engines_unit: 全部通过")
+
+# 接口的思考档位：进 find 和 chat_cfg，名字里带上（没起名字时）
+cfg = {"apis": [{"id": "t1", "provider": "openai", "url": "", "model": "gpt-6-luna", "think": "medium"}]}
+f = engines.find(cfg, "api:t1")
+assert f["think"] == "medium" and f["label"].endswith("中等（medium）"), f
+assert engines.chat_cfg(cfg, "api:t1")["proof_think"] == "medium"
+assert engines.find({"apis": [{"id": "t2", "provider": "openai", "think": "乱写"}]}, "api:t2")["think"] == ""
+print("思考档位 ok")
