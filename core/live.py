@@ -281,6 +281,11 @@ def short(text):
     return len(_NONWORD.sub("", text or "")) < SHORT or sentences.is_filler(text or "")
 
 
+# 双识别（云端识别时本机 Qwen 对照）：云端每回一句定稿，本机 Qwen 把同一段音频（前后各留一点）再识别一遍，
+# 写法交给定稿线对照（core/live_ai.py 的 other）。两份出错的地方常常不同，像文件转写的多模型对照一样互相纠错。
+# 不做时间对齐：直接按云端这句的起止取音频。录音只留最近 REF_KEEP 秒给它用。
+REF_KEEP = 90
+REF_PAD = (0.3, 0.4)  # 往前、往后多取几秒，云端给的起止常常卡在字上
 LINE_CHARS = 30  # 定稿每条最多这么多字：日语长段常常整段只有逗号没有句号，不拆的话一条几百字，悬浮窗只显示得下开头
 
 
@@ -385,6 +390,9 @@ class Session:
         self.held, self.held_at = None, 0.0
         self.hlock = threading.RLock()
         self.engine = "local"  # 识别引擎：local 本机 Qwen，或 live_cloud.ENGINES 里的云端
+        self.dual = False  # 云端识别时本机 Qwen 也跟着识别同样的段（见 REF_KEEP）
+        self.ref_pending = set()
+        self.refq = queue.Queue()
         self.stream = None
         self.n = 0  # 已录的样本数
 
@@ -400,10 +408,10 @@ class Session:
 
     # ---------- 开始 ----------
     def gpu_busy(self):
-        """正在用本机显卡（本机识别时和文件转写、测速互斥；云端识别不占显卡）。"""
-        return self.busy() and self.engine == "local"
+        """正在用本机显卡（本机识别、或云端加本机对照时和文件转写、测速互斥；只用云端识别不占显卡）。"""
+        return self.busy() and (self.engine == "local" or self.dual)
 
-    def start(self, sources, lang, terms=(), align=False, engine="local", info=""):
+    def start(self, sources, lang, terms=(), align=False, engine="local", info="", dual=False):
         if self.state["phase"] in ("loading", "live", "saving"):
             raise RuntimeError("实时转写已经在运行")
         if not sources:
@@ -415,6 +423,9 @@ class Session:
             raise RuntimeError("找不到 Qwen3-ASR 1.7B 模型，请在设置里检查路径")
         if engine != "local" and not live_cloud.ready(engine):
             raise RuntimeError(f"没有保存 {live_cloud.ENGINES[engine]['short']} 的密钥，请先在 设置 → API 接口 → 云端转写 里填好")
+        self.dual = engine != "local" and bool(dual)
+        if self.dual and not models.installed(cfg, "qwen"):
+            raise RuntimeError("本机对照要用 Qwen3-ASR 1.7B，找不到模型，请在设置里检查路径，或者关掉「本机 Qwen 对照」")
         self.engine = engine
         self.stream = None
         self.n = 0
@@ -436,6 +447,8 @@ class Session:
         self.hlock = threading.RLock()  # 云端时碎片由收结果的线程和录音线程两边动
         self.last_seg = 0.0  # 最近一段识别完的时刻，判断停下来多久了
         self.k = 0  # 定稿的编号（不随列表重排变），AI 修正、翻译按它对回
+        self.refq = queue.Queue()  # 本机对照要识别的 (组号, 起, 止)
+        self.ref_pending = set()  # 还在等本机对照的组号（定稿线等一会儿再交）
         self.g = 0  # 第二遍的组号
         self.state.update(phase="loading", error="", items=[], cap=[], draft=None, elapsed=0, lag=None, job=None, level=0,
                           device="", warnings=[], rev=self.state.get("rev", 0) + 1, view="")
@@ -451,10 +464,15 @@ class Session:
                 srv.start(self.stopping.is_set)
                 self.state["device"] = runtime.describe(srv.rt)
             else:
+                if self.dual:  # 先把本机模型加载好再连云端，不然加载的这几秒里云端的句子没人对照
+                    srv = AsrServer(self.cfg, "qwen", self.asr_lang, self.context)
+                    self.servers["qwen"] = srv
+                    srv.start(self.stopping.is_set)
                 self.stream = live_cloud.Stream(self.cfg, self.engine, self.lang, self.terms,
                                                 self._on_partial, self._on_final, self._on_cloud_error)
                 self.stream.start()
-                self.state["device"] = live_cloud.describe(self.engine)
+                self.state["device"] = live_cloud.describe(self.engine) + (
+                    f" + 本机 Qwen 对照（{runtime.describe(self.servers['qwen'].rt)}）" if self.dual else "")
             if self.stopping.is_set():
                 raise RuntimeError("已取消")
             REC_DIR.mkdir(parents=True, exist_ok=True)
@@ -472,6 +490,9 @@ class Session:
             self.worker = threading.Thread(target=self._work, daemon=True)
             if self.engine == "local":
                 self.worker.start()
+            elif self.dual:
+                self.ref_worker = threading.Thread(target=self._ref_work, daemon=True)
+                self.ref_worker.start()
             self.cap = Capture(self.sources, self._on_pcm, self._on_error)
             self.cap.start()
             self.state["phase"] = "live"
@@ -522,6 +543,13 @@ class Session:
         self.state["level"] = self.peaks[-1] if self.peaks else 0
         if self.stream:  # 云端识别：原样推上去，断句和识别都在服务端
             self.stream.feed(pcm)
+            if self.dual:  # 本机对照要用最近一段录音
+                with self.lock:
+                    self.buf += pcm
+                    drop = len(self.buf) // 2 - REF_KEEP * RATE
+                    if drop > RATE:
+                        del self.buf[:drop * 2]
+                        self.buf0 += drop
             self.state["elapsed"] = self.n / RATE
             if self.held:
                 self._flush_held()
@@ -766,8 +794,31 @@ class Session:
         self.bump()
         self.state["cap"] = (self.state["cap"] + new)[-20:]
         self.state["lag"] = round(max(0.0, self.n / RATE - b), 2)
+        if self.dual:
+            span = new + ([tail] if tail else [])
+            self.ref_pending.add(self.g)
+            self.refq.put((self.g, min(x["a"] for x in span), max(x["b"] for x in span)))
         if self.ai:
             self.ai.wakes["tr"].set()
+
+    def _ref_work(self):
+        """本机对照线程：云端每回一句，按它的起止把这段录音交给本机 Qwen 识别，写法记在 ai.alt 和这组条目的 ref 上。"""
+        srv = self.servers.get("qwen")
+        while True:
+            job = self.refq.get()
+            if job is None or srv is None:
+                return
+            g, a, b = job
+            s0, s1 = max(0, int((a - REF_PAD[0]) * RATE)), int((b + REF_PAD[1]) * RATE)
+            text, _ = self._asr(srv, self._pcm(s0, s1), s0)
+            if self.ai:
+                self.ai.alt[g] = text
+            for x in self.state["items"]:
+                if x.get("g") == g:
+                    x["ref"] = text
+            self.ref_pending.discard(g)
+            if self.ai:
+                self.ai.wakes["fix"].set()
 
     def _cut_at(self, s0, s1):
         """连续说话太长、要另起一行时挑切点。这句里每个切点都记着当时识别到那里的文字（utt["hist"]），
@@ -881,6 +932,9 @@ class Session:
                     e = live_cloud.ENGINES[self.engine]
                     self.ai.meter.add_audio(e["key"], e["model"], "asr", self.stream.seconds(), {})
                 self._flush_held(now=True)
+                if self.dual:  # 本机对照把最后几句识别完，定稿线才好收尾
+                    self.refq.put(None)
+                    self.ref_worker.join(30)
             else:
                 with self.lock:
                     for kind, s0, s1 in self.seg.flush():

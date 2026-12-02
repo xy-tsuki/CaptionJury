@@ -1048,15 +1048,16 @@ class Api:
         except Exception as e:  # 没装录音库、或者音频服务出错
             return {"mic": [], "loop": [], "error": f"读不到录音设备：{e}"}
 
-    def live_start(self, sources, lang, terms="", engine="local", info=""):
+    def live_start(self, sources, lang, terms="", engine="local", info="", dual=False):
         """engine 是识别引擎：local（本机 Qwen，占显卡）或云端（live_cloud.ENGINES，不占显卡，可以和文件转写同时跑）。"""
-        if engine == "local" and self._queue.state["running"]:
-            return {"error": "有任务正在转写，结束后再开始实时转写（两边会抢显卡）；也可以改用云端识别"}
-        if engine == "local" and self._bench.state["running"]:
+        gpu = engine == "local" or dual  # 云端加本机对照也要用显卡
+        if gpu and self._queue.state["running"]:
+            return {"error": "有任务正在转写，结束后再开始实时转写（两边会抢显卡）；也可以改用云端识别" + ("、关掉本机对照" if dual else "")}
+        if gpu and self._bench.state["running"]:
             return {"error": "正在测速，结束后再开始实时转写"}
-        store.save_config({"live": store.load_config().get("live", {}) | {"sources": sources, "lang": lang, "engine": engine, "info": info or ""}})
+        store.save_config({"live": store.load_config().get("live", {}) | {"sources": sources, "lang": lang, "engine": engine, "info": info or "", "dual": bool(dual)}})
         try:
-            self._live.start([int(x) for x in sources], lang, deepseek.clean_terms(terms), engine=engine, info=info or "")
+            self._live.start([int(x) for x in sources], lang, deepseek.clean_terms(terms), engine=engine, info=info or "", dual=bool(dual))
         except RuntimeError as e:
             return {"error": str(e)}
         return {}
@@ -1122,7 +1123,7 @@ class Api:
             {"id": k, "label": e["short"], "note": "云端，" + e["price"], "ready": live_cloud.ready(k)}
             for k, e in live_cloud.ENGINES.items()]
         return {"conf": live_ai.conf(cfg), "choices": engines.choices(cfg, mt=True), "langs": live_ai.TR_LANGS,
-                "asr": asr, "engine": (cfg.get("live") or {}).get("engine", "local")}
+                "asr": asr, "engine": (cfg.get("live") or {}).get("engine", "local"), "qwen": models.installed(cfg, "qwen")}
 
     def live_ai_set(self, changes):
         cfg = store.load_config()

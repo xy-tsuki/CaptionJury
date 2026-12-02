@@ -14,6 +14,7 @@ async function renderLive() {
   if (!LV.style) LV.style = Object.assign({ size: 30, opacity: 0.6 }, saved.style || {});
   if (!LV.lang) LV.lang = saved.lang || S.lang || 'mix';
   if (LV.info == null) LV.info = saved.info || '';
+  if (LV.dual == null) LV.dual = !!saved.dual;
   if (!LV.src) {
     const keep = (saved.sources || []).map(Number);
     const pick = (list) => (list.find((d) => keep.includes(d.index)) || list.find((d) => d.default) || list[0] || {}).index;
@@ -49,7 +50,9 @@ async function renderLive() {
         </div>
         <div class="m-sec"><span class="lbl">识别语言</span><div class="seg" role="group" aria-label="识别语言">${langs}</div></div>
         <div class="m-sec"><span class="lbl">识别引擎</span><div class="seg" role="group" aria-label="识别引擎">${LV.ai.asr.map((e) => `<button type="button" class="${LV.engine === e.id ? 'on' : ''}" aria-pressed="${LV.engine === e.id}" data-leng="${e.id}" ${e.ready ? '' : 'data-nokey="1"'}>${esc(e.label)}</button>`).join('')}</div>
-          <span class="faint small" id="lvengnote"></span></div>
+          <span class="faint small" id="lvengnote"></span>
+          <label class="check" id="lvdualrow"><input type="checkbox" id="lvdual" ${LV.dual ? 'checked' : ''} ${LV.ai.qwen ? '' : 'disabled'}>同时用本机 Qwen 对照</label>
+          <span class="faint small" id="lvdualnote"></span></div>
         <div class="m-sec"><label class="lbl" for="lvinfo">背景信息</label>
           <textarea class="field terms" id="lvinfo" rows="2" placeholder="谁的直播 / 会议、标题、会出现的人、想要的语气……&#10;交给实时 AI（译文、定稿、纪要）当前提：专有名词更准，译文按场合定语气（讲座严肃、直播贴合人设）。转写中也能改。">${esc(LV.info)}</textarea>
         </div>
@@ -88,7 +91,12 @@ function engNote() {
   const e = LV.ai.asr.find((x) => x.id === LV.engine) || LV.ai.asr[0];
   const el = $('#lvengnote');
   if (el) el.textContent = e.id === 'local' ? '本机 Qwen：免费、不联网，占显卡，和文件转写不能同时跑。'
-    : `${e.label}：${e.note}，录音会上传到服务商；不占显卡，延迟更低、更准，可以和文件转写同时跑。`;
+    : `${e.label}：${e.note}，录音会上传到服务商；${LV.dual ? '' : '不占显卡，'}延迟更低、更准${LV.dual ? '' : '，可以和文件转写同时跑'}。`;
+  const row = $('#lvdualrow'), note = $('#lvdualnote');
+  if (!row) return;
+  row.hidden = note.hidden = e.id === 'local';
+  note.textContent = !LV.ai.qwen ? '要先装好本机的 Qwen3-ASR 1.7B 模型。'
+    : '云端每说完一句，本机 Qwen 把同一段再识别一遍，两份写法一起交给定稿的 AI 对照，同音字、专有名词更准。要开「定稿」才有用；定稿的输入多大约一半，要占显卡（和文件转写不能同时跑）。';
 }
 
 function bindLive() {
@@ -101,6 +109,7 @@ function bindLive() {
       engNote(); drawGo();
     };
   });
+  $('#lvdual').onchange = () => { LV.dual = $('#lvdual').checked; engNote(); };
   $$('[data-llang]').forEach((b) => { b.onclick = () => { LV.lang = b.dataset.llang; $$('[data-llang]').forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); }); }; });
   // 转写中也能改音源：改完马上切换；切换失败（比如两个都取消了）就把界面改回去
   const sync = () => {
@@ -218,7 +227,7 @@ async function liveView(jid) {
 }
 
 async function startLive() {
-  const r = await api().live_start(liveSources().map(String), LV.lang, LV.terms, LV.engine, LV.info);
+  const r = await api().live_start(liveSources().map(String), LV.lang, LV.terms, LV.engine, LV.info, LV.engine !== 'local' && LV.dual);
   if (r.error) return toast(r.error);
   LV.items = []; LV.since = 0; LV.rev = null; LV.follow = true;
   LV.summary = null; LV.srev = null; drawSum();  // 新开一段：上一段的要点和导图马上清掉，不等新纪要来覆盖

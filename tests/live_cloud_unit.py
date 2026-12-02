@@ -192,4 +192,46 @@ assert sess.held is None and all(x.get("ov") for x in sess.state["items"]), sess
 sess.state.update(items=[items[0]], cap=[items[0]])
 assert not sess.gpu_busy()
 
+# ---------- 本机对照：云端每回一句，按它的起止（前后多留一点）把录音交给本机 Qwen，写法记在 ai.alt 和条目的 ref ----------
+class FakeSrv:
+    def __init__(self):
+        self.got = []
+
+    def transcribe(self, pcm, offset=0.0):
+        self.got.append((len(pcm) // 2, offset))
+        return "ペアしてきて", []
+
+
+class FakeAI:
+    def __init__(self):
+        import threading
+        self.alt, self.wakes = {}, {"fix": threading.Event(), "tr": threading.Event()}
+
+
+sess = live.Session()
+sess.k = sess.g = 0
+sess.dual, sess.context, sess.stream = True, "", True
+sess.ai = FakeAI()
+sess.buf, sess.buf0 = bytearray(b"\0\0" * 60 * RATE), 0
+sess.state.update(items=[], cap=[], draft=None, warnings=[])
+sess.n = 60 * RATE
+srv = FakeSrv()
+sess.servers = {"qwen": srv}
+sess._on_final("で、勝手にめあがピアしてきて。", 20.0, 23.0, [])
+assert sess.ref_pending == {1} and sess.refq.qsize() == 1
+assert sess.gpu_busy() is False  # 没在运行
+sess.refq.put(None)
+sess._ref_work()
+assert sess.ai.alt == {1: "ペアしてきて"} and sess.state["items"][0]["ref"] == "ペアしてきて" and not sess.ref_pending
+n, off = srv.got[0]
+assert abs(off - (20.0 - live.REF_PAD[0])) < 0.01 and n == int((23.0 + live.REF_PAD[1]) * RATE) - int((20.0 - live.REF_PAD[0]) * RATE), srv.got
+assert sess.ai.wakes["fix"].is_set()
+# 录音缓冲只留最近 REF_KEEP 秒
+sess.buf, sess.buf0, sess.rec = bytearray(), 0, type("R", (), {"writeframes": lambda self, b: None})()
+sess.stream = type("S", (), {"feed": lambda self, b: None})()
+sess.peaks, sess.held = [], None
+for _ in range(live.REF_KEEP + 5):
+    sess._on_pcm(b"\0\0" * RATE)
+assert len(sess.buf) // 2 <= (live.REF_KEEP + 1) * RATE and sess.buf0 > 0
+
 print("live_cloud_unit: 全部通过")

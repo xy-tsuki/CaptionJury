@@ -40,6 +40,7 @@ FIX_NEXT = 6.0
 FIX_MAX = 20  # 一次最多这么多句
 # 回头改：定稿请求附上最近已经定好的几句（recent），后文说明了前面一个词的意思时（2026-12-02 实测：
 # 先说「かけます」被改成「描けます」，几十秒后才「もしもし」；「ピア」二十秒后才说「ペアになってた」），可以把那几句也改了。
+REF_WAIT = 5.0  # 云端识别加本机对照时，定稿线最多等本机的写法这么多秒（等不到就先交）
 RECHECK_N = 8
 RECHECK_SEC = 90.0
 CTX_MAX = 6000  # 定稿请求带的上文超过这么多字时，只留最近 CTX_KEEP 字（换一次前缀，之后又能命中缓存）
@@ -197,7 +198,7 @@ def _mmss(t):
 
 # 提示词尽量短：免费小模型输入越长越慢；修正只要求输出改了的句子
 FIX_SYS = """给实时语音识别（Qwen3-ASR，中文/日语/混说）的字幕改错。
-输入：info 背景信息（谁的直播、标题、出场的人，用来推断专有名词）；terms 词库（专有名词以它为准）；before 前文（不输出）；lines 要检查的句子；first_pass 同段第一遍识别（和 lines 不同处常是错处）。
+输入：info 背景信息（谁的直播、标题、出场的人，用来推断专有名词）；terms 词库（专有名词以它为准）；before 前文（不输出）；lines 要检查的句子；first_pass 同段第一遍识别（和 lines 不同处常是错处）；other 另一个识别模型对同一段的写法（两份不同处挑说得通的）。
 只改有把握的识别错误：同音近音字、专有名词、明显漏字多字、日语汉字假名写错。不润色、不改语气词、不改标点、不合并拆分。没把握就不改。
 假名写的词不要随手换成汉字：同音多义的（かける＝電話を掛ける / 描ける / 書ける / 賭ける，とる，きく……）
   上下文看不出是哪个意思就保持假名，改错了比不改更糟（2026-12-02 实测把打电话的「かけます」改成了「描けます」）。
@@ -214,6 +215,8 @@ FIN_SYS = """你是直播、会议字幕的校对兼翻译。字幕来自语音�
 - terms：词库，专有名词以它为准。
 - context：前面已经定好的字幕（「原文 => 译文」），只用来理解话题和专有名词，不要输出。
 - first_pass：同一段话第一遍识别的写法，和 lines 不同的地方多半是识别错处。
+- other：另一个识别模型（本机 Qwen3-ASR）对同一段话的写法，每行「编号,编号…|写法」。两份写法不同的地方多半有一份听错了：
+  按读音、上下文和词库挑说得通的那份；都说不通时按读音推断。两份一致的地方一般是对的，不要改。
 - recent：最近已经定好的几句，每行「编号|原文 => 译文」。看了后面的句子才明白的地方（某个词其实是另一个意思、
   专有名词后来说清楚了），可以在 items 里给出那句的编号和改好的内容；没问题的不要列。
 - lines：要处理的句子，每行「编号|原文」。
@@ -229,7 +232,7 @@ FIN_FIX = """- src：改正后的原文。只改有把握的识别错误：同�
 """
 
 
-def fin_user(terms, ctx, first_pass, lines, info="", recent=()):
+def fin_user(terms, ctx, first_pass, lines, info="", recent=(), other=()):
     """定稿请求的输入：不变的在前（背景信息、词库、上文），变的在后。"""
     out = ["info：" + info] if info else []
     if terms:
@@ -239,6 +242,9 @@ def fin_user(terms, ctx, first_pass, lines, info="", recent=()):
     if first_pass:
         out.append("first_pass：")
         out += first_pass
+    if other:
+        out.append("other：")
+        out += other
     if recent:
         out.append("recent：")
         out += [f"{x['k']}|{x['text']} => {x.get('tr', '')}" for x in recent]
@@ -441,6 +447,7 @@ class LiveAI:
         self.threads = []
         self.by_lane = {}
         self.p1 = {}  # 第二遍替换掉的第一遍写法：{组号: 文字}
+        self.alt = {}  # 本机对照（云端识别时本机 Qwen 识别同一段）的写法：{组号: 文字}
         self.ctx = []  # 定稿请求的上文：已经定好的「原文 => 译文」，只往后加
         self.ctx_from = 0
         self.sum_upto = 0.0  # 纪要已经包含到哪一秒
@@ -751,6 +758,10 @@ class LiveAI:
         now = self.s.state.get("elapsed") or (finals[-1]["b"] if finals else 0)
         if todo and not ending and todo[-1] is finals[-1] and now - todo[-1]["b"] < FIX_NEXT:
             todo = todo[:-1]  # 最新一句等下一句定下来再一起看（有下文才好改）
+        wait = getattr(self.s, "ref_pending", ())
+        if wait and not ending:  # 本机对照还没出来的句子等一会儿（最多 REF_WAIT 秒）
+            i = next((n for n, x in enumerate(todo) if x.get("g") in wait and now - x["b"] < REF_WAIT), len(todo))
+            todo = todo[:i]
         if not todo:
             return False
         todo = todo[:FIX_MAX]
@@ -777,7 +788,8 @@ class LiveAI:
         system = FIN_SYS.format(fix=FIN_FIX if fix else "", tr_of="改正后的原文" if fix else "原文", lang=TR_LANGS[lang],
                                 src='"src": "改正后的原文", ' if fix else "")
         recent = self._recent(finals, todo)
-        user = fin_user(self.s.terms[:TERMS_FIX], self._context(), [self.p1[g] for g in groups if g in self.p1], todo, self.info(), recent)
+        user = fin_user(self.s.terms[:TERMS_FIX], self._context(), [self.p1[g] for g in groups if g in self.p1], todo, self.info(), recent,
+                        self._other(todo))
         chat = self._chat("final")
         reply = self._timed("fix", lambda: chat.ask_text(system, user))
         by_k = {x["k"]: x for x in todo}
@@ -809,6 +821,16 @@ class LiveAI:
         self.s.state["ai"]["fixed"] += changed
         self.s.bump()
 
+    def _other(self, todo):
+        """本机对照的写法，按组给：「这组的编号|写法」；和云端写法（去掉标点）一样的不给，省 token。"""
+        out = []
+        for g in sorted({x.get("g") for x in todo if x.get("g") in self.alt}):
+            xs = [x for x in todo if x.get("g") == g]
+            alt = self.alt[g]
+            if alt and plain(alt) != plain("".join(x["text"] for x in xs)):
+                out.append(",".join(str(x["k"]) for x in xs) + "|" + alt)
+        return out
+
     def _recent(self, finals, todo):
         """最近已经定好的几句（不超过 RECHECK_N 句、RECHECK_SEC 秒），附在定稿请求里，让 AI 看了后文回头改。"""
         i = finals.index(todo[0]) if todo[0] in finals else len(finals)
@@ -835,7 +857,7 @@ class LiveAI:
         i = finals.index(todo[0])
         payload = {"info": self.info(), "terms": self.s.terms[:TERMS_FIX], "before": [x["text"] for x in finals[max(0, i - BEFORE):i]],
                    "lines": [{"k": x["k"], "text": x["text"]} for x in todo],
-                   "first_pass": [self.p1[g] for g in sorted(groups) if g in self.p1]}
+                   "first_pass": [self.p1[g] for g in sorted(groups) if g in self.p1], "other": self._other(todo)}
         reply = self._ask("fix", "fix", FIX_SYS, payload)
         by_k = {x["k"]: x for x in todo}
         changed = 0

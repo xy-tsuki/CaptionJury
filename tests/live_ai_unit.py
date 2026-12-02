@@ -69,11 +69,11 @@ class FakeSession:
 
 def parse_user(u):
     """把 tr_user / fin_user 拼的纯文本拆回来，便于断言。"""
-    out, sec = {"terms": [], "before": [], "context": [], "first_pass": [], "recent": [], "lines": []}, None
+    out, sec = {"terms": [], "before": [], "context": [], "first_pass": [], "recent": [], "other": [], "lines": []}, None
     for ln in u.splitlines():
         if ln.startswith("terms："):
             out["terms"] = ln[6:].split("、")
-        elif ln in ("before：", "lines：", "context：", "first_pass：", "recent："):
+        elif ln in ("before：", "lines：", "context：", "first_pass：", "recent：", "other："):
             sec = ln[:-1]
         elif sec == "lines":
             k, _, text = ln.partition("|")
@@ -654,3 +654,23 @@ old = sess.add(100, 103, "ずっと後の話") or sess.state["items"][-1]
 sess.state["elapsed"] = 200
 assert ai.step_fix() and chat.calls[-1][1]["recent"] == [], chat.calls[-1][1]["recent"]  # 太早的不再附上
 print("回头改 ok")
+
+# 本机对照：本机 Qwen 的写法按组给（和云端写法一样的不给）；还在等本机对照的句子先不交，最多等 REF_WAIT 秒
+live_ai.FIX_NEXT = 0.0
+sess, ai, chat, mt = make({"fix": True, "tr": "zh", "acc": API})
+sess.add(0, 3, "勝手にめあがピアしてきて", g=1)
+sess.add(3, 5, "嬉しいんだけど", g=2)
+sess.ref_pending = {2}
+sess.state["elapsed"] = 6
+ai.alt = {1: "勝手にめあがペアしてきて"}
+assert ai.step_fix()
+p = chat.calls[-1][1]
+assert p["other"] == ["1|勝手にめあがペアしてきて"] and [x["k"] for x in p["lines"]] == [1], p
+sess.state["elapsed"] = 20  # 等太久了：没有本机写法也交
+assert ai.step_fix() and [x["k"] for x in chat.calls[-1][1]["lines"]] == [2] and chat.calls[-1][1]["other"] == []
+ai.alt[3] = "同じ"
+sess.add(20, 22, "同じ", g=3)
+sess.ref_pending = set()
+sess.state["elapsed"] = 40
+assert ai.step_fix() and chat.calls[-1][1]["other"] == []  # 两份一样：不给
+print("本机对照 ok")
