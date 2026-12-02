@@ -61,9 +61,9 @@ MODELS = {
     },
     # 云端转写（core/cloud_asr.py）：不用下载，填了密钥就能用；不占显卡，和本机模型同时跑。cloud 是 cloud_asr.SERVICES 的编号
     "scribe": {
-        "label": "ElevenLabs Scribe v2（云端）", "short": "Scribe", "role": "backup", "langs": ("zh", "ja"), "cloud": "scribe",
+        "label": "ElevenLabs Scribe v3（云端）", "short": "Scribe", "role": "backup", "langs": ("zh", "ja"), "cloud": "scribe",
         "files": {},
-        "desc": "云端转写，2026-12 实测三份参考稿都排在前面，约 1.8 元/小时。中国大陆以外推荐；音频会上传到 ElevenLabs。",
+        "desc": "云端转写，2026-12 实测最准（名言集字错率 3.74%），约 1.8 元/小时。中国大陆以外推荐；音频会上传到 ElevenLabs。",
     },
     "bailian": {
         "label": "阿里云百炼 qwen3-asr-flash（云端）", "short": "百炼", "role": "backup", "langs": ("zh", "ja"), "cloud": "bailian",
@@ -74,6 +74,11 @@ MODELS = {
         "label": "Google Gemini 3.8 Flash（云端）", "short": "Gemini", "role": "backup", "langs": ("zh", "ja"), "cloud": "gemini",
         "files": {},
         "desc": "云端转写，实测准确度和 Scribe 接近，约 0.9 元/小时（2027 年起翻倍）；密钥和「Google Gemini」接口共用。音频会上传到 Google。",
+    },
+    "grok": {
+        "label": "xAI Grok Voice Transcribe 2.0（云端）", "short": "Grok", "role": "backup", "langs": ("zh", "ja"), "cloud": "grok",
+        "files": {},
+        "desc": "云端转写，xAI 的语音识别，约 0.7 元/小时，最便宜；2026-12 实测名言集字错率 6.57%，和百炼差不多。密钥在 console.x.ai 申请；音频会上传到 xAI。",
     },
 }
 

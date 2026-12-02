@@ -19,6 +19,8 @@ async function renderLive() {
     LV.src = { mic: pick(LV.devs.mic), loop: pick(LV.devs.loop), useMic: !keep.length || LV.devs.mic.some((d) => keep.includes(d.index)), useLoop: LV.devs.loop.some((d) => keep.includes(d.index)) };
   }
   LV.ai = await api().live_ai_get();
+  if (!LV.engine) LV.engine = LV.ai.engine || 'local';
+  if (!LV.ai.asr.some((e) => e.id === LV.engine && e.ready)) LV.engine = 'local';
   const st = await api().live_status(0, null, null);
   LV.items = st.items; LV.since = st.total; LV.rev = st.rev; LV.phase = st.phase;
   LV.summary = st.summary; LV.srev = st.srev; LV.aiState = st.ai;
@@ -45,8 +47,10 @@ async function renderLive() {
           <span class="faint small">组会用麦克风；看直播、网课选系统声音；线上会议两个一起选。转写中也可以换。</span>
         </div>
         <div class="m-sec"><span class="lbl">识别语言</span><div class="seg" role="group" aria-label="识别语言">${langs}</div></div>
+        <div class="m-sec"><span class="lbl">识别引擎</span><div class="seg" role="group" aria-label="识别引擎">${LV.ai.asr.map((e) => `<button type="button" class="${LV.engine === e.id ? 'on' : ''}" aria-pressed="${LV.engine === e.id}" data-leng="${e.id}" ${e.ready ? '' : 'data-nokey="1"'}>${esc(e.label)}</button>`).join('')}</div>
+          <span class="faint small" id="lvengnote"></span></div>
         <div class="m-sec"><label class="lbl" for="lvterms">词库</label>
-          <textarea class="field terms" id="lvterms" rows="3" placeholder="每行一个词：人名、项目名、术语……&#10;开始前定好，作为 Qwen 的提示；设置里的术语表照常使用。">${esc(LV.terms)}</textarea>
+          <textarea class="field terms" id="lvterms" rows="3" placeholder="每行一个词：人名、项目名、术语……&#10;开始前定好，作为识别的提示（本机 Qwen 和云端都用）；设置里的术语表照常使用。">${esc(LV.terms)}</textarea>
           <div class="t-bar"><button class="btn sm" type="button" id="lvimp">导入词库</button><button class="btn sm" type="button" id="lvcopy">用新建页的词库</button></div>
         </div>
         <div class="m-sec" id="lvai"></div>
@@ -76,7 +80,23 @@ function liveSources() {
   return out;
 }
 
+function engNote() {
+  const e = LV.ai.asr.find((x) => x.id === LV.engine) || LV.ai.asr[0];
+  const el = $('#lvengnote');
+  if (el) el.textContent = e.id === 'local' ? '本机 Qwen：免费、不联网，占显卡，和文件转写不能同时跑。'
+    : `${e.label}：${e.note}，录音会上传到服务商；不占显卡，延迟更低、更准，可以和文件转写同时跑。`;
+}
+
 function bindLive() {
+  engNote();
+  $$('[data-leng]').forEach((b) => {
+    b.onclick = () => {
+      if (b.dataset.nokey) return toast(`还没填 ${b.textContent} 的密钥：设置 → 云端转写 里填好就能用`);
+      LV.engine = b.dataset.leng;
+      $$('[data-leng]').forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
+      engNote(); drawGo();
+    };
+  });
   $$('[data-llang]').forEach((b) => { b.onclick = () => { LV.lang = b.dataset.llang; $$('[data-llang]').forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); }); }; });
   // 转写中也能改音源：改完马上切换；切换失败（比如两个都取消了）就把界面改回去
   const sync = () => {
@@ -143,11 +163,11 @@ function drawGo() {
     if (setHtml(go, `<button class="btn solid" type="button" id="lvstop" ${LV.phase === 'saving' ? 'disabled' : ''}>${LV.phase === 'loading' ? '取消' : '结束并保存'}</button><span class="faint">结束后存成任务，可以进校对页修改。</span>`)) {
       $('#lvstop').onclick = () => api().live_stop();
     }
-  } else if (running) {
-    setHtml(go, '<a class="btn solid" href="#progress">有任务正在转写，查看进度</a><span class="faint">文件转写结束后才能开始实时转写（两边会抢显卡）。</span>');
+  } else if (running && LV.engine === 'local') {
+    setHtml(go, '<a class="btn solid" href="#progress">有任务正在转写，查看进度</a><span class="faint">文件转写结束后才能用本机模型实时转写（两边会抢显卡）；改用云端识别可以同时跑。</span>');
   } else {
     const n = liveSources().length;
-    if (setHtml(go, `<button class="btn solid" type="button" id="lvgo1" ${n ? '' : 'disabled'}>开始实时转写</button><span class="faint">${!n ? '至少选一个音源。' : AI_ON(LV.ai && LV.ai.conf) ? '识别在本机；开着的 AI 功能会联网。' : '只在本机识别，不联网。'}</span>`)) {
+    if (setHtml(go, `<button class="btn solid" type="button" id="lvgo1" ${n ? '' : 'disabled'}>开始实时转写</button><span class="faint">${!n ? '至少选一个音源。' : LV.engine !== 'local' ? '识别在云端，录音会上传。' : AI_ON(LV.ai && LV.ai.conf) ? '识别在本机；开着的 AI 功能会联网。' : '只在本机识别，不联网。'}</span>`)) {
       $('#lvgo1').onclick = startLive;
     }
   }
@@ -159,7 +179,7 @@ function drawGo() {
 }
 
 async function startLive() {
-  const r = await api().live_start(liveSources().map(String), LV.lang, LV.terms);
+  const r = await api().live_start(liveSources().map(String), LV.lang, LV.terms, LV.engine);
   if (r.error) return toast(r.error);
   LV.items = []; LV.since = 0; LV.rev = null; LV.follow = true;
   $('#lvtext').innerHTML = '';
@@ -188,12 +208,12 @@ function drawLive(st) {
     d.querySelector('.x').textContent = st.draft.text;
   } else if (d) d.remove();
   if (!LV.items.length && !st.draft) {
-    box.innerHTML = `<div class="lv-empty faint">${LV.phase === 'idle' ? '选好音源后点「开始实时转写」，说的话会一段段出现在这里。先显示的是浅色的暂定结果，攒够十几秒或停下来时，会把这段整段再识别一遍，换成更准的定稿。' : LV.phase === 'live' ? '正在听……' : ''}</div>`;
+    box.innerHTML = `<div class="lv-empty faint">${LV.phase === 'idle' ? (LV.engine !== 'local' ? '选好音源后点「开始实时转写」，说的话会出现在这里：正在说的这句先出草稿，说完一句换成云端的定稿。' : '选好音源后点「开始实时转写」，说的话会一段段出现在这里。先显示的是浅色的暂定结果，攒够十几秒或停下来时，会把这段整段再识别一遍，换成更准的定稿。') : LV.phase === 'live' ? '正在听……' : ''}</div>`;
     box.dataset.n = 0;
   } else $('.lv-empty', box)?.remove();
   if (LV.follow) box.scrollTop = box.scrollHeight;
   const state = $('#lvstate');
-  state.textContent = LIVE_PHASE[LV.phase] || '';
+  state.textContent = (LV.phase === 'loading' && LV.engine !== 'local' ? '正在连接云端…' : LIVE_PHASE[LV.phase]) || '';
   state.className = `lv-state ${LV.phase}`;
   const meta = [];
   if (st.device) meta.push(st.device);

@@ -1,11 +1,12 @@
 """云端转写：作为「多模型对照」的备用模型，和本机的 Whisper、MiMo 一样按句组识别一遍，结果交给校对 AI 对照。
 
 不占显卡，可以和本机模型同时跑。三家（2026-12 两份参考稿和名言集实测，见 decisions）：
-- ElevenLabs Scribe v2：三份参考稿都在前两三名，约 1.8 元/小时（带词库）。密钥存 keys\\elevenlabs.key，
-  要在 ElevenLabs 后台给密钥开 Speech to Text 权限。
+- ElevenLabs Scribe v3（2026-11 发布）：名言集 3.74%，比 v2（4.40%）还准，所有测过的里最准；约 1.8 元/小时（带词库）。
+  密钥存 keys\\elevenlabs.key，要在 ElevenLabs 后台给密钥开 Speech to Text 权限。
 - 阿里云百炼 qwen3-asr-flash：中国大陆直连，约 0.8 元/小时。密钥就是百炼（DashScope）的 API Key，
   和设置里「阿里云百炼」接口共用 keys\\qwen.key。
 - Google Gemini 3.8 Flash：约 0.9 元/小时（2027-01-01 起翻倍），和设置里「Google Gemini」接口共用 keys\\gemini.key。
+- xAI Grok Voice Transcribe 2.0：名言集 6.57%（和百炼差不多），0.10 美元/小时（约 0.7 元），最便宜。密钥存 keys\\xai.key。
 
 接口地址：设置里加过同一家服务商的接口时用那个接口的地址（比如百炼的国际站），否则用默认地址。
 """
@@ -19,9 +20,10 @@ from . import store
 
 # 模型编号 -> (服务商 = 密钥文件名, 模型名, 默认接口地址)
 SERVICES = {
-    "scribe": ("elevenlabs", "scribe_v2", "https://api.elevenlabs.io/v1"),
+    "scribe": ("elevenlabs", "scribe_v3", "https://api.elevenlabs.io/v1"),
     "bailian": ("qwen", "qwen3-asr-flash", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
     "gemini": ("gemini", "gemini-3.8-flash", "https://generativelanguage.googleapis.com/v1beta/openai"),
+    "grok": ("xai", "grok-voice-transcribe-2.0", "https://api.x.ai/v1"),
 }
 TIMEOUT = 120
 # Gemini 是对话模型，要写清楚只转写：不写语气词、不改写、不翻译（第一版提示它会把语气词全写上、换成意思相近的说法）
@@ -82,6 +84,17 @@ def transcribe(client, cfg, name, audio, terms=(), title=""):
         if kt:
             data["keyterms"] = kt
         r = _post(client, url + "/speech-to-text", headers={"xi-api-key": key}, files={"file": ("a.wav", audio, "audio/wav")}, data=data)
+        if r.status_code != 200:
+            raise _fail(name, r)
+        return r.json().get("text", "").strip(), {}
+    if name == "grok":
+        # 不指定语言（中日混说自动识别），语气词默认去掉；词库每个一项 keyterm（最多 100 个、每个不超过 50 字）。
+        # 文件必须是最后一个字段（之后的字段可能被忽略）：httpx 先写 data 再写 files，正好
+        data = {"model": model}
+        kt = [t for t in terms[:100] if len(t) <= 50]
+        if kt:
+            data["keyterm"] = kt
+        r = _post(client, url + "/stt", headers={"Authorization": f"Bearer {key}"}, files={"file": ("a.wav", audio, "audio/wav")}, data=data)
         if r.status_code != 200:
             raise _fail(name, r)
         return r.json().get("text", "").strip(), {}

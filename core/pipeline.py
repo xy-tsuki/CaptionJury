@@ -27,7 +27,8 @@ ON_GPU = re.compile(r"preferred GPU backend|backend=(CUDA|Vulkan)|on gpu|using (
 NAMES = {
     "extract": "提取音频", "vad": "语音检测", "qwen": "Qwen3-ASR", "qwen2": "Qwen3-ASR 复核", "mimo": "MiMo-V2.5-ASR",
     "whisper": "Whisper large-v3", "deepseek": "AI 校对", "moss": "MOSS 说话人",
-    "scribe": "Scribe v2（云端）", "bailian": "百炼 qwen3-asr-flash（云端）", "gemini": "Gemini 3.8 Flash（云端）",
+    "scribe": "Scribe v3（云端）", "bailian": "百炼 qwen3-asr-flash（云端）", "gemini": "Gemini 3.8 Flash（云端）",
+    "grok": "Grok Transcribe 2.0（云端）",
 }
 CLOUD_PAR = 4  # 云端转写同时发几段
 

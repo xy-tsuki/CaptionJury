@@ -25,7 +25,12 @@ PRICES = [
 
 # 按音频时长计费的云端转写：(服务商, 模型名里包含的字) -> 元 / 秒
 AUDIO_PRICES = [
-    ("elevenlabs", "scribe", 0.25 / 3600 * USD),  # Scribe v2 $0.20/小时，带词库再 $0.05/小时（2026-12 价格页）
+    ("elevenlabs", "live", 0.27 / 3600 * USD),  # Scribe v3 Live / v2 Realtime $0.22/小时 + 词库 $0.05（2026-12-02 价格页核实；要排在下一行前面）
+    ("elevenlabs", "realtime", 0.27 / 3600 * USD),
+    ("elevenlabs", "scribe", 0.25 / 3600 * USD),  # Scribe v3 / v2 批量 $0.20/小时 + 词库 $0.05/小时（2026-12-02 价格页核实）
+    ("xai", "grok-voice-stream", 0.20 / 3600 * USD),  # 流式（实时转写），要排在下一行前面
+    ("xai", "grok-voice", 0.10 / 3600 * USD),  # Grok Voice Transcribe 批量 $0.10/小时、流式 $0.20/小时（docs.grok.com 价格表，2026-12-02 核实）
+    ("qwen", "asr-flash-realtime", 0.00033),  # 实时版北京地域 0.00033 元/秒（要排在下一行前面）
     ("qwen", "asr", 0.00022),  # 阿里云百炼 qwen3-asr-flash，北京地域 0.00022 元/秒
 ]
 
