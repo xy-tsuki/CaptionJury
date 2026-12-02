@@ -91,6 +91,10 @@ class Conn:
     def send(self, text):
         self._send(0x1, text.encode("utf-8"))
 
+    def send_bytes(self, data):
+        """二进制帧（Grok 的实时接口直接收原始 PCM，不用 base64）。"""
+        self._send(0x2, bytes(data))
+
     # ---------- 收 ----------
     def _read(self, n):
         while len(self.buf) < n:

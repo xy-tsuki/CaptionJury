@@ -84,7 +84,7 @@ got = {"p": [], "f": []}
 def stream(name):
     s = live_cloud.Stream.__new__(live_cloud.Stream)
     s.name, s.ending, s.end_sent, s.last_b, s.items, s.sent, s.base, s.stopped = name, False, False, 0.0, {}, 0, 0, False
-    s.done = threading.Event()
+    s.done, s.created, s.acc, s.acc_words = threading.Event(), threading.Event(), [], []
     s.on_partial = lambda t, a: got["p"].append((t, a))
     s.on_final = lambda t, a, b, w: got["f"].append((t, a, b, w))
     s.on_error = lambda e: got.setdefault("e", []).append(str(e))
@@ -120,6 +120,27 @@ s._handle({"type": "conversation.item.input_audio_transcription.completed", "ite
 assert got["p"] == [("私で隠さ", 21.448)], got["p"]  # 只有句号的草稿不显示
 assert got["f"] == [("私で隠さなきゃ。", 21.448, 23.9, [])], got["f"]
 s._handle({"type": "session.finished"}, 0)
+assert s.done.is_set()
+
+# Grok：草稿把已定下的小段接上正在变的那段；一句说完用整句的 text，逐词时间合起来去重
+got = {"p": [], "f": []}
+s = stream("grok")
+s._handle({"type": "transcript.created", "id": "x"}, 0)
+assert s.created.is_set()
+s._handle({"type": "transcript.partial", "text": "な、その", "words": [], "is_final": False, "speech_final": False, "start": 4.5}, 10.0)
+w1 = [{"text": "な、", "start": 4.5, "end": 4.8}, {"text": "その", "start": 4.9, "end": 5.2}]
+s._handle({"type": "transcript.partial", "text": "な、その", "words": w1, "is_final": True, "speech_final": False}, 10.0)
+s._handle({"type": "transcript.partial", "text": "涙は", "words": [], "is_final": False, "speech_final": False, "start": 5.3}, 10.0)
+w2 = [{"text": "涙は", "start": 5.3, "end": 5.8}, {"text": "さ。", "start": 5.9, "end": 6.2}]
+s._handle({"type": "transcript.partial", "text": "な、その涙はさ。", "words": w1[1:] + w2, "is_final": True, "speech_final": True,
+           "start": 4.5, "duration": 1.7}, 10.0)
+assert got["p"] == [("な、その", 14.5), ("な、その", 14.5), ("な、その涙は", 14.5)], got["p"]
+t, a, b, cs = got["f"][0]
+assert (t, a, b) == ("な、その涙はさ。", 14.5, 16.2) and [c["text"] for c in cs] == ["な、", "その", "涙は", "さ。"], got["f"]
+assert s.acc == [] and s.acc_words == []
+parts = live.split_timed(t, a, b, cs)  # 多字的词也能对上逐字时间
+assert parts[0]["words"] and parts[0]["words"][2] == {"text": "そ", "t0": 1490, "t1": 1520}, parts
+s._handle({"type": "transcript.done", "text": ""}, 0)
 assert s.done.is_set()
 
 # ---------- 定稿拆条：逐字时间对得上时每条用自己的时间 ----------
