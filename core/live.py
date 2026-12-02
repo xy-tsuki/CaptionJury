@@ -924,13 +924,15 @@ class Session:
         if self.state["phase"] == "loading":
             self.stopping.set()
             return
-        if self.state["phase"] != "live":
-            return
-        self.state["phase"] = "saving"
-        t = threading.Thread(target=self._finish, args=(save,), daemon=True)
-        t.start()
-        if wait:
-            t.join(60)
+        if self.state["phase"] == "live":
+            self.state["phase"] = "saving"
+            self.finisher = threading.Thread(target=self._finish, args=(save,), daemon=True)
+            self.finisher.start()
+        t = getattr(self, "finisher", None)
+        if wait and t and self.state["phase"] == "saving":
+            # 已经点过结束、正在存时关窗口也要等它存完（收尾线程是 daemon，进程一退出整段就丢了）。
+            # 识别收尾最多 120 秒、AI 收尾最多 90 秒，再留一点余量
+            t.join(240)
 
     def _finish(self, save):
         try:

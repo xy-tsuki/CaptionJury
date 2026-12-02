@@ -5,6 +5,8 @@ import os
 import random
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 os.environ["CAPTIONJURY_HOME"] = tempfile.mkdtemp()
@@ -331,5 +333,14 @@ got = [x["text"] for x in live.revise("おしゃべりしたり。ウミング�
 assert got == ["おしゃべりしたり。ウミングはね。あのでもウミングと。"], got
 got = [x["text"] for x in live.revise("今日はいい天気です。散歩に行きましょう！はい", 0, 5, keep_tail=True)]
 assert got == ["今日はいい天気です。散歩に行きましょう！", "はい"], got  # 留给下一句的碎片不装进来
+
+# 已经点了结束、正在存时关窗口：stop(wait=True) 要等收尾线程存完（Codex 审查 P1）
+s = live.Session()
+done = []
+s.state["phase"] = "saving"
+s.finisher = threading.Thread(target=lambda: (time.sleep(0.3), done.append(1), s.state.update(phase="done")), daemon=True)
+s.finisher.start()
+s.stop(save=True, wait=True)
+assert done == [1]
 
 print("live_unit: 全部通过")
