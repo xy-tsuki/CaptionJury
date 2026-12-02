@@ -566,7 +566,7 @@ class LiveAI:
         if purpose not in self.chats or self.chats[purpose][0] != eid:
             self.chats[purpose] = (eid, usage.attach(self.make(eid), self.meter, purpose))
             if purpose != "sum" and hasattr(self.chats[purpose][1], "think"):
-                self.chats[purpose][1].think = False  # 译文和定稿要快，不要思考；纪要不急，留着接口默认
+                self.chats[purpose][1].think = "off"  # 译文和定稿要快，不要思考；纪要不急，用默认的 low
         chat = self.chats[purpose][1]
         if getattr(chat, "client", None) is not None:
             if purpose in ("tr", "draft"):

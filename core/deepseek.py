@@ -224,10 +224,14 @@ class Chat:
             headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
         self.client = httpx.Client(base_url=url, headers=headers, timeout=timeout)
         self.drop, self.max_tokens = set(), MAX_OUTPUT_TOKENS
-        # think=False 时少思考：DeepSeek 关掉思考（默认开着、档位 high，实时译文和定稿用不着，2026-12-02 实测关掉后
-        # 定稿快 5 倍、便宜 5 倍，译文质量差不多）；OpenAI 用 reasoning_effort=low（GPT-6 Luna 默认 medium，实测的是 low）。
-        # Gemini 4 的思考关不掉（none 被忽略、minimal 被拒），不处理。None 是接口默认
-        self.think = None
+        # 思考多少（2026-12-02 用名言集实测各模型的实时译文、定稿、纪要和文件校对后定的）：
+        # - DeepSeek 一律关掉思考（接口默认开着、档位 high：文件校对一小时视频要 9 块钱、6 分多钟，关掉后 9 毛钱、20 秒，
+        #   字错率 6.2% → 7.2%；用户定的：DeepSeek 默认就指关思考的 Flash）；
+        # - OpenAI："low"（默认，文件校对、纪要）用 reasoning_effort=low：GPT-6 Luna 默认 medium，实测 low 一样准、便宜一半；
+        #   "off"（实时译文、定稿）用 none：Luna 不思考译文质量不变、便宜三分之一、更快；不认 none 的（GPT-6.2 Sol）退回 low；
+        # - Gemini 4 的思考关不掉（none 被忽略、minimal 被拒），不处理。None 是接口默认（只给测试用）
+        self.think = "low"
+        self.effort_none = True  # 这个模型认不认 reasoning_effort=none
         self.meter, self.purpose = None, ""  # 用量计量（core/usage.py）：挂上 Meter 后每次请求记一笔
 
     def __enter__(self):
@@ -256,13 +260,16 @@ class Chat:
             if "max_tokens" not in self.drop:
                 # OpenAI 新模型（GPT-6 系列）不认 max_tokens，要 max_completion_tokens（老模型也认）
                 body["max_completion_tokens" if prov == "openai" else "max_tokens"] = self.max_tokens
-            if self.think is False and prov == "deepseek" and "thinking" not in self.drop:
+            if self.think and prov == "deepseek" and "thinking" not in self.drop:
                 body["thinking"] = {"type": "disabled"}
-            if self.think is False and prov == "openai" and "reasoning_effort" not in self.drop:
-                body["reasoning_effort"] = "low"
+            if self.think and prov == "openai" and "reasoning_effort" not in self.drop:
+                body["reasoning_effort"] = "none" if self.think == "off" and self.effort_none else "low"
             r = self.client.post("/chat/completions", json=body)
             if r.status_code in (400, 422):
                 low = r.text.lower()
+                if body.get("reasoning_effort") == "none" and "reasoning" in low:  # GPT-6.2 Sol 不认 none：改用 low
+                    self.effort_none = False
+                    continue
                 hit = next((p for p in TUNABLE if p in low and p not in self.drop), None)
                 if hit == "max_tokens":
                     most = re.search(r"(?:at most|maximum|<=|up to)\D{0,20}(\d{3,6})", low)

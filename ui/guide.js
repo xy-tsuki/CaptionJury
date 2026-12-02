@@ -23,7 +23,7 @@ const GUIDES = {
     name: '阿里云百炼（通义千问）', region: 'cn',
     tag: '一个密钥两处用：千问系列做校对，qwen3-asr-flash 做云端转写。中国大陆直连。',
     price: {
-      proof: 'qwen-flash 约 0.15 元/百万字词输入、1.5 元/百万字词输出，一小时视频校对一般不到 1 角钱；qwen-plus 贵几倍，更准。',
+      proof: 'qwen-flash 约 0.15 元/百万字词输入、1.5 元/百万字词输出，一小时视频校对实测约 1–2 毛钱；qwen-plus 贵几倍，更准。',
       cloud: 'qwen3-asr-flash 约 0.8 元/小时音频（0.00022 元/秒）。',
     },
     note: '新用户实名后，北京地域的模型各有一份免费额度（通常 100 万 token），90 天内有效。',
@@ -39,7 +39,7 @@ const GUIDES = {
   deepseek: {
     name: 'DeepSeek', region: 'cn',
     tag: '便宜，中文好，适合日常校对和翻译。只能做校对，不能转写音频。',
-    price: { proof: 'deepseek-flash 约 2 元/百万字词输入、8 元/百万字词输出，工作日白天以外半价；一小时视频校对约 1–3 角钱。' },
+    price: { proof: 'deepseek-flash 约 2 元/百万字词输入、8 元/百万字词输出，工作日白天以外半价。本软件用的是不思考的模式（开着思考又慢又贵），一小时视频校对实测约 5–9 毛钱。' },
     note: '先充值才能用，可以只充几块钱试试。',
     steps: [
       { t: '注册 DeepSeek 开放平台', d: '打开开放平台，用手机号或邮箱注册登录。', links: [['DeepSeek 开放平台', 'https://platform.deepseek.com/']] },
@@ -76,7 +76,7 @@ const GUIDES = {
   openai: {
     name: 'OpenAI', region: 'intl',
     tag: 'GPT-6 Luna 又便宜又快，实时译文、定稿和纪要实测综合最好。只能做校对和翻译，不能转写音频。中国大陆和香港不能用。',
-    price: { proof: 'GPT-6 Luna 约 0.10 美元/百万 token 输入、0.50 美元输出；实时定稿加纪要实测每小时约 7 角钱人民币，即时译文约 8 角。' },
+    price: { proof: 'GPT-6 Luna 约 0.10 美元/百万 token 输入、0.50 美元输出；实时定稿加纪要实测每小时约 6 毛钱人民币，即时译文约 5 毛；一小时视频校对约 4–5 毛钱。' },
     note: '要先在结算页绑卡充值，余额用完请求会失败。',
     steps: [
       { t: '确认所在地区能用', d: 'OpenAI API 只在列表里的国家和地区开放（中国大陆、香港不在列表里，台湾、日本在）。在列表以外使用可能被封号。', links: [['可用地区列表', 'https://developers.openai.com/api/docs/supported-countries']] },
