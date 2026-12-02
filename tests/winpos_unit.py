@@ -38,4 +38,10 @@ assert place((4000, 1500, 4960, 1650), MONS[:1]) == place(None, MONS[:1])
 # 拿不到显示器信息时不出错
 assert place(None, []) == (0, 0, 960, 240)
 
+# 拖动：move 整体平移（可以拖到负坐标的副屏上），size 左上角不动、不小于最小尺寸
+from core.winpos import dragged  # noqa: E402
+assert dragged((100, 100, 500, 300), -700, 20, "move") == (-600, 120, -200, 320)
+assert dragged((100, 100, 500, 300), 50, 40, "size", (320, 70)) == (100, 100, 550, 340)
+assert dragged((100, 100, 500, 300), -300, -200, "size", (320, 70)) == (100, 100, 420, 170)
+
 print("winpos_unit: 全部通过")

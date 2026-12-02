@@ -87,8 +87,8 @@ function fit() {
 }
 window.addEventListener('resize', () => { last = ''; });  // 改了大小重画一遍，按新高度重新挑能放下的几块
 document.getElementById('close').onclick = () => window.pywebview.api.live_overlay(false);
-// 拖动和改大小都交给系统（Api.live_overlay_grab → core/winpos.grab）：按下鼠标时调一次，松手后才返回。
-// 以前每动一下鼠标都调一次接口，拖起来一顿一顿的（2026-12-03 用户反馈）
+// 拖动和改大小：按下鼠标时调一次 Api.live_overlay_grab，程序自己跟着光标挪窗口（core/winpos.drag），松手后才返回。
+// 以前每动一下鼠标都调一次接口，拖起来一顿一顿的；交给系统拖（WM_NCLBUTTONDOWN）又完全拖不动（2026-12-03 用户反馈）
 let held = false;
 window.dragging = () => held;
 const grab = async (e, kind) => {

@@ -59,6 +59,7 @@ RECHECK_N = 8
 RECHECK_SEC = 90.0
 CTX_MAX = 6000  # 定稿请求带的上文超过这么多字时，只留最近 CTX_KEEP 字（换一次前缀，之后又能命中缓存）
 CTX_KEEP = 2500
+CTX_BLOCK = 8  # 上文每凑满这么多句才并进不变的部分（换一次缓存前缀），见 fin_parts
 TR_MAX_AI = 6  # AI 翻译一次最多几句（越少越快，积压时先翻最新的）
 TR_MAX_MT = 40  # 翻译接口一次最多几句
 TR_MAX_END = 20  # 结束时补翻，一次最多几句
@@ -74,7 +75,7 @@ FIN_TIMEOUT = 60.0  # 定稿请求一批二十句，要十几秒
 MT_GAP = 1.0  # 翻译接口两次请求至少隔这么久
 BACKOFF = (30.0, 300.0)  # 被限流（429）后先歇 30 秒，再犯就翻倍，最多 5 分钟
 SUM_FIRST = 30.0  # 第一版纪要攒这么多秒就出
-SUM_SEC = 120.0  # 之后每多这么多秒的新内容重写一次
+SUM_SEC = 30.0  # 之后每多这么多秒的新内容重写一次（以前 120 秒，2026-12-03 用户嫌太久：纪要用 GPT-6 Luna 这类便宜模型，一小时约一块钱）
 SUM_CHARS = 12000  # 文字稿超过这么多字时只给最近一段，连同上一版纪要
 SUM_MD_MAX = 8000  # 纪要最长多少字
 # 让 AI 把纪要控制在这么多字以内：90 分钟的讲座照样写得下，回复不会长到被截断；被截断时压到 SUM_TIGHT 字再要一次
@@ -246,13 +247,19 @@ FIN_FIX = """- src：改正后的原文。只改有把握的识别错误：同�
 """
 
 
-def fin_user(terms, ctx, first_pass, lines, info="", recent=(), other=()):
-    """定稿请求的输入：不变的在前（背景信息、词库、上文），变的在后。"""
-    out = ["info：" + info] if info else []
+def fin_parts(terms, ctx, first_pass, lines, info="", recent=(), other=()):
+    """定稿请求的输入拆成 (不变的部分, 变的部分)，两段首尾相接就是 fin_user。
+    不变的部分是背景信息、词库和上文里凑满 CTX_BLOCK 句的那几块，变的部分从上文剩下的几句接着写。
+    OpenAI 的新模型（GPT-5.6 以后）只在消息的边界上找缓存：上文每次多一句，整条消息的结尾就变了，一次都命中不了
+    （2026-12-03 实测 GPT-6.1 Terra 定稿 62 次请求命中 0）。所以不变的部分单独作为一条 system 消息
+    （Chat.ask_text 的 stable），凑满一块才变一次。"""
+    head = ["info：" + info] if info else []
     if terms:
-        out.append("terms：" + "、".join(terms))
-    out.append("context：")
-    out += ctx
+        head.append("terms：" + "、".join(terms))
+    n = len(ctx) // CTX_BLOCK * CTX_BLOCK
+    head.append("context：")
+    head += ctx[:n]
+    out = list(ctx[n:])
     if first_pass:
         out.append("first_pass：")
         out += first_pass
@@ -264,7 +271,12 @@ def fin_user(terms, ctx, first_pass, lines, info="", recent=(), other=()):
         out += [f"{x['k']}|{x['text']} => {x.get('tr', '')}" for x in recent]
     out.append("lines：")
     out += [f"{x['k']}|{x['text']}" for x in lines]
-    return "\n".join(out)
+    return "\n".join(head), "\n".join(out)
+
+
+def fin_user(*a, **kw):
+    """定稿请求的完整输入：不变的在前（背景信息、词库、上文），变的在后。"""
+    return "\n".join(fin_parts(*a, **kw))
 
 
 # 实时翻译走这个：只要译文、纯文本一行一句。同一句 DeepSeek 中位 1.26 秒，上面那种 JSON 带原文的 1.95 秒
@@ -805,10 +817,10 @@ class LiveAI:
                                 tone=tone_text(self.conf.get("tone")),
                                 src='"src": "改正后的原文", ' if fix else "")
         recent = self._recent(finals, todo)
-        user = fin_user(self.s.terms[:TERMS_FIX], self._context(), [self.p1[g] for g in groups if g in self.p1], todo, self.info(), recent,
-                        self._other(todo))
+        stable, user = fin_parts(self.s.terms[:TERMS_FIX], self._context(), [self.p1[g] for g in groups if g in self.p1], todo,
+                                 self.info(), recent, self._other(todo))
         chat = self._chat("final")
-        reply = self._timed("fix", lambda: chat.ask_text(system, user))
+        reply = self._timed("fix", lambda: chat.ask_text(system, user, stable))
         by_k = {x["k"]: x for x in todo}
         old = {x["k"]: x for x in recent}
         done, changed = set(), 0

@@ -332,12 +332,21 @@ function drawAi() {
       ${row('lvaifast', '<span class="lv-sub">即时译文</span>', tr, opt(fastList, c.fast), '即时译文用什么')}
       <div class="lv-airow"><span><label class="check"><input type="checkbox" id="lvaifix" ${c.fix ? 'checked' : ''}>修正字幕</label></span><span class="faint small">${c.fix ? '定稿时改同音字和专有名词' : '不修正'}</span></div>
       ${row('lvaiacc', '<span class="lv-sub">定稿用</span>', tr || c.fix, opt(ai, c.acc, tr ? '不做（只用即时译文）' : '不修正'), '定稿的修正和翻译用哪个 AI')}
-      ${row('lvaisume', `<label class="check"><input type="checkbox" id="lvaisum" ${c.summary ? 'checked' : ''}>纪要（要点和导图）</label>`, c.summary, opt(ai, c.sum_eng, '和定稿一样'), '纪要用哪个 AI')}
+      <div class="lv-airow lv-airow1"><label class="check"><input type="checkbox" id="lvaisum" ${c.summary ? 'checked' : ''}>纪要（要点和导图）</label></div>
+      ${row('lvaisume', '<span class="lv-sub">纪要用</span>', c.summary, opt(ai, c.sum_eng, '和定稿一样'), '纪要用哪个 AI')}
     </div>
-    <p class="faint small">即时译文跟着字幕出，给悬浮窗看；定稿在下一句出来时把上一句交给 AI（带着前文，后文说明了前面的意思时也会回头改），一次请求同时修正原文和翻译，换上更准的译文。纪要大约每两分钟按整段重写一次。建议即时译文用免费的翻译接口或便宜的 AI（qwen-flash、GPT-6 Luna），定稿和纪要用设置里加的接口：GPT-6 Luna 实测质量和花费综合最好（每小时约 6 毛钱），中国大陆可以用 DeepSeek。</p>
+    <details class="lv-help" id="lvaihelp" ${LV.aiHelp ? 'open' : ''}><summary>这几项是什么、怎么选？</summary>
+      <ul>
+        <li><b>即时译文</b>：字幕一定下来就翻，给悬浮窗看，要快。用免费的翻译接口，或便宜快的 AI（DeepSeek Flash、qwen-flash）。</li>
+        <li><b>定稿</b>：下一句出来时把上一句连同前文交给 AI，一次改正同音字、专有名词并重新翻译，换掉即时译文；后文说明了前面的意思时还会回头改。要准，用设置里加的接口：GPT-6.1 Terra 最准，GPT-6 Luna 便宜，中国大陆可以用 DeepSeek。</li>
+        <li><b>纪要</b>：大约每半分钟按整段重写一次要点和思维导图，不急，用便宜的 GPT-6 Luna 就够。</li>
+        <li><b>译文语气</b>：直播选「可爱俏皮」或「自然口语」，讲座、会议选「严肃准确」；「自动」按背景信息判断。</li>
+      </ul>
+    </details>
     ${notes.join('')}
     <p class="faint small">${AI_ON(c) ? '开着的这几项会把识别出的文字发给所选服务。转写中也能改。' : '都不开就只在本机识别，不联网。'}</p>
     <p class="small" id="lvaistate"></p>`;
+  $('#lvaihelp').ontoggle = (e) => { LV.aiHelp = e.target.open; };
   const set = async (changes) => {
     LV.ai = await api().live_ai_set(changes);
     if (S.cfg) S.cfg.live = Object.assign({}, S.cfg.live, { ai: LV.ai.conf });
@@ -463,7 +472,7 @@ function drawSum() {
       <button type="button" data-lvexp="mapmd" ${s && s.map ? '' : 'disabled'}>导图（Markdown，可导入 XMind、幕布等）</button>
       <button type="button" data-lvexp="png" ${s && s.map ? '' : 'disabled'}>导图图片（PNG）</button>
       <button type="button" data-lvexp="jpg" ${s && s.map ? '' : 'disabled'}>导图图片（JPG）</button></div></details></div>
-    <div class="faint small lv-sumnote">${busy ? '正在更新…' : s ? `写到 ${hms(s.upto)}，大约每两分钟按整段重写一次。` : '说满半分钟左右出第一版，之后大约每两分钟按整段重写一次。'}</div>`)) {
+    <div class="faint small lv-sumnote">${busy ? '正在更新…' : s ? `写到 ${hms(s.upto)}，大约每半分钟更新一次。` : '说满半分钟左右出第一版，之后大约每半分钟更新一次。'}</div>`)) {
     $$('[data-lvsv]', head).forEach((b) => { b.onclick = () => { LV.sumView = b.dataset.lvsv; drawSum(); }; });
     $('#lvsumbig').onclick = () => { LV.sumBig = !LV.sumBig; drawSum(); };
     $('#lvsumcopy').onclick = async () => {

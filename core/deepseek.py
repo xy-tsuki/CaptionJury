@@ -316,9 +316,14 @@ class Chat:
             return parse_reply(text), text
         return _retry(once)
 
-    def ask_text(self, system, user):
-        """输入是纯文本、要求回 JSON：实时定稿用，输入里不变的部分在前，按前缀命中缓存（JSON 序列化后顺序不好控制）。"""
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    def ask_text(self, system, user, stable=""):
+        """输入是纯文本、要求回 JSON：实时定稿用，输入里不变的部分在前，按前缀命中缓存（JSON 序列化后顺序不好控制）。
+        stable 是输入里不变的那一截（接在 user 前面）。OpenAI 时单独作为第二条 system 消息：它的新模型只在消息边界上
+        找缓存，最开头一串 system 消息的结尾就是一个边界（2026-12-03 实测 GPT-6.1 Terra 这样能命中）；别家还是拼进 user。"""
+        if stable and self.cfg.get("proof_provider") == "openai":
+            messages = [{"role": "system", "content": system}, {"role": "system", "content": stable}, {"role": "user", "content": user}]
+        else:
+            messages = [{"role": "system", "content": system}, {"role": "user", "content": stable + "\n" + user if stable else user}]
 
         def once():
             choice = self._post(messages)

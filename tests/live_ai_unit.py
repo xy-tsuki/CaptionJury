@@ -111,7 +111,8 @@ class FakeChat:
         return {"md": md, "map": "乱写" if bad else f"# 中心{len(self.calls)}\n" + "\n".join(f"- {x[8:]}" for x in lines),
                 "names": {"バーク": "伯克"}}, ""
 
-    def ask_text(self, system, user):
+    def ask_text(self, system, user, stable=""):
+        user = stable + "\n" + user if stable else user
         """定稿：改正原文（ジャンル→ジャーナル、リュガゴ→龍が如く；「乱改」整句改成别的，应该不采用），再翻译。"""
         p = parse_user(user)
         self.calls.append(("final", p, system))
@@ -635,6 +636,13 @@ u = live_ai.fin_user(["湊あくあ"], [], [], [{"k": 1, "text": "こんにち�
 assert u.splitlines()[0] == "info：湊あくあ的直播，标题：雑談", u
 assert live_ai.fin_user([], [], [], [{"k": 1, "text": "a"}]).splitlines()[0] == "context："
 assert live_ai.tr_user([], [], [{"k": 1, "text": "a"}], "会议").splitlines()[0] == "info：会议"
+# 上文凑满 CTX_BLOCK 句才并进不变的部分，剩下的接在变的部分开头；拼起来和 fin_user 一样
+ctx = [f"句{i}" for i in range(11)]
+st, var = live_ai.fin_parts(["a"], ctx, [], [{"k": 1, "text": "x"}], "会议")
+assert st.splitlines() == ["info：会议", "terms：a", "context："] + ctx[:8], st
+assert var.splitlines()[:3] == ctx[8:], var
+assert st + "\n" + var == live_ai.fin_user(["a"], ctx, [], [{"k": 1, "text": "x"}], "会议")
+assert parse_user(st + "\n" + var)["context"] == ctx
 print("背景信息 ok")
 
 live_ai.FIX_NEXT = 6.0

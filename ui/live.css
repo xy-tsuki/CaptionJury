@@ -38,6 +38,14 @@
 .lv-airow .check{white-space:nowrap}
 .lv-airow.off select{opacity:.55}
 .lv-sub{color:var(--fg3);padding-left:4px}
+.lv-airow1{grid-template-columns:1fr}
+.lv-help{font-size:12px;color:var(--fg3)}
+.lv-help summary{cursor:pointer;color:var(--acc);width:max-content;max-width:100%;list-style:none;text-decoration:underline;text-underline-offset:2px}
+.lv-help summary::-webkit-details-marker{display:none}
+.lv-help summary::after{content:' ▾'}
+.lv-help[open] summary::after{content:' ▴'}
+.lv-help ul{margin:6px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:4px;line-height:1.55}
+.lv-help b{color:var(--fg2);font-weight:600}
 .lv-aikey{display:grid;grid-template-columns:92px minmax(0,1fr);align-items:center;gap:10px}
 #lvai p{margin:0;line-height:1.6}
 #lvai p.warn{font-size:12.5px}

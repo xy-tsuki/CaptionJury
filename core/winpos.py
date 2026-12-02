@@ -67,16 +67,39 @@ def set_rect(hwnd, rect):
     ctypes.windll.user32.SetWindowPos(hwnd, None, l, t, r - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE)
 
 
-HT = {"move": 2, "size": 17}  # HTCAPTION、HTBOTTOMRIGHT
+HT = ("move", "size")
 
 
-def grab(hwnd, kind="move"):
-    """按住悬浮窗时交给 Windows 自己拖动（move）或从右下角改大小（size），等松开鼠标才返回。
-    以前用 pywebview 的拖动区域和脚本改大小：鼠标每动一下都经过页面和程序之间的接口调一次，拖起来一顿一顿的，
-    混合缩放的多屏下坐标换算还会跳（2026-12-03 用户反馈）。系统自己的拖动是平滑的，坐标也按物理像素。"""
-    user32 = ctypes.windll.user32
-    user32.ReleaseCapture()
-    user32.SendMessageW(hwnd, 0x00A1, HT[kind], 0)  # WM_NCLBUTTONDOWN：当作按在标题栏 / 右下角上
+def dragged(rect, dx, dy, kind, min_size=(0, 0)):
+    """按住鼠标挪了 (dx, dy) 物理像素后窗口的新矩形：move 整体平移，size 左上角不动、右下角跟着走（不小于 min_size）。"""
+    l, t, r, b = rect
+    if kind == "move":
+        return (l + dx, t + dy, r + dx, b + dy)
+    return (l, t, l + max(min_size[0], r - l + dx), t + max(min_size[1], b - t + dy))
+
+
+def drag(hwnd, kind="move", min_size=(0, 0), step=0.008, limit=600, user32=None):
+    """按住悬浮窗时由程序自己跟着鼠标挪窗口（move）或改大小（size），松开鼠标才返回。
+    每 step 秒读一次光标位置（GetCursorPos，物理像素）和左键是否按着（GetAsyncKeyState），SetWindowPos 摆好。
+    试过的两种都不行：pywebview 自带的拖动区每动一下鼠标都经过页面和程序之间的接口调一次，一顿一顿的、混合缩放下还会跳；
+    发 WM_NCLBUTTONDOWN 交给系统拖：鼠标在 WebView2 的窗口里被它占着，从别的线程发过去系统的拖动根本不开始，
+    完全拖不动（2026-12-03 用户反馈）。这样不依赖页面收鼠标事件，坐标也一直是物理像素。"""
+    import time
+    user32 = user32 or ctypes.windll.user32  # 检查脚本可以换成假的（不动真鼠标）
+    vk = 0x02 if user32.GetSystemMetrics(23) else 0x01  # 左右键对调过时（SM_SWAPBUTTON）物理右键才是主键
+    pt = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(pt))
+    x0, y0, rect, last = pt.x, pt.y, get_rect(hwnd), None
+    flags = 0x0004 | 0x0010 | 0x4000 | (0x0001 if kind == "move" else 0)  # NOZORDER、NOACTIVATE、ASYNCWINDOWPOS、移动时 NOSIZE
+    end = time.monotonic() + limit
+    while user32.GetAsyncKeyState(vk) & 0x8000 and time.monotonic() < end:
+        user32.GetCursorPos(ctypes.byref(pt))
+        new = dragged(rect, pt.x - x0, pt.y - y0, kind, min_size)
+        if new != last:
+            l, t, r, b = last = new
+            user32.SetWindowPos(hwnd, None, l, t, r - l, b - t, flags)
+        time.sleep(step)
+    return last is not None
 
 
 def reshow(hwnd):

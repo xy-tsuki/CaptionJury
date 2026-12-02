@@ -1190,13 +1190,15 @@ class Api:
             self._overlay = None
             self._save_geom()
 
+    _drag_user32 = None  # 检查脚本换成假的光标和按键
+
     def live_overlay_grab(self, kind="move"):
-        """悬浮窗上按下鼠标时调（move：字幕区，size：右下角手柄）：交给系统拖动或改大小，松手后才返回。
+        """悬浮窗上按下鼠标时调（move：字幕区，size：右下角手柄）：由 winpos.drag 跟着鼠标挪或改大小，松手后才返回。
         改完大小重新变透明（winpos.reshow）。"""
         if not (self._overlay and self._ov_hwnd) or kind not in winpos.HT:
             return False
-        winpos.grab(self._ov_hwnd, kind)
-        if kind == "size":
+        moved = winpos.drag(self._ov_hwnd, kind, OVERLAY_MIN, user32=self._drag_user32)
+        if kind == "size" and moved:
             winpos.reshow(self._ov_hwnd)
         self._overlay_track()
         return True
