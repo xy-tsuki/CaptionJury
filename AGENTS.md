@@ -9,7 +9,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 ## 技术栈
 - Python 3.11，界面用 pywebview（WebView2 窗口）加一个本机 HTTP 服务；前端是原生 HTML / CSS / JS，没有构建步骤。
 - 语音识别通过 CrispASR 0.8.50（ggml；CUDA 13、CUDA 12.6、Vulkan、CPU、CPU Legacy 五个版本，按需下载）的命令行调用：
-  - 主模型 Qwen3-ASR 1.7B q8_0，配 Qwen3-ForcedAligner 0.6B 出字级时间戳；轻量模式换成 Qwen3-ASR 0.6B q4_k（可选下载，不在 GitHub 备份 models-v1 里）；
+  - 主模型 Qwen3-ASR 1.7B q8_0，配 Qwen3-ForcedAligner 0.6B 出字级时间戳；轻量模式换成 Qwen3-ASR 0.6B q4_k（可选下载，不在 GitHub 备份 models-v1 里），用不上显卡时换成 SenseVoiceSmall int8（sherpa-onnx 在本进程里跑、不走 CrispASR，纯 CPU 10 分钟音频二三十秒，`core/sensevoice.py`，可选下载）；
   - 备用模型（用户按语言勾选，可多选）：MiMo-V2.5-ASR q4_k（中日，日语较弱：汉字写成简体字形，字错率约 59%，Whisper 约 17%）、Whisper large-v3 q5_0（中日）。Parakeet CTC 1.1B ja 试过，日语字错率约 46%，已去掉（见 decisions）；
   - 云端转写（也当备用模型勾选，填了密钥就能用，不占显卡）：ElevenLabs Scribe v3、阿里云百炼 qwen3-asr-flash、Google Gemini 3.8 Flash、xAI Grok Voice Transcribe 2.0（`core/cloud_asr.py`）；实时转写也可以改用云端流式识别：ElevenLabs Scribe v3 Live、百炼 qwen3-asr-flash-realtime、Grok Voice Transcribe 2.0（`core/live_cloud.py`，WebSocket 用标准库自己写的 `core/ws.py`，不加依赖）；
   - 说话人区分：MOSS-Transcribe-Diarize 0.9B q4_k。
@@ -34,6 +34,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - `core/cloud_asr.py`：云端转写（Scribe v2 / 百炼 qwen3-asr-flash / Gemini 3.8 Flash）。`SERVICES` 是模型编号 → (密钥文件名, 模型名, 默认地址)，密钥和同一家服务商的校对接口共用（`keys\elevenlabs.key`、`qwen.key`、`gemini.key`），设置里加过同一家的接口时用那个接口的地址；`transcribe` 发一段 wav 返回文字。
 - `core/usage.py`：AI 用量和估算费用。`Meter` 挂在 `Chat` 上（`chat.meter` / `chat.purpose`）按服务商、模型、用途记 token（含命中缓存的），`summary` 存进 `job["usage"]`，`merge` 合并转写和之后翻译的；价格 `PRICES`（元 / 百万 token，设置 `prices` 可改）；按音频时长计费的云端转写用 `add_audio` 记秒数，价格在 `AUDIO_PRICES`（元 / 秒）。Gemini 的 OpenAI 兼容接口 `completion_tokens` 不含思考，`parse` 按 `total_tokens` 补进输出。
 - `core/deepseek.py`：校对 AI 的全部逻辑（文件名是历史原因）。服务商清单 `PROVIDERS`、接口客户端 `Chat`、大纲和术语提取、分批并发校对、对输出的结构校验和内容校验，以及 Agent 方式用的 `prompt_text` / `parse_reply` / `check_shape`。
+- `core/sensevoice.py`：无显卡轻量模式的 SenseVoiceSmall（sherpa-onnx）。`Recognizer` 逐块识别，`tidy` 把逐 token 时间换成和 CrispASR 一样的逐词时间、去掉事件标记；`models.light_model` 决定轻量模式用它还是 Qwen 0.6B。
 - `core/progress.py`：按历史运行时间估算进度和剩余时间。进度条里 AI 大纲和校对一共固定占一成（`AI_SHARE`，AI 耗时看网络，按时间算会让进度条在 AI 之前只到一半），剩余时间仍按真实的预计耗时算。等用户粘贴 Agent 回复时和暂停一样停住计时（`Queue._hold`），AI 大纲和校对之间的 Qwen 复核不算 AI 的时间（`Tracker.hold`）；以前这两段都算进了 AI，学到的 AI 速度偏大，所以读取时不超过 `AI_RATE_MAX`。
 - `core/subtitles.py`：把句子排成字幕条并写出各种格式，包括双语（`render` / `units`）和只要译文。
 - `core/words.py`：分词。`bounds(text)` 返回词的分界（有假名用 TinySegmenter，否则 jieba），库不能用时返回 None，断行退回按字形猜的规则；启动时 `warm()` 在后台读 jieba 词典。
@@ -53,7 +54,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - 构建安装包：`powershell -ExecutionPolicy Bypass -File packaging\build.ps1`，输出 `build\installer\CaptionJury-Setup-<版本>.exe`。需要 Python 3.11 和 Inno Setup 6.5 以上；本机没有 Inno Setup 时加 `-SkipInstaller` 只出 `build\dist\CaptionJury\CaptionJury.exe`（目录结构和安装后一样，可以直接运行）。
 - 发版：改 `core/version.py` → 合并到 main → 推送 `vX.Y.Z` tag，`.github/workflows/release.yml` 会构建安装包并发 Release。在 Actions 页面手动运行同一个流程只构建、不发版，安装包在构建产物里，用来发版前试装。
 - 语法检查：`PY -m compileall -q app.py core tests`
-- 单元测试（不需要模型和网络）：`PY tests/speakers_unit.py`、`PY tests/deepseek_unit.py`、`PY tests/backups_unit.py`、`PY tests/download_unit.py`、`PY tests/extras_unit.py`、`PY tests/align_unit.py`、`PY tests/runtime_unit.py`、`PY tests/resume_unit.py`、`PY tests/migrate_unit.py`、`PY tests/translate_unit.py`、`PY tests/translate_app_unit.py`、`PY tests/live_unit.py`、`PY tests/winpos_unit.py`、`PY tests/live_ai_unit.py`、`PY tests/live_cloud_unit.py`、`PY tests/rename_unit.py`、`PY tests/engines_unit.py`、`PY tests/open_url_unit.py`、`PY tests/regroup_unit.py`（`translate_unit` 和 `translate_app_unit` 是翻译和双语导出，假的翻译接口；`translate_app_unit` 自己用临时数据目录）
+- 单元测试（不需要模型和网络）：`PY tests/speakers_unit.py`、`PY tests/deepseek_unit.py`、`PY tests/backups_unit.py`、`PY tests/download_unit.py`、`PY tests/extras_unit.py`、`PY tests/align_unit.py`、`PY tests/runtime_unit.py`、`PY tests/resume_unit.py`、`PY tests/migrate_unit.py`、`PY tests/translate_unit.py`、`PY tests/translate_app_unit.py`、`PY tests/live_unit.py`、`PY tests/winpos_unit.py`、`PY tests/live_ai_unit.py`、`PY tests/live_cloud_unit.py`、`PY tests/rename_unit.py`、`PY tests/engines_unit.py`、`PY tests/open_url_unit.py`、`PY tests/regroup_unit.py`、`PY tests/sensevoice_unit.py`（`translate_unit` 和 `translate_app_unit` 是翻译和双语导出，假的翻译接口；`translate_app_unit` 自己用临时数据目录）
 - 字错率：`PY tests/cer.py 参考稿_VID_1001.txt 结果.srt [job.json ...] [-v]`
 - 按读音的字错率（写法不同、读音相同不算错，日语内容用这个）：`PY tests/cer_kana.py 参考稿.txt 结果.srt job.json [-- 参考稿2.txt 结果2 ...] [-v]`，多段时给出加权合计。需要另装 `pykakasi`（不进 requirements.txt）。宣传和比较用的精度数字以它为准。
 - 需要本机模型的检查（不进 CI）：
@@ -66,7 +67,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 
 ## 架构要点
 - **切块**：Qwen 常漏掉块开头的话，所以每块从切点前 3 秒开始，但只保留切点之后的字（按字级时间戳判断归属），全文拼好以后再统一断句。切点放在目标长度附近最安静的 300 毫秒。断句后，前一句没有句末标点、同一个人停顿不到 0.3 秒就接着说的，合成一句（合起来不超过 28 字，`sentences.merge_fragments`）：这类切口多半来自说话人编号短暂跳动。
-- **四种模式和两个开关**：新建页让用户选模式（`cfg["mode"]`）：轻量（主模型换成 0.6B，两个开关和说话人区分都关，只导出 TXT 时连对齐也省掉；`Queue.main` / `Queue.align`）、快速（两个开关都关）、精准（都开，默认）、自定义（自己勾）；前端按模式算出两个开关再调 `start`，旧设置没有 `mode` 时按开关推出来（`store.load_config`）。选了模式但缺校对 AI 密钥或备用模型时，新建页直接提示。新建页的"多模型对照"（`compare`）只决定跑不跑备用模型；"AI 精度优化"（`opt`）决定跑不跑 AI 大纲、Qwen 复核和 AI 校对。两个可以单开，任务里分别记成 `job["compare"]` 和 `job["opt"]`；旧任务没有 `compare` 字段，按 `opt` 算。新建页不选字幕格式：转写完自动写出的字幕沿用上次在导出菜单里选的格式（`cfg["formats"]`，导出时存），好让词库框不用滚动就能看到。
+- **四种模式和两个开关**：新建页让用户选模式（`cfg["mode"]`）：轻量（主模型换成 0.6B，两个开关和说话人区分都关，只导出 TXT 时连对齐也省掉；`Queue.main` / `Queue.align`；运行库选到 CPU 时换成 SenseVoiceSmall，直接用人声检测的段、不用带重叠的块，速度另记在 `speed_rt` 的 `<运行库>_sv`）、快速（两个开关都关）、精准（都开，默认）、自定义（自己勾）；前端按模式算出两个开关再调 `start`，旧设置没有 `mode` 时按开关推出来（`store.load_config`）。选了模式但缺校对 AI 密钥或备用模型时，新建页直接提示。新建页的"多模型对照"（`compare`）只决定跑不跑备用模型；"AI 精度优化"（`opt`）决定跑不跑 AI 大纲、Qwen 复核和 AI 校对。两个可以单开，任务里分别记成 `job["compare"]` 和 `job["opt"]`；旧任务没有 `compare` 字段，按 `opt` 算。新建页不选字幕格式：转写完自动写出的字幕沿用上次在导出菜单里选的格式（`cfg["formats"]`，导出时存），好让词库框不用滚动就能看到。
 - **多份结果**：每句可能有好几份文字：`qwen`（主结果）、`qwen2`（换了切点再识别一遍，带术语提示，AI 精度优化时才有）、`moss`，以及每个启用的备用模型各一个字段（`mimo` / `whisper` / 云端的 `scribe` / `bailian` / `gemini`，多模型对照时才有；旧任务里可能还有 `parakeet`，校对页照样显示）。校对 AI 按多数一致来纠错。校对页有几份就列几份给用户对照（名单来自 `config()['backup_names']`）。
 - **云端备用模型**：`models.MODELS` 里带 `cloud` 的条目，`files` 为空，`installed` 看有没有密钥。设置页把它们放在第一栏「API 接口」（和服务商接口、免费大模型一起，各家的密钥都在这一栏；以前叫「校对 AI」），「本地模型」一栏只放本机模型。流水线先在后台线程里把每个句组切成 wav 发出去（`Queue._cloud`，同时 `CLOUD_PAR` 段），和本机备用模型同时跑，最后再挂到句子上；结果按段的起止时间存在 `out_<名字>.json`，接着跑时不重复发（不重复花钱）。出错的段留空写警告，不让任务失败。几份写法都不一致时默认先取云端的（`sentences.EXTRA_ORDER`）。花费记进 `job["usage"]`（用途 `asr`）。
 - **字幕状态**：`ok` 一致、`keep` 已确认、`fix` 已修正、`ask` 存疑、`raw` 初稿。任何条目用户改过文字（手动填写或采用某个写法）或点了"标为已确认"，就变成 `keep`（以前只有存疑的会变，校对已修正、初稿的条目没法标记）。

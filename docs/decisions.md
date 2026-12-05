@@ -189,3 +189,15 @@
 - 顺带：批量的 Scribe 换成 v3（名言集 3.74%，v2 4.40%）；加 Grok Voice Transcribe 2.0（名言集 6.57%）。
 - 价格（2026-12-02 核实官方价格页）：Scribe v3 批量 0.20 美元/小时、v3 Live 0.22 美元/小时，带词库各加 0.05（各套餐美元价相同，按秒计费）；Grok 批量 0.10、流式 0.20 美元/小时（价格表没写到具体模型名，按默认模型算）。
 - 没选的：Gemini Live 是对话模型，不是转写接口；百炼实时不返回逐字时间，结束存任务时按字数估时间。
+
+## 无显卡轻量模式改用 SenseVoiceSmall（2026-12-06）
+- 背景：用户朋友的项目 SpeakMore 用 SenseVoiceSmall 在纯 CPU 上做语音输入，用户想知道能不能替代轻量模式的 Qwen3-ASR 0.6B。
+- 实测（名言集 10 分钟，R7 5800H + RTX 3060 Laptop，同一份约 28 秒的人声检测分段，读音字错率）：
+  - SenseVoiceSmall int8（sherpa-onnx 2.0.3，纯 CPU）：18.7%（原版权重经硅基流动接口 18.0%）；4 线程解码 26 秒、8 线程 20 秒、单线程 61 秒；内存约 450 MB；模型 229 MB。
+  - Qwen3-ASR 0.6B q4_k：16.9%；显卡上 29 秒（含加载），纯 CPU 8 线程 205 秒、内存约 1.7 GB。不加 `-l ja` 会跑成英文（39–51%），流水线一直带语言参数。
+  - Qwen3-ASR 1.7B（主模型）：10.5%。
+- 结论：不替换主模型。轻量模式里用不上显卡（运行库选到 CPU）时改用 SenseVoice，有显卡时照旧用 Qwen 0.6B（一样快、更准）；只装了其中一个就用那个（`models.light_model`）。
+- 做法：SenseVoice 在本进程里用 sherpa-onnx 跑（`core/sensevoice.py`），不走 CrispASR；人声检测仍用 CrispASR（导出切点时不加载模型）。直接用人声检测的段（不超过 28 秒、不重叠），不用给 Qwen 的带 3 秒重叠的块：块最长到 38 秒时 SenseVoice 错得多，整个流程 25.9%，改成人声检测的段后 19.5%。逐 token 时间换成和 CrispASR 一样的逐词时间，不用对齐模型；去掉事件标记（🎼 等）和汉字假名之间的空格。
+- 代价：多一个依赖 sherpa-onnx（Apache-2.0，带 onnxruntime，安装包多约 30 MB；它的源码只在示例注释里写了 numpy，不用装）；模型许可证是 FunASR Model Open Source License（见 model-licenses.md）。
+- 什么时候重新考虑：CrispASR 支持 SenseVoice；或者 Qwen 0.6B 在 CPU 上快起来。
+
