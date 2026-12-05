@@ -14,7 +14,7 @@ import uuid
 import wave
 from pathlib import Path
 
-from . import chunks, deepseek, lines, models, progress, runtime, sentences, speakers, store, subtitles, usage
+from . import chunks, deepseek, lines, models, progress, runtime, sensevoice, sentences, speakers, store, subtitles, usage
 
 NO_WINDOW = 0x08000000
 PUNCT = re.compile(r"[\s\W_]+", re.UNICODE)
@@ -305,16 +305,26 @@ class Queue:
         self.meter = usage.Meter(store.load_job(resume).get("usage") if resume else None, cfg.get("prices"))
         store.save_job(job)  # 先存一份：程序中途被关掉，历史页也能看到它、接着跑
         self._pick_runtime(cfg, job)
-        rates = cfg.get("speed_rt", {}).get(self.rt["key"] + ("_light" if light else "")) or (cfg["speed"] if self.rt["gpu"] and not light else {})
+        if light:  # 用不上显卡时换成 SenseVoiceSmall（纯 CPU 快近十倍）
+            self.main = models.light_model(cfg, self.rt["gpu"]) or "qwen06"
+        sv = self.main == "sensevoice"
+        if sv:
+            job["device"] = self.state["current"]["device"] = "CPU · SenseVoiceSmall"
+        speed_key = self.rt["key"] + ("_sv" if sv else "_light" if light else "")
+        rates = cfg.get("speed_rt", {}).get(speed_key) or (cfg["speed"] if self.rt["gpu"] and not light else {})
         self.tracker = progress.Tracker(keys, duration, self.state["current"], rates, self._clock)
         self.extras = []  # Qwen 没识别出、其他模型听到的段落；开了 AI 校对时校对前插进去交给 AI，否则最后插成存疑字幕
         for lane in self.state["current"]["lanes"]:
             lane["name"] = NAMES[lane["key"]]
             if light and lane["key"] == "qwen":
-                lane["name"] = "Qwen3-ASR 0.6B"
+                lane["name"] = "SenseVoiceSmall" if sv else "Qwen3-ASR 0.6B"
 
         self._extract(cfg, src, d, job)
         slices = self._segment(cfg, d)
+        if sv:
+            # SenseVoice 直接用人声检测切出的段（不超过 28 秒、不重叠）：给 Qwen 的块前面多带 3 秒、最长 38 秒，
+            # SenseVoice 在这么长的块上错得多（名言集 18.7% → 25.9%）
+            slices = [(s["t0_cs"] / 100, s["t1_cs"] / 100, s) for s in self.vad_raw]
         speech = sum(b - a for a, b, _ in slices)
         self.tracker.set_audio("qwen", speech)
         self.tracker.set_audio("deepseek", speech)
@@ -418,7 +428,7 @@ class Queue:
         job["state"] = "done"
         store.save_job(job)
         if self.rt["key"] == self.rt_first:  # 中途换过运行库时速度混在一起，不记；轻量模式单独记
-            store.save_config({"speed_rt": cfg.get("speed_rt", {}) | {self.rt["key"] + ("_light" if light else ""): self.tracker.rates}})
+            store.save_config({"speed_rt": cfg.get("speed_rt", {}) | {speed_key: self.tracker.rates}})
         return job
 
     def _extract(self, cfg, src, d, job):
@@ -509,7 +519,9 @@ class Queue:
                 self.state["current"].setdefault("warnings", []).append(f"{runtime.label(bad)} {why}，改用 {self.rt['label']} 重跑")
 
     def _model_args(self, cfg, key):
-        return models.args(cfg, self.main if key in ("qwen", "qwen2") else key)
+        # SenseVoice 不走 CrispASR，只有人声检测要调它：导出切点时不加载模型，给主模型的参数就行
+        main = "qwen" if self.main == "sensevoice" else self.main
+        return models.args(cfg, main if key in ("qwen", "qwen2") else key)
 
     def _spawn(self, cmd, cwd, on_err=None, on_out=None, what="语音识别进程退出"):
         self._check()
@@ -646,6 +658,8 @@ class Queue:
     def _asr(self, cfg, key, d, slices, lang, only=None, context=""):
         """Runs one model over these chunks; returns text and timed characters, keyed by chunk index."""
         idx = list(range(len(slices))) if only is None else only
+        if key == "qwen" and self.main == "sensevoice":
+            return self._sensevoice(cfg, d, slices, idx, lang)
         args = ["-l", lang]
         if key in ("qwen", "qwen2") and self.align and Path(cfg["aligner_model"]).exists():
             args += ["-am", cfg["aligner_model"]]
@@ -666,6 +680,30 @@ class Queue:
         cur["stream_name"] = NAMES[key]
         cur["stream"] = [{"t": slices[i][0], "text": texts[i].strip()} for i in sorted(texts)[-6:]]
         self.tracker.finish(key)
+        return texts, words
+
+    def _sensevoice(self, cfg, d, slices, idx, lang):
+        """轻量模式没有显卡时：SenseVoiceSmall 在本进程里逐块识别，返回值和 _asr 一样（文字、逐词时间，按块编号）。"""
+        t = self.tracker
+        t.set("qwen", 1, "加载中")
+        rec = sensevoice.Recognizer(cfg["sensevoice_model"], cfg["sensevoice_tokens"], runtime.threads(),
+                                    self.job["lang"])
+        data = sensevoice.read_wav(d / "audio.wav")
+        lengths = [slices[i][1] - slices[i][0] for i in idx]
+        total, done = sum(lengths) or 1, 0
+        texts, words = {}, {}
+        for n, i in enumerate(idx):
+            self._check()
+            a, b = slices[i][0], slices[i][1]
+            text, w = rec.transcribe(sensevoice.piece(data, a, b), a, b)
+            if text:
+                texts[i], words[i] = text, w
+            done += lengths[n]
+            t.set("qwen", 1 + 98 * done / total)
+        cur = self.state["current"]
+        cur["stream_name"] = "SenseVoiceSmall"
+        cur["stream"] = [{"t": slices[i][0], "text": texts[i]} for i in sorted(texts)[-6:]]
+        t.finish("qwen")
         return texts, words
 
     def _cloud(self, cfg, name, d, slices, job):

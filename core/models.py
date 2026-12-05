@@ -31,6 +31,15 @@ MODELS = {
                                    "f63771c02dfa486d9399d41ab6ab8cd2d8ca24e077cd32130ea1f67f4fd8dade")},
         "desc": "轻量模式用的小模型，内存和显存不够、或者只想快点出个草稿时用。比 1.7B 快，错字多一些。", "vram": 2000,
     },
+    "sensevoice": {
+        "label": "SenseVoiceSmall（无显卡轻量）", "role": "light", "cpu": True,
+        # sherpa-onnx 转换的 int8 版，在本进程里跑（core/sensevoice.py），不走 CrispASR；不进 GitHub 备份
+        "files": {"sensevoice_model": _f(r"SenseVoiceSmall\model.int8.onnx", "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
+                                       239233841, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
+                  "sensevoice_tokens": _f(r"SenseVoiceSmall	okens.txt", "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
+                                        315894, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc")},
+        "desc": "没有可用显卡时轻量模式用它代替 Qwen 0.6B：纯 CPU 快近十倍（10 分钟音频二三十秒），错字略多一点。", "vram": 0,
+    },
     "aligner": {
         "label": "Qwen3 强制对齐", "role": "main",
         "files": {"aligner_model": _f(r"Qwen3-ForcedAligner-0.6B\qwen3-forced-aligner-0.6b-q8_0.gguf", "cstr/qwen3-forced-aligner-0.6b-GGUF", 985594624,
@@ -155,6 +164,18 @@ def urls(f, source):
         n = math.ceil(f["size"] / PART)
         return [GITHUB_BACKUP + name] if n == 1 else [f"{GITHUB_BACKUP}{name}.{i:03d}" for i in range(1, n + 1)]
     raise KeyError(source)
+
+
+def light_model(cfg, gpu):
+    """轻量模式的主模型：用不上显卡（或没装 Qwen 0.6B）时用 SenseVoiceSmall，否则 Qwen 0.6B。都没装时返回 None。
+
+    显卡上两者差不多快，Qwen 0.6B 更准；纯 CPU 上 SenseVoice 快近十倍（见 core/sensevoice.py）。"""
+    from . import sensevoice  # 放在这里：只有轻量模式才要检查 sherpa-onnx
+    sv = installed(cfg, "sensevoice") and sensevoice.available()
+    q = installed(cfg, "qwen06")
+    if sv and (not gpu or not q):
+        return "sensevoice"
+    return "qwen06" if q else None
 
 
 def size(name):

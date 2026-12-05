@@ -333,8 +333,8 @@ class Api:
             return {"error": f"AI 精度优化需要 {deepseek.label(cfg)} 的密钥，请先在设置里保存，或者改用复制给 Agent 的方式"}
         light = mode == "light"
         if light:
-            if not models.installed(cfg, "qwen06"):
-                return {"error": "轻量模式要用 Qwen3-ASR 0.6B，请先在设置的「本地模型」里下载"}
+            if not models.light_model(cfg, True):
+                return {"error": "轻量模式要用 Qwen3-ASR 0.6B 或 SenseVoiceSmall（没有显卡时用），请先在设置的「本地模型」里下载"}
             opt = compare = diarize = False
         if diarize and not Path(store.load_config()["moss_model"]).exists():
             return {"error": "找不到 MOSS 模型，请在设置里检查路径"}
@@ -830,7 +830,7 @@ class Api:
         cfg["backups_keys"] = {lang: list(models.backups_for(cfg, lang)) for lang in ("zh", "ja")}
         # 校对页逐句列出的备用模型：字段名和显示名（parakeet 是旧任务里才有的）
         cfg["backup_names"] = [[k, models.MODELS[k]["short"]] for k in models.BACKUPS] + [["parakeet", "Parakeet"]]  # 估算用时按这些键查速度
-        cfg["light_ok"] = models.installed(cfg, "qwen06")
+        cfg["light_ok"] = bool(models.light_model(cfg, True))
         cfg["has_tr_key"] = store.has_key(TR_KEY)
         cfg["tr_engines"] = translate.ENGINES
         cfg["free_llm"] = [{"key": k, "label": deepseek.PROVIDERS[k][0], "model": m, "has_key": store.has_key(k)}
