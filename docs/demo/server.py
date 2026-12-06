@@ -2,7 +2,8 @@
 
 第一次运行时用 Windows 自带的语音合成把 script.py 里的对话读出来，做成一段示例视频，
 再按对话写好一个"已经转写完"的任务（各模型的写法是编的）。数据放在临时目录，不碰本机的数据目录。
-转写过程是演的：录制脚本调 demo_progress(p) 推进度，status() 按 p 编出进度页要的状态。
+转写和翻译过程是演的：录制脚本调 demo_progress(p) / demo_tr_progress(p) 推进度，status() 按 p 编出界面要的状态，
+翻完时把 script.py 里写好的译文存进任务。
 
 用法：PY docs/demo/server.py [--fresh]（--fresh 重新合成语音和视频）。录制见 record.py。
 """
@@ -25,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 
 import app  # noqa: E402
-from core import store  # noqa: E402
+from core import store, translate  # noqa: E402
 import script  # noqa: E402
 
 PORT = 8766
@@ -159,6 +160,9 @@ class DemoApi(app.Api):
                  formats=["SRT"], diarize=False, backups_active={"zh": ["MiMo"], "ja": ["Whisper"]},
                  backups_keys={"zh": ["mimo"], "ja": ["whisper"]},
                  speed={"extract": 0.01, "vad": 0.01, "qwen": 0.25, "mimo": 0.4, "whisper": 0.3, "qwen2": 0.25, "deepseek": 0.3})
+        for x in c.get("choices", []) + c.get("apis", []):  # 演示里校对 AI 当作已经填好密钥
+            if x.get("id") in ("api:a1", "a1"):
+                x["ok"] = x["has_key"] = True
         return c
 
     def setup_info(self):
@@ -173,6 +177,35 @@ class DemoApi(app.Api):
     def start(self, paths, *a, **k):
         self.p = 0
         return {}
+
+    trp = None  # 演的翻译进度：None 还没开始；0–1 翻译中；≥1 翻完
+
+    def translate_start(self, jid, target, only="new", ids=None, engine=None):
+        self.trp, self.tr_target = 0, target
+        return {}
+
+    def demo_tr_progress(self, p):
+        """录制脚本推翻译进度；到 1 时把 script.py 里的译文按句写进任务（字段和真翻译一样）。"""
+        if p >= 1 and (self.trp or 0) < 1:
+            job = store.load_job(JID)
+            gs = translate.groups(job["segments"])  # 每句一组，顺序和 script.LINES 一样（单条的句子拆条后不带 src）
+            assert len(gs) == len(script.LINES), "示例对话的句子被拆开或合并了，译文对不上"
+            for g, ln in zip(gs, script.LINES):
+                translate.set_result(g, ln["tr"], "ai")
+            job["tr_lang"] = self.tr_target
+            store.save_job(job)
+        self.trp = p
+        return {}
+
+    def translate_status(self):
+        if self.trp is None:
+            return super().translate_status()
+        n = len(script.LINES)
+        s = {"running": self.trp < 1, "jid": JID, "done": min(n, int(self.trp * n)), "total": n,
+             "engine": "DeepSeek · deepseek-flash", "error": None, "result": None}
+        if self.trp >= 1:
+            s["result"] = {"done": n, "ask": 0, "keep": 0, "failed": 0}
+        return s
 
     def export(self, jid, formats, content=None):
         """照常导出到临时目录，但给界面看的路径换成通用的，动画里不露出本机目录。"""

@@ -48,6 +48,7 @@ class Shoot:
 
     def at(self, sel):
         """界面里某个元素中心的舞台坐标。"""
+        self.f.wait_for_selector(sel, state="attached")
         ox, oy = self.page.evaluate("demo.origin()")
         x, y = self.f.evaluate("(sel) => { const r = document.querySelector(sel).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }", sel)
         return ox + x, oy + y
@@ -149,20 +150,42 @@ def run(out, width, keep):
         s.click(btn)
         s.hold(1.4)
 
-        # 4. 导出
+        # 4. 翻译：中日互译，跟着校对 AI 翻
+        s.move("#trsum", 0.9, (1.0, 960, 540))
+        s.click("#trsum")
+        s.hold(1.4)  # 看清「翻成：中日互译」和翻译方式
+        s.move("#trpop [data-tro='new']", 0.6)
+        s.click("#trpop [data-tro='new']")
+        s.js("() => { document.querySelector('#trm').open = false; }")
+        s.move((s.x - 200, s.y + 260), 0.5)
+        n = 3 * FPS
+        for i in range(n):
+            s.js("async (p) => { await api().demo_tr_progress(p); S.trStatus = (await api().status()).translate; drawTrBar(); }", i / n)
+            s.snap()
+        s.js("async () => { await api().demo_tr_progress(1); const st = (await api().status()).translate; S.trStatus = st; S.trRunning = false; await trFinished(st); }")
+        s.f.wait_for_selector("#list .trl")
+        s.js("() => { document.querySelector('#trm').open = false; }")
+        s.hold(0.4)
+        lx, ly = s.at("#list")
+        s.move((lx + 200, ly), 0.9, (1.3, lx + 120, ly - 60))  # 推近看双语字幕
+        s.hold(2.2)
+
+        # 5. 导出双语字幕
         s.move("details[data-exp] summary", 0.9, (1.0, 960, 540))
         s.click("details[data-exp] summary")
-        s.hold(0.6)
+        s.hold(0.4)
+        s.move("details[data-exp] [data-xc='both']", 0.6)
+        s.hold(0.9)
         s.move("details[data-exp] [data-xgo]", 0.6)
         s.click("details[data-exp] [data-xgo]")
-        s.hold(2.4)
+        s.hold(2.6)
         b.close()
 
     out.parent.mkdir(parents=True, exist_ok=True)
     ff = shutil.which("ffmpeg") or "ffmpeg"
     subprocess.run([ff, "-y", "-loglevel", "error", "-framerate", str(FPS), "-i", str(frames / "%05d.png"),
                     "-vf", f"scale={width}:-1:flags=lanczos", "-c:v", "libwebp_anim", "-lossless", "0",
-                    "-quality", "80", "-compression_level", "6", "-loop", "0", str(out)], check=True)
+                    "-quality", "72", "-compression_level", "6", "-loop", "0", str(out)], check=True)
     print(f"{s.n} 帧，{s.n / FPS:.1f} 秒 → {out}（{out.stat().st_size / 1e6:.1f} MB）")
     if keep:
         print("逐帧截图：", frames)
