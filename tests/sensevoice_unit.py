@@ -36,4 +36,8 @@ assert models.light_model(dict(both, sensevoice_model=str(d / "no"), qwen06_mode
 sensevoice.available = lambda: False  # 没装 sherpa-onnx：退回 Qwen 0.6B
 assert models.light_model(both, gpu=False) == "qwen06"
 sensevoice.available = real
+# 所有模型的文件路径里不能混进控制字符（写成 "	" 之类会被当成制表符，设置里就下载不了）
+for m in models.MODELS.values():
+    for f in m.get("files", {}).values():
+        assert all(ord(c) >= 32 for c in f["path"]), repr(f["path"])
 print("sensevoice_unit: 全部通过")

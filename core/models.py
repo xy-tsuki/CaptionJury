@@ -36,7 +36,7 @@ MODELS = {
         # sherpa-onnx 转换的 int8 版，在本进程里跑（core/sensevoice.py），不走 CrispASR；不进 GitHub 备份
         "files": {"sensevoice_model": _f(r"SenseVoiceSmall\model.int8.onnx", "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
                                        239233841, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
-                  "sensevoice_tokens": _f(r"SenseVoiceSmall	okens.txt", "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
+                  "sensevoice_tokens": _f(r"SenseVoiceSmall\tokens.txt", "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
                                         315894, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc")},
         "desc": "没有可用显卡时轻量模式用它代替 Qwen 0.6B：纯 CPU 快近十倍（10 分钟音频二三十秒），错字略多一点。", "vram": 0,
     },
