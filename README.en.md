@@ -8,9 +8,15 @@ Chinese name: 字幕对照组 · Japanese name: 字幕くらべラボ
 
 Drop in a video or audio file and export timed subtitles (SRT / ASS / VTT / TXT) that import straight into CapCut (剪映), Premiere, DaVinci Resolve and Final Cut. All speech recognition runs on your local GPU, so your audio and video never leave your computer. For extra accuracy, an AI can proofread the text by comparing the transcripts — through an API such as DeepSeek, or by copying a prompt into a chat assistant you already subscribe to (Claude, ChatGPT, etc.).
 
-<a href="docs/images/demo.webp"><img src="docs/images/demo.webp" width="100%" alt="Demo: drag a video into the window, transcribe it in Accurate mode, hand the AI proofreading prompt to an Agent (a mock Gemini) and paste its reply back, open an uncertain line on the review page, adopt Whisper's version, translate Chinese↔Japanese and export bilingual SRT (UI in Chinese)"></a>
+<a href="docs/images/demo.webp"><img src="docs/images/demo.webp" width="100%" alt="Demo: an Accurate-mode transcription finishes (AI proofreading through a GPT-6 Luna API), an uncertain line is opened on the review page and Whisper's version adopted, then Chinese↔Japanese translation fills in bilingual subtitles (UI in Chinese)"></a>
 
-<sub>The demo uses a made-up sample video read by Windows text-to-speech, and the model outputs, translations and Gemini replies are simulated; the desktop, window frame and Gemini chat page are drawn, the app UI is real. The recording script is in [docs/demo/](docs/demo/).</sub>
+<sub>File transcription: several models transcribe side by side and an AI proofreads; for uncertain lines the versions sit next to each other and one click adopts one; then translate Chinese↔Japanese.</sub>
+
+<a href="docs/images/demo-agent.webp"><img src="docs/images/demo-agent.webp" width="100%" alt="Copy-to-Agent demo: switch AI proofreading to Copy to Agent in Settings; on the progress page the proofreading prompt is copied into a mock Gemini on the right and its reply pasted back; translation on the review page works the same way (UI in Chinese)"></a>
+
+<sub>No extra API needed: switch AI proofreading to "Copy to Agent" in Settings, paste the prompt into the Claude, ChatGPT or Gemini you already subscribe to, and paste the reply back. Translation works the same way.</sub>
+
+<sub>The demos use a made-up sample video read by Windows text-to-speech, and the model outputs, translations and Gemini replies are simulated; the desktop, window frame and Gemini chat page are drawn, the app UI is real. The recording scripts are in [docs/demo/](docs/demo/).</sub>
 
 <a href="docs/images/demo-live.webp"><img src="docs/images/demo-live.webp" width="100%" alt="Live transcription demo: while a Japanese live stream plays, a floating caption window shows each line in Japanese with a Chinese translation, the sentence still being spoken shown as a grey draft; back in the app, the transcript is on the left and the AI-written summary and mind map on the right (UI in Chinese)"></a>
 

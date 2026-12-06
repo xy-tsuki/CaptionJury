@@ -6,7 +6,13 @@
 
 動画や音声をドラッグするだけで、タイムコード付きの字幕（SRT / ASS / VTT / TXT）を書き出せます。CapCut（剪映）、Premiere、DaVinci Resolve、Final Cut にそのまま読み込めます。音声認識はすべてローカルの GPU で動き、音声・動画が PC の外に出ることはありません。さらに精度を上げたいときは、AI に複数の認識結果を見比べて校正させることもできます。DeepSeek などの API を使うか、契約中の Claude・ChatGPT にプロンプトをコピーして渡すかを選べます。
 
-<a href="docs/images/demo.webp"><img src="docs/images/demo.webp" width="100%" alt="デモ：動画をウィンドウにドラッグし、精度重視モードで書き起こし、AI 校正ではプロンプトを Agent（模擬の Gemini）にコピーして返答を貼り戻し、校正画面で要確認の行を開いて Whisper の表記を採用し、中日相互翻訳をして二言語の SRT を書き出す（画面は中国語）"></a>
+<a href="docs/images/demo.webp"><img src="docs/images/demo.webp" width="100%" alt="デモ：精度重視モードの書き起こしが終わり（AI 校正は GPT-6 Luna の API）、校正画面で要確認の行を開いて Whisper の表記を採用し、中日相互翻訳で二言語の字幕が並ぶ（画面は中国語）"></a>
+
+<sub>ファイルの書き起こし：複数のモデルで認識して AI が校正。要確認の箇所は各モデルの表記が並び、ワンクリックで採用。続けて中日相互翻訳。</sub>
+
+<a href="docs/images/demo-agent.webp"><img src="docs/images/demo-agent.webp" width="100%" alt="Agent にコピーするデモ：設定で AI 校正を「Agent にコピー」に切り替え、進捗画面で校正用のプロンプトを右側の模擬 Gemini にコピーし、返答を貼り戻す。校正画面の翻訳も同じようにコピー＆ペースト（画面は中国語）"></a>
+
+<sub>API を別に契約しなくても大丈夫：設定で AI 校正を「Agent にコピー」に切り替え、契約中の Claude・ChatGPT・Gemini にプロンプトを貼って、返答を貼り戻すだけ。翻訳も同じです。</sub>
 
 <sub>デモは架空のサンプル動画（Windows の音声合成で読み上げ）で、各モデルの表記・訳文・Gemini の返答は模擬です。デスクトップ、ウィンドウ枠、Gemini のチャット画面は描いたもので、アプリの画面は本物です。録画スクリプトは [docs/demo/](docs/demo/) にあります。</sub>
 

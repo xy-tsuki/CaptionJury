@@ -128,7 +128,7 @@ def make_job():
            "light": False, "lang": "mix", "opt": True, "compare": True, "terms": ["小林", "清水寺"],
            "duration": dur, "warnings": [], "speakers": {}, "speaker_tags": False, "no_punct": False,
            "line_max": "wide", "device": "CUDA 13 · NVIDIA GPU", "runtime": "cuda", "outline": "",
-           "tr_target": "zh", "tr_export": "orig",  # 录制时再点成中日互译、导出双语（点的按钮事先不能是选中的）
+           "tr_lang": "zh", "tr_export": "orig",  # 事先只翻成中文：API 版录制时点成中日互译（点的按钮事先不能是选中的）
            "exports": {}, "written": [], "segments": segs}
     d = store.JOBS / JID
     shutil.rmtree(d, ignore_errors=True)
@@ -143,12 +143,14 @@ def make_job():
     return job
 
 
-# 演的进度：各步骤按顺序跑，权重是大致的用时比例。AI 校对走复制给 Agent：备用模型跑完停下等大纲，
-# Qwen 复核跑完停下等校对（录制脚本调 demo_agent(step)），粘贴提交后接着跑
-LANES = [("extract", "提取音频", 1), ("vad", "语音检测", 1), ("qwen", "Qwen3-ASR", 6), ("mimo", "MiMo-V2.5-ASR", 4),
-         ("whisper", "Whisper large-v3", 3), ("qwen2", "Qwen3-ASR 复核", 4), ("deepseek", "AI 校对", 3)]
-ASR_END = 15 / 22  # 备用模型跑完（停下等大纲）
-QWEN2_END = 19 / 22  # Qwen 复核跑完（停下等校对）
+# 演的进度：各步骤按顺序跑，权重是大致的用时比例。AI 校对一条里有两段（和流水线一样）：大纲占 0–40%，
+# Qwen 复核之后逐句校对占 40–100%。走复制给 Agent 时在这两段开头停下等粘贴（录制脚本调 demo_agent(step)）
+LANES = [("extract", "提取音频"), ("vad", "语音检测"), ("qwen", "Qwen3-ASR"), ("mimo", "MiMo-V2.5-ASR"),
+         ("whisper", "Whisper large-v3"), ("qwen2", "Qwen3-ASR 复核"), ("deepseek", "AI 校对")]
+PHASES = [("extract", 1, 0, 100), ("vad", 1, 0, 100), ("qwen", 6, 0, 100), ("mimo", 4, 0, 100), ("whisper", 3, 0, 100),
+          ("deepseek", 1, 0, 40), ("qwen2", 4, 0, 100), ("deepseek", 2, 40, 100)]
+ASR_END = 15 / 22  # 备用模型跑完（等大纲）
+QWEN2_END = 20 / 22  # Qwen 复核跑完（等逐句校对）
 APIS = [{"id": "a1", "name": "", "provider": "openai", "url": deepseek.PROVIDERS["openai"][1], "model": "gpt-6-luna", "think": "low"},
         {"id": "a2", "name": "", "provider": "deepseek", "url": deepseek.PROVIDERS["deepseek"][1], "model": "deepseek-flash"}]
 KEYED = {"a1", "a2", "api:a1", "api:a2"}  # 演示里当作已经填好密钥的接口
@@ -159,11 +161,11 @@ class DemoApi(app.Api):
     p = None  # None 还没开始；0–1 转写中；≥1 转写完
     agent = None  # 正在等粘贴哪一步的 Agent 回复：outline / proof
 
-    def demo_reset(self):
-        """录制开始前回到初始状态：任务重写一遍，演的转写、翻译、实时进度都清掉。"""
-        init_config()  # 录制中在实时页打开的开关会存进设置，下次录要重新关上
+    def demo_reset(self, kind="api"):
+        """录制开始前回到初始状态：设置按这份演示（kind：api / agent / live）重写，任务重写一遍，演的进度都清掉。"""
+        init_config(kind)
         make_job()
-        self.p = self.trp = self.L = self.agent = None
+        self.p = self.trp = self.L = self.agent = self.tr_agent = None
         return {}
 
     def demo_agent(self, step):
@@ -202,7 +204,7 @@ class DemoApi(app.Api):
 
     def config(self):
         c = super().config()
-        c.update(has_key=True, mode="fast", lang="mix",
+        c.update(has_key=True, lang="mix",
                  formats=["SRT"], diarize=False, backups_active={"zh": ["MiMo"], "ja": ["Whisper"]},
                  backups_keys={"zh": ["mimo"], "ja": ["whisper"]},
                  speed={"extract": 0.01, "vad": 0.01, "qwen": 0.25, "mimo": 0.4, "whisper": 0.3, "qwen2": 0.25, "deepseek": 0.3})
@@ -225,9 +227,39 @@ class DemoApi(app.Api):
         return {}
 
     trp = None  # 演的翻译进度：None 还没开始；0–1 翻译中；≥1 翻完
+    tr_agent = None  # 翻译走复制给 Agent 时等粘贴：{"k"}
 
     def translate_start(self, jid, target, only="new", ids=None, engine=None):
         self.trp, self.tr_target = 0, target
+        cfg = store.load_config()
+        if (engine or "proof") == "agent" or ((engine or "proof") == "proof" and cfg.get("proof_engine") == "agent"):
+            self.tr_agent = {"k": "demo-tr"}
+        return {}
+
+    def _tr_rows(self):
+        """要翻的句子（和 translate.pick 一样：已经是目标语言的不送），编号是在全部句子里的位置加一。"""
+        gs = translate.groups(store.load_job(JID)["segments"])
+        return gs, [i for i, g in enumerate(gs) if translate.lang_of(g) != translate.target_of(g, self.tr_target)]
+
+    def translate_prompt(self):
+        """和 app.Translator 一样的提示词（translate.SYSTEM + ai_payload）。"""
+        if not self.tr_agent:
+            return None
+        gs, todo = self._tr_rows()
+        base = translate.ai_payload(store.load_job(JID), store.load_config(), todo, gs, self.tr_target)
+        rows = base.pop("rows")
+        payload = dict(base, context_before=[], segments=rows, context_after=[])
+        return {"k": self.tr_agent["k"], "prompt": deepseek.prompt_text(translate.SYSTEM, payload)}
+
+    def translate_submit(self, text):
+        try:
+            why = translate.check_shape(deepseek.parse_reply(text))
+        except ValueError as e:
+            why = str(e)
+        if why:
+            return {"error": why}
+        self.tr_agent = None
+        self.demo_tr_progress(1)
         return {}
 
     def demo_tr_progress(self, p):
@@ -237,7 +269,10 @@ class DemoApi(app.Api):
             gs = translate.groups(job["segments"])  # 每句一组，顺序和 script.LINES 一样（单条的句子拆条后不带 src）
             assert len(gs) == len(script.LINES), "示例对话的句子被拆开或合并了，译文对不上"
             for g, ln in zip(gs, script.LINES):
-                translate.set_result(g, ln["tr"], "ai")
+                if translate.lang_of(g) == translate.target_of(g, self.tr_target):
+                    translate.keep_original(g)  # 已经是目标语言（翻成中文时的中文句子）
+                else:
+                    translate.set_result(g, ln["tr"], "agent" if self._via_agent else "ai")
             job["tr_lang"] = self.tr_target
             store.save_job(job)
         self.trp = p
@@ -246,12 +281,19 @@ class DemoApi(app.Api):
     def translate_status(self):
         if self.trp is None:
             return super().translate_status()
-        n = len(script.LINES)
+        gs, todo = self._tr_rows()
+        n = len(todo)
         s = {"running": self.trp < 1, "jid": JID, "done": min(n, int(self.trp * n)), "total": n,
-             "engine": engines.label(store.load_config(), "api:a1"), "error": None, "result": None}
+             "engine": "复制给 Agent" if self._via_agent else engines.label(store.load_config(), "api:a1"), "error": None, "result": None}
+        if self.tr_agent:
+            s["agent"] = dict(self.tr_agent)
         if self.trp >= 1:
-            s["result"] = {"done": n, "ask": 0, "keep": 0, "failed": 0}
+            s["result"] = {"done": n, "ask": 0, "keep": len(gs) - n, "failed": 0}
         return s
+
+    @property
+    def _via_agent(self):
+        return store.load_config().get("proof_engine") == "agent"
 
     def export(self, jid, formats, content=None):
         """照常导出到临时目录，但给界面看的路径换成通用的，动画里不露出本机目录。"""
@@ -355,20 +397,19 @@ class DemoApi(app.Api):
         if self.p >= 1:
             s.update(running=False, finished=JID, current=None, error=None)
             return s
-        total = sum(w for *_, w in LANES)
-        done, lanes = self.p * total, []
-        for key, name, w in LANES:
-            pct = max(0.0, min(1.0, done / w)) * 100
+        total = sum(w for _, w, _, _ in PHASES)
+        done, pcts = round(self.p * total, 6), {}  # 取整：停在两段交界时不要显示 99%
+        for key, w, a, b in PHASES:
+            k = max(0.0, min(1.0, done / w))
+            if k > 0 or key not in pcts:
+                pcts[key] = a + (b - a) * k
             done -= w
+        lanes = []
+        for key, name in LANES:
+            pct = pcts[key]
             state = "完成" if pct >= 100 else "等待" if pct <= 0 else f"{int(pct)}%"
-            if key == "deepseek":  # AI 校对：大纲时 2%，校对时从 40% 起（和流水线一样）
-                if self.agent:
-                    pct, state = (2 if self.agent == "outline" else 40), "等待粘贴结果"
-                elif self.p > ASR_END + 0.001 and pct <= 0:
-                    pct, state = 40, "等待校对"
-                elif pct > 0:
-                    pct = 40 + pct * 0.6
-                    state = "完成" if pct >= 100 else f"{int(pct)}%"
+            if key == "deepseek" and self.agent:  # 等粘贴：大纲时 2%，校对时 40%（和流水线一样）
+                pct, state = (2 if self.agent == "outline" else 40), "等待粘贴结果"
             lanes.append({"key": key, "name": name, "pct": pct, "state": state})
         segs = job["segments"]
         q = next(x for x in lanes if x["key"] == "qwen")["pct"] / 100
@@ -382,12 +423,14 @@ class DemoApi(app.Api):
         return s
 
 
-def init_config():
-    """录制时要点的选项事先都不选：新建页是快速模式（点成精准），实时页只开麦克风、识别中文、AI 都关（点成系统声音、日语、翻译和纪要）。"""
-    store.save_config({"ffmpeg": FFMPEG, "lang": "mix", "mode": "fast", "formats": ["SRT"], "diarize": False,
-                      "apis": APIS, "proof_engine": "agent", "tr_engine": "api:a1",
-                      "live": {"sources": [1], "lang": "zh", "engine": "local", "info": live_script.INFO,
-                               "ai": {"fix": False, "summary": False, "tr": "", "fast": "api:a2", "acc": "api:a1",
+def init_config(kind="api"):
+    """每份演示开始时的设置。录制时要点的选项事先都不选（点的按钮本来就选中就没必要点）：
+    api：校对用 GPT-6 Luna（low），翻译跟着校对 AI；agent：同样从 GPT-6 Luna 开始，录制时在设置里切成复制给 Agent；
+    live：实时页已经设好（系统声音、日语、翻成简体中文，即时译文 DeepSeek，定稿和纪要 GPT-6 Luna），录制时只点开始。"""
+    store.save_config({"ffmpeg": FFMPEG, "lang": "mix", "mode": "accurate", "formats": ["SRT"], "diarize": False,
+                      "apis": APIS, "proof_engine": "api:a1", "tr_engine": "proof",
+                      "live": {"sources": [7], "lang": "ja", "engine": "local", "info": live_script.INFO,
+                               "ai": {"fix": True, "summary": True, "tr": "zh", "fast": "api:a2", "acc": "api:a1",
                                       "sum_eng": "", "tone": "cute"}}})
 
 

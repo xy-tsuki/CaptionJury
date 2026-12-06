@@ -38,9 +38,7 @@
   .sw .chat .m { font-size: 13px; color: #222; line-height: 1.45; }
   .sw .chat .m b { color: #7a5cc0; font-weight: 600; margin-right: 6px; }
   .sw .chat .in { margin: 8px; height: 30px; border-radius: 15px; background: #f1f2f4; font-size: 12px; color: #999; display: flex; align-items: center; padding: 0 12px; }
-  #ov { position: absolute; left: 40px; top: 520px; width: 900px; height: 250px; border: 0; z-index: 25; background: transparent; }
-  #ff { position: absolute; right: 40px; top: 30px; z-index: 25; background: rgba(20, 24, 30, .78); color: #fff; font-size: 22px; font-weight: 700;
-        padding: 10px 18px; border-radius: 8px; display: none; letter-spacing: 2px; font-family: "Microsoft YaHei UI", sans-serif; }`;
+  #ov { position: absolute; left: 40px; top: 520px; width: 900px; height: 250px; border: 0; z-index: 25; background: transparent; }`;
   document.head.append(css);
 
   const sw = document.createElement('div');
@@ -65,9 +63,6 @@
   ov.style.display = 'none';
   stage.insertBefore(ov, document.querySelector('.bar'));
 
-  const ff = document.createElement('div');
-  ff.id = 'ff';
-  stage.append(ff);
 
   function avatar() {
     // 原创的简单角色：粉色长发、紫色眼睛、星星发卡、深蓝卫衣；房间是夜晚的窗户、书架和台灯
@@ -128,6 +123,5 @@
       sw.style.zIndex = which === 'app' ? 2 : 4;
     },
     overlay(on, x, y) { ov.style.display = on ? '' : 'none'; if (x != null) { ov.style.left = x + 'px'; ov.style.top = y + 'px'; } },
-    badge(text) { ff.style.display = text ? 'block' : 'none'; ff.textContent = text || ''; },
   });
 })();
