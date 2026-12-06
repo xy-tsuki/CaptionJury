@@ -8,7 +8,9 @@ Chinese name: 字幕对照组 · Japanese name: 字幕くらべラボ
 
 Drop in a video or audio file and export timed subtitles (SRT / ASS / VTT / TXT) that import straight into CapCut (剪映), Premiere, DaVinci Resolve and Final Cut. All speech recognition runs on your local GPU, so your audio and video never leave your computer. For extra accuracy, an AI can proofread the text by comparing the transcripts — through an API such as DeepSeek, or by copying a prompt into a chat assistant you already subscribe to (Claude, ChatGPT, etc.).
 
-<a href="docs/images/review.webp"><img src="docs/images/review.webp" width="560" alt="Review page: subtitles on the right are split exactly as they will be exported and color-coded as agreed, corrected or uncertain; the timeline at the bottom lets you drag block edges to adjust in and out points"></a>
+<a href="docs/images/demo.webp"><img src="docs/images/demo.webp" width="720" alt="Demo: drag a video into the window, transcribe it in Accurate mode, open an uncertain line on the review page, adopt Whisper's version and export SRT (UI in Chinese)"></a>
+
+<sub>The demo uses a made-up sample video read by Windows text-to-speech, and the model outputs are simulated; the desktop and window frame are drawn, the app UI is real. The recording script is in [docs/demo/](docs/demo/).</sub>
 
 > This is a 0.x release for Windows only; the interface and features will change.
 
@@ -54,6 +56,8 @@ The New page estimates how long each mode will take based on your computer's pas
 <a href="docs/images/new.webp"><img src="docs/images/new.webp" width="420" alt="New page: pick the language and mode; the steps — extract audio, recognize, compare models, AI refinement, write subtitles — are listed at the bottom (UI in Chinese)"></a>
 
 ## Features
+
+<a href="docs/images/review.webp"><img src="docs/images/review.webp" width="560" alt="Review page: subtitles on the right are split exactly as they will be exported and color-coded as agreed, corrected or uncertain; the timeline at the bottom lets you drag block edges to adjust in and out points"></a>
 
 - **Review page**: lines are shown exactly as they will be exported, color-coded by status (agreed / confirmed / corrected / uncertain / draft), with a filter for uncertain lines. Edit text, adopt a model's version, play a line, find and replace, delete (with undo). On the timeline at the bottom, drag the left or right edge of a block to adjust in and out points against the waveform.
 - **Editor-friendly lines**: long sentences are split at punctuation, pauses and word boundaries using per-character timing; punctuation can be removed. The export menu tells you where to import in each editor.

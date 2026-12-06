@@ -6,7 +6,9 @@
 
 拖进视频或音频，导出带时间轴的字幕（SRT / ASS / VTT / TXT），可以直接导入剪映、Premiere、达芬奇、Final Cut。语音识别全部在本机显卡上跑，音视频不出电脑。想要更准，可以再让 AI 对照几份识别结果校对文字：用 DeepSeek 等服务商的 API，或者把提示词复制给你已经订阅的 Claude、ChatGPT。
 
-<a href="docs/images/review.webp"><img src="docs/images/review.webp" width="560" alt="校对页：右边是按导出样子拆好的字幕条，颜色标出一致、已修正、存疑；底部时间条可以拖动边缘改出入点"></a>
+<a href="docs/images/demo.webp"><img src="docs/images/demo.webp" width="720" alt="演示动画：把视频拖进窗口，用精准模式转写，在校对页点开一条存疑的字幕、采用 Whisper 的写法，最后导出 SRT"></a>
+
+<sub>演示动画用的是编的示例视频（Windows 语音合成朗读），各模型的写法是模拟的；桌面和窗口外框是画的，界面是真的。录制脚本在 [docs/demo/](docs/demo/)。</sub>
 
 > 目前是 0.x 版本，只支持 Windows，界面和功能还会变。
 
@@ -52,6 +54,8 @@
 <a href="docs/images/new.webp"><img src="docs/images/new.webp" width="420" alt="新建页：选识别语言和模式，底部列出提取音频、识别、多模型对照、AI 精度优化、生成字幕各步骤"></a>
 
 ## 功能一览
+
+<a href="docs/images/review.webp"><img src="docs/images/review.webp" width="560" alt="校对页：右边是按导出样子拆好的字幕条，颜色标出一致、已修正、存疑；底部时间条可以拖动边缘改出入点"></a>
 
 - **校对页**：按导出的样子一条条列出，颜色标出状态（一致 / 已确认 / 已修正 / 存疑 / 初稿），可以只看存疑的。改文字、采用某个模型的写法、播放这一条、查找替换、删除（可撤销）；在底部时间条上拖动方块的左右边缘，对着波形改入点出点。
 - **适合剪辑的字幕条**：按每个字的时间，在标点、停顿和词的分界处拆开长句；可以去掉标点。导出菜单里写了各剪辑软件从哪里导入。

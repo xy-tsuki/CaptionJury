@@ -40,6 +40,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - `core/store.py`：配置、加密密钥和任务文件，全部在 `%LOCALAPPDATA%\CaptionJury`（可用环境变量 `CAPTIONJURY_HOME` 改位置；设了它就不做旧目录迁移）。
 - `ui/`：前端页面（`ui/vendor/` 是导图用的第三方库 markmap-view 和 d3，带许可证；首次运行引导、新建、进度、校对和逐句对照各模型结果、历史记录、设置）。左侧导航，没有构建步骤；颜色变量都在 `app.css` 开头，字幕状态（一致 / 已确认 / 已修正 / 存疑 / 初稿）在列表、筛选和时间轴上用同一套颜色。
 - `tests/`：单元测试和各种手动检查脚本，见下面"常用命令"。
+- `docs/demo/`：README 演示动画（`docs/images/demo.webp`）的素材和录制脚本。`server.py` 用 Windows 语音合成读 `script.py` 里编的中日对话，做成示例视频和一个假任务（各模型写法是编的，转写进度是演的），数据在临时目录；`frame.html` 画桌面和窗口外框，iframe 里装真界面；`record.py` 用 Playwright（本机 Edge）逐帧摆光标、镜头、截图，ffmpeg 拼成 animated WebP。界面改了就重录一遍。
 - `参考稿_*.txt`：测试视频的人工校对稿，用来算字错率。内容是私人录音，只放在本机，不进仓库（已写进 .gitignore）。
 
 ## 常用命令
@@ -57,6 +58,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
   - `PY tests/live_check.py 音频 [zh|ja|mix] [倍速]`：把文件当成录音按实时速度喂给实时转写，打印每段延迟，最后存成任务；`PY tests/overlay_check.py`：用假数据打开悬浮字幕窗（要图形界面，不要模型）；
   - `PY tests/speaker_run.py`、`tests/pause_check.py`、`tests/window_check.py`、`tests/ui_server.py`。
 - 会把数据发给设置里的校对接口的脚本（每次先问用户）：`tests/real_deepseek.py`、`tests/proof_only.py`。
+- 重录 README 演示动画：先 `PY -m pip install playwright`（不进 requirements.txt），一个终端开着 `PY docs/demo/server.py`（第一次会合成语音，加 `--fresh` 重新合成），另一个跑 `PY docs/demo/record.py`，输出 `docs/images/demo.webp`。
 - lint：目前没有配置。
 
 ## 架构要点
