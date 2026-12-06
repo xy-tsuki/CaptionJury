@@ -179,7 +179,7 @@ PROVIDERS = {
     "anthropic": ("Anthropic Claude", "https://api.anthropic.com/v1"),
     "custom": ("自定义（OpenAI 兼容）", ""),
 }
-TUNABLE = ("response_format", "temperature", "max_tokens")  # 有的接口不认这些参数，报错时去掉再试
+TUNABLE = ("response_format", "temperature", "max_tokens", "thinking", "reasoning_effort", "prompt_cache_key")  # 有的接口不认这些参数，报错时去掉再试
 
 
 def label(cfg):
@@ -224,6 +224,20 @@ class Chat:
             headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
         self.client = httpx.Client(base_url=url, headers=headers, timeout=timeout)
         self.drop, self.max_tokens = set(), MAX_OUTPUT_TOKENS
+        # 思考多少（2026-12-02 用名言集实测各模型的实时译文、定稿、纪要和文件校对后定的）：
+        # - DeepSeek 一律关掉思考（接口默认开着、档位 high：文件校对一小时视频要 9 块钱、6 分多钟，关掉后 9 毛钱、20 秒，
+        #   字错率 6.2% → 7.2%；用户定的：DeepSeek 默认就指关思考的 Flash）；
+        # - OpenAI："low"（默认，文件校对、纪要）用 reasoning_effort=low：GPT-6 Luna 默认 medium，实测 low 一样准、便宜一半；
+        #   "off"（实时译文、定稿）用 none：Luna 不思考译文质量不变、便宜三分之一、更快；不认 none 的（GPT-6.2 Sol）退回 low；
+        # - Gemini 4 的思考关不掉（none 被忽略、minimal 被拒），不处理。None 是接口默认（只给测试用）
+        self.think = "low"
+        # 用户在设置里给这个接口定了档位（off / low / medium / high）：一律照用，不再按用途改（think_fixed）
+        self.think_fixed = cfg.get("proof_think") in ("off", "low", "medium", "high")
+        if self.think_fixed:
+            self.think = cfg["proof_think"]
+        self.effort_none = True
+        self.cache_key = ""  # OpenAI 的 prompt_cache_key：同一条线（比如实时定稿）的请求用同一个  # 这个模型认不认 reasoning_effort=none
+        self.meter, self.purpose = None, ""  # 用量计量（core/usage.py）：挂上 Meter 后每次请求记一笔
 
     def __enter__(self):
         return self
@@ -241,15 +255,33 @@ class Chat:
         r = None
         for _ in range(len(TUNABLE) + 2):
             body = {"model": self.cfg["proof_model"], "messages": messages, "stream": False}
+            if self.cache_key and self.cfg.get("proof_provider") == "openai" and "prompt_cache_key" not in self.drop:
+                # 同一条线的请求前缀一样，带上同一个 key 让 OpenAI 把它们送到同一处缓存（2026-12-03 实测：实时定稿 37 次
+                # 请求、每次两千多 token 的相同前缀，一次缓存都没命中，GPT-6.1 Terra 一小时要十块钱左右）
+                body["prompt_cache_key"] = self.cache_key
             if as_json and "response_format" not in self.drop:
                 body["response_format"] = {"type": "json_object"}
-            if "temperature" not in self.drop:
+            prov = self.cfg.get("proof_provider")
+            # OpenAI 的推理模型（GPT-6 系列、o 系列）只认默认的 temperature，发了先被拒一次，直接不发
+            fixed_t = prov == "openai" and re.match(r"(gpt-[6-9]|o\d)", str(self.cfg.get("proof_model") or ""))
+            if "temperature" not in self.drop and not fixed_t:
                 body["temperature"] = 0.2
             if "max_tokens" not in self.drop:
-                body["max_tokens"] = self.max_tokens
+                # OpenAI 新模型（GPT-6 系列）不认 max_tokens，要 max_completion_tokens（老模型也认）
+                body["max_completion_tokens" if prov == "openai" else "max_tokens"] = self.max_tokens
+            if self.think and prov == "deepseek" and "thinking" not in self.drop:
+                # 自动和 off / low 都关思考；用户定了 medium / high 才开（接口默认的 high 档）
+                body["thinking"] = {"type": "enabled" if self.think_fixed and self.think in ("medium", "high") else "disabled"}
+            if self.think and prov in ("openai", "gemini") and "reasoning_effort" not in self.drop and (prov == "openai" or self.think_fixed):
+                # Gemini 只在用户定了档位时发（它的思考关不掉，off 发 none 会被忽略）
+                eff = self.think if self.think_fixed and self.think != "off" else "low"
+                body["reasoning_effort"] = "none" if self.think == "off" and self.effort_none else eff
             r = self.client.post("/chat/completions", json=body)
             if r.status_code in (400, 422):
                 low = r.text.lower()
+                if body.get("reasoning_effort") == "none" and "reasoning" in low:  # GPT-6.2 Sol 不认 none：改用 low
+                    self.effort_none = False
+                    continue
                 hit = next((p for p in TUNABLE if p in low and p not in self.drop), None)
                 if hit == "max_tokens":
                     most = re.search(r"(?:at most|maximum|<=|up to)\D{0,20}(\d{3,6})", low)
@@ -264,21 +296,45 @@ class Chat:
                     continue
             if r.status_code >= 400:
                 raise ValueError(f"{self.name} 返回 {r.status_code}：{r.text[:300]}")
-            return r.json()["choices"][0]
+            data = r.json()
+            if self.meter is not None:
+                self.meter.add(self.cfg.get("proof_provider"), self.cfg.get("proof_model"), self.purpose, data.get("usage"))
+            return data["choices"][0]
         raise ValueError(f"{self.name} 一直拒绝请求：{r.text[:300]}")
 
-    def ask(self, system, payload, history=()):
-        """发一次请求，history 是同一段对话里之前的（回复, 反馈）。返回 (解析出的 JSON, 原文)，出错重试两次。"""
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
+    def ask(self, system, payload, history=(), stable=""):
+        """发一次请求，history 是同一段对话里之前的（回复, 反馈）。返回 (解析出的 JSON, 原文)，出错重试两次。
+        stable 是输入里不变的一段文字（实时纪要的文字稿前半段），放法同 ask_text。"""
+        user = json.dumps(payload, ensure_ascii=False)
+        if stable and self.cfg.get("proof_provider") == "openai":
+            messages = [{"role": "system", "content": system}, {"role": "system", "content": stable}, {"role": "user", "content": user}]
+        else:
+            messages = [{"role": "system", "content": system}, {"role": "user", "content": stable + "\n" + user if stable else user}]
         for reply, feedback in history:
             messages += [{"role": "assistant", "content": reply}, {"role": "user", "content": feedback}]
 
         def once():
             choice = self._post(messages)
             if choice.get("finish_reason") == "length":
-                raise ValueError(f"{self.name} 的输出被截断")
+                raise Truncated(f"{self.name} 的输出被截断")
             text = choice["message"]["content"] or ""
             return parse_reply(text), text
+        return _retry(once)
+
+    def ask_text(self, system, user, stable=""):
+        """输入是纯文本、要求回 JSON：实时定稿用，输入里不变的部分在前，按前缀命中缓存（JSON 序列化后顺序不好控制）。
+        stable 是输入里不变的那一截（接在 user 前面）。OpenAI 时单独作为第二条 system 消息：它的新模型只在消息边界上
+        找缓存，最开头一串 system 消息的结尾就是一个边界（2026-12-03 实测 GPT-6.1 Terra 这样能命中）；别家还是拼进 user。"""
+        if stable and self.cfg.get("proof_provider") == "openai":
+            messages = [{"role": "system", "content": system}, {"role": "system", "content": stable}, {"role": "user", "content": user}]
+        else:
+            messages = [{"role": "system", "content": system}, {"role": "user", "content": stable + "\n" + user if stable else user}]
+
+        def once():
+            choice = self._post(messages)
+            if choice.get("finish_reason") == "length":
+                raise Truncated(f"{self.name} 的输出被截断")
+            return parse_reply(choice["message"]["content"] or "")
         return _retry(once)
 
     def text(self, system, user):
@@ -308,10 +364,18 @@ def check_shape(step, reply):
     return None
 
 
+class Truncated(ValueError):
+    """回复超过 max_tokens 被截断。原样重发还是一样长，所以不重试，交给调用的地方决定（比如要求写短一点再发）。
+    带思考的模型（如 deepseek-flash）思考的 token 也算在 max_tokens 里：2026-12-02 一次纪要请求输出 5281 个 token，
+    其中 3919 个是思考。"""
+
+
 def _retry(call):
     for attempt in range(3):
         try:
             return call()
+        except Truncated:
+            raise
         except (httpx.HTTPError, KeyError, ValueError, TypeError):
             if attempt == 2:
                 raise

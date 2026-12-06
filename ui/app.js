@@ -14,17 +14,23 @@ const I = {
   play: svg('<path d="M4.5 2.8L13 8l-8.5 5.2z"/>', 'fill'),
   pause: svg('<path d="M4.5 3h2.5v10H4.5zM9 3h2.5v10H9z"/>', 'fill'),
   folder: svg('<path d="M1.8 3.5h4.4l1.4 1.6h6.6v7.4H1.8z"/>'),
+  pen: svg('<path d="M10.5 2.5l3 3-8 8H2.5v-3z"/>'),
   trash: svg('<path d="M2.5 4.5h11M6 4.5V2.8h4v1.7M4 4.5l.7 8.7h6.6l.7-8.7"/>'),
   find: svg('<circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L14 14"/>'),
   down: svg('<path d="M8 2.5V11M4.5 7.5L8 11l3.5-3.5M2.5 13.5h11"/>'),
   lock: svg('<rect x="3" y="7" width="10" height="6.5"/><path d="M5.2 7V5a2.8 2.8 0 015.6 0v2"/>'),
+  undo: svg('<path d="M5.5 3L2.5 6l3 3M2.5 6h7a4 4 0 010 8H6"/>'),
+  merge: svg('<path d="M2.5 3v3.5a1.5 1.5 0 001.5 1.5h8a1.5 1.5 0 011.5 1.5V13M2.5 13V9.5M13.5 3v3.5"/>'),
+  split: svg('<path d="M8 2v12M3 5L1.5 8 3 11M13 5l1.5 3L13 11M1.5 8H6M10 8h4.5"/>'),
   tr: svg('<path d="M1.8 3.2h6.4M5 2v1.2M3.2 3.2c.5 2.2 1.8 3.7 3.8 4.6M6.8 3.2C6.3 5.6 4.6 7.2 2.2 8.2M8.6 14l2.6-6.4 2.6 6.4M9.6 11.8h3.2"/>'),
 };
 
 const S = { cfg: null, terms: '', tf: { topic: '', field: '', people: '', files: true }, files: [], lang: 'mix', mode: 'accurate', opt: true, compare: true, dia: false, formats: ['SRT', 'ASS'], status: null, job: null, sel: 1, flt: 'all', pollT: null, hq: '' };
 const api = () => window.pywebview.api;
 const FORMATS = ['SRT', 'ASS', 'VTT', 'TXT'];
-const LINE_KINDS = { wide: '横屏 · 每条≤18字（日语27字）', tall: '竖屏 · 每条≤12字（日语18字）', full: '不限字数' };
+const LINE_KINDS = { wide: '横屏 · 每条≤18字（日语27字）', tall: '竖屏 · 每条≤12字（日语18字）', full: '不限字数', custom: '自定义字数' };
+/* 自定义时中文、日语每条最多几个字：任务里的，没有就用设置里上次的 */
+const lineNums = (j) => [j.line_zh || (S.cfg && S.cfg.line_zh) || 16, j.line_ja || (S.cfg && S.cfg.line_ja) || 24];
 const LANGS = { zh: '中文', ja: '日语', mix: '中文 + 日语' };
 
 function hms(t, ms) {
@@ -44,7 +50,7 @@ const agentMode = () => S.cfg && S.cfg.proof_mode === 'agent';
 function proofName() {
   if (!S.cfg) return '校对 AI';
   if (agentMode()) return '你的 Agent';
-  const p = (S.cfg.providers || []).find((x) => x.key === S.cfg.proof_provider);
+  const p = (S.cfg.choices || []).find((x) => x.id === S.cfg.proof_engine);
   return p ? p.label.replace(/（.*）$/, '') : '校对 AI';
 }
 
@@ -75,14 +81,6 @@ function toast(msg, action) {
   toastT = setTimeout(() => { t.hidden = true; }, action ? 8000 : 4200);
 }
 
-/* 解析时间码：00:01:02,345、1:02.3、62.3 都可以；格式不对返回 null */
-function parseTc(v) {
-  const parts = String(v).trim().replace(',', '.').split(':');
-  if (!parts[0] || parts.length > 3) return null;
-  const n = parts.map(Number);
-  return n.some((x) => !Number.isFinite(x) || x < 0) ? null : n.reduce((acc, x) => acc * 60 + x, 0);
-}
-
 /* 导出菜单：选格式，写到源文件旁边。校对页和历史页共用 */
 /* 有译文时导出菜单里多出的选项：导出原文、双语还是只要译文，译文在上还是在下，ASS 里译文的字号和颜色 */
 function exportTr(jid) {
@@ -96,7 +94,7 @@ function exportTr(jid) {
         <label class="check"><input type="checkbox" data-xtop ${(j.tr_top || 'orig') === 'tr' ? 'checked' : ''}><span>译文在上</span></label>
         <span class="xass" title="ASS 里译文的字号（原文是 60）和颜色"><span>ASS 译文</span><input class="field mono" type="number" min="16" max="120" step="2" data-xsize value="${j.tr_size || 46}" aria-label="ASS 译文字号"><input type="color" data-xcolor value="${esc(j.tr_color || '#FFE9A8')}" aria-label="ASS 译文颜色"></span>
       </div>
-      <p>${c === 'both' ? '双语存成「文件名.双语」，SRT 和 VTT 每条写两行。' : c === 'tr' ? `只要译文存成「文件名.${TR_LANG[trLang()]}」。` : '只导出原文，和没翻译时一样。'}</p>
+      <p>${c === 'both' ? '双语存成「文件名.双语」，SRT 和 VTT 每条写两行。' : c === 'tr' ? `只要译文存成「文件名.${TR_LANG[trLang()] || '译文'}」。` : '只导出原文，和没翻译时一样。'}</p>
     </div>`;
 }
 
@@ -106,6 +104,7 @@ function exportMenu(jid, small = true) {
     <summary class="btn ${small ? 'sm' : ''} solid">${I.down}导出字幕</summary>
     <div class="menu-pop">
       ${exportTr(jid)}
+      <div class="xopts">${exportOpts(jid)}</div>
       <div class="fmts">${FORMATS.map((x) => `<button type="button" class="fmt mono${f.includes(x) ? ' on' : ''}" data-xf="${x}" aria-pressed="${f.includes(x)}">${x}</button>`).join('')}</div>
       <p>写在源文件所在的文件夹（写不进去时存到"文档\字幕对照组"），再次导出会覆盖上次导出的文件。</p>
       <button class="btn sm solid" type="button" data-xgo>导出</button>
@@ -122,9 +121,31 @@ function exportMenu(jid, small = true) {
   </details>`;
 }
 
+/* 导出菜单里的两个导出选项（只影响导出的文件，不改校对页里的文字）：去掉标点、字幕带说话人（有说话人时才有） */
+function exportInfo(jid) {
+  if (S.job && S.job.id === jid) return { no_punct: S.job.no_punct, speaker_tags: S.job.speaker_tags, spk: hasSpeakers(), j: S.job };
+  const h = (S.history || []).find((x) => x.id === jid);
+  return h ? { no_punct: h.no_punct, speaker_tags: h.speaker_tags, spk: h.speakers > 0, j: h } : null;
+}
+function exportOpts(jid) {
+  const x = exportInfo(jid);
+  if (!x) return '';
+  return `<label class="check" title="导出的字幕去掉全部句号，逗号和日语顿号改成空格；校对页里的文字不变"><input type="checkbox" data-xnp ${x.no_punct ? 'checked' : ''}><span>导出时去掉标点</span></label>`
+    + (x.spk ? `<label class="check" title="每条字幕前面加上说话人的名字，例如「说话人1：」"><input type="checkbox" data-xsp ${x.speaker_tags ? 'checked' : ''}><span>字幕前面带说话人</span></label>` : '');
+}
+function bindExportOpts(m) {
+  const jid = m.dataset.exp, x = exportInfo(jid);
+  const box = $('.xopts', m);
+  if (!box || !x) return;
+  box.innerHTML = exportOpts(jid);  // 打开时重画：校对页第一次标了说话人以后才有「带说话人」
+  const np = $('[data-xnp]', box), sp = $('[data-xsp]', box);
+  if (np) np.onchange = async () => { x.j.no_punct = np.checked; await api().set_no_punct(jid, np.checked); };
+  if (sp) sp.onchange = async () => { x.j.speaker_tags = sp.checked; await api().set_speaker_tags(jid, sp.checked); };
+}
+
 function bindExport(root = document) {
   $$('[data-exp]', root).forEach((m) => {
-    m.ontoggle = () => { if (m.open) $$('[data-exp]').forEach((o) => { if (o !== m) o.open = false; }); };
+    m.ontoggle = () => { if (m.open) { $$('[data-exp]').forEach((o) => { if (o !== m) o.open = false; }); bindExportOpts(m); } };
     $$('[data-xf]', m).forEach((b) => {
       b.onclick = () => {
         const f = S.expFormats || [...S.formats];
@@ -142,6 +163,7 @@ function bindExport(root = document) {
       e.target.classList.remove('busy');
       if (out.error) return toast(out.error);
       m.open = false;
+      if (f.join() !== S.formats.join()) { S.formats = f; api().save_config({ formats: f }); }  // 新建页没有格式选项，下次转写完沿用这次的格式
       const dir = out[0].replace(/[\\/][^\\/]*$/, '');
       toast(`已导出到 ${dir}：` + out.map(fileName).join('、'), { label: '打开文件夹', fn: () => api().reveal(out[0]) });
     };
@@ -211,7 +233,6 @@ function renderNew() {
   const running = S.status && S.status.running;
   const total = S.files.reduce((a, f) => a + (f.duration || 0), 0);
   const seg = Object.entries(LANGS).map(([id, l]) => `<button type="button" class="${S.lang === id ? 'on' : ''}" aria-pressed="${S.lang === id}" data-lang="${id}">${l}</button>`).join('');
-  const fmts = FORMATS.map((f) => `<button type="button" class="fmt mono${S.formats.includes(f) ? ' on' : ''}" aria-pressed="${S.formats.includes(f)}" data-fmt="${f}">${f}</button>`).join('');
   const queue = S.files.map((f, i) => `<div class="q-row"><span class="q-name" title="${esc(f.path)}">${esc(f.name)}</span><span class="q-meta mono">${hms(f.duration)}</span><span class="q-meta mono faint">${bytes(f.size)}</span><button class="x" type="button" aria-label="从队列移除 ${esc(f.name)}" data-rm="${i}">${I.x}</button></div>`).join('');
   // 处理流程：亮的是这次会跑的步骤
   const md = (name, on) => `<span class="md${on ? '' : ' off'}"><i></i>${esc(name)}</span>`;
@@ -241,12 +262,11 @@ function renderNew() {
               ${S.compare && !anyBackup ? '<span class="warn">没有可用的备用模型，到设置里下载并勾选。</span>' : ''}</label>
             <label class="opt check"><input type="checkbox" id="opt" ${S.opt ? 'checked' : ''}><b>AI 精度优化</b>
               <p>${esc(proofName())} 写全文大纲找出专有名词，Qwen 带着这些词再听一遍，最后对照各份结果逐句校对。只发送文字。${agentMode() ? '跑到这一步时会暂停，在进度页复制提示词给 Agent，再把回复粘贴回来。' : ''}</p>
-              ${S.opt && S.cfg && !agentMode() && !S.cfg.has_key ? `<span class="warn">还没有保存 ${esc(proofName())} 的密钥，到设置里填写，或者改用复制给 Agent 的方式。</span>` : ''}</label>
+              ${S.opt && S.cfg && !agentMode() && !S.cfg.has_key ? `<span class="warn">还没有保存 ${esc(proofName())} 的密钥，到设置里填写，或者改用复制给 Agent 的方式。<button class="gd-help" type="button" data-guide="proof:${proofProv()}">怎么获取密钥？</button></span>` : ''}</label>
           </div>` : ''}
           <label class="opt check"${S.mode === 'light' ? ' hidden' : ''}><input type="checkbox" id="dia" ${S.dia ? 'checked' : ''}><b>区分说话人</b>
-            <p>分出是谁在说话，标到每条字幕上。适合访谈、对谈和会议；一个人讲的视频不用开。</p></label>
+            <p>分出是谁在说话，标到每条字幕上，适合访谈、对谈和会议。MOSS 还会多给一份参考字幕，校对时可以对照，但转写会慢一些。</p></label>
         </div>
-        <div class="m-sec"><span class="lbl">字幕格式</span><div class="fmts" role="group" aria-label="字幕格式">${fmts}</div><span class="faint small">保存在源文件所在的文件夹。</span></div>
         <div class="m-sec"><label class="lbl" for="terms">词库导入</label>
           <textarea class="field terms" id="terms" rows="4" placeholder="每行一个词：人名、团体、作品名、梗……&#10;只对这次转写生效，设置里的术语表照常使用。">${esc(S.terms)}</textarea>
           <div class="t-bar"><button class="btn" type="button" id="tgen">AI 生成词库</button><button class="btn" type="button" id="timp">导入词库</button><button class="btn" type="button" id="tsave">保存词库</button><span class="faint small" id="tcount">${termCount()}</span></div>
@@ -255,7 +275,7 @@ function renderNew() {
       <div class="m-go">
         ${running
     ? '<a class="btn solid" href="#progress">有任务正在转写，查看进度</a><span class="faint">当前任务结束后才能开始新的转写。</span>'
-    : `<button class="btn solid" type="button" id="go" ${S.files.length && S.formats.length ? '' : 'disabled'}>开始转写</button><span class="faint">${!S.files.length ? '先添加要转写的文件。' : !S.formats.length ? '至少选一种字幕格式。' : `${S.files.length} 个文件，共 ${hms(total)}。`}</span>`}
+    : `<button class="btn solid" type="button" id="go" ${S.files.length ? '' : 'disabled'}>开始转写</button><span class="faint">${!S.files.length ? '先添加要转写的文件。' : `${S.files.length} 个文件，共 ${hms(total)}。`}</span>`}
       </div>
     </section>
   </main>
@@ -264,7 +284,7 @@ function renderNew() {
     <div class="fs wide"><span class="t">识别</span>${md('Qwen3-ASR 主识别，逐字对时、断句', true)}${md('MOSS 区分说话人', S.dia)}</div>
     <div class="fs${flow.compare ? '' : ' off'}"><span class="t">多模型对照</span>${Object.keys(uses).length ? Object.entries(uses).map(([m, ls]) => md(`${m}（${ls.join('、')}）`, flow.compare)).join('') : '<span class="d">没有可用的备用模型</span>'}</div>
     <div class="fs wide${flow.opt ? '' : ' off'}"><span class="t">AI 精度优化</span><span class="d">${flow.opt ? `${esc(proofName())}：大纲 → Qwen 复核 → 逐句校对` : '不运行'}</span></div>
-    <div class="fs"><span class="t">生成字幕</span><span class="d mono">${S.formats.join(' ') || '未选择格式'}</span></div>
+    <div class="fs"><span class="t">生成字幕</span><span class="d" title="写在源文件所在的文件夹；格式沿用上次导出时选的，校对完可以在导出菜单里换"><span class="mono">${S.formats.join(' ')}</span>（同上次导出）</span></div>
   </section>`;
   $$('[data-lang]').forEach((b) => { b.onclick = () => { S.lang = b.dataset.lang; renderNew(); }; });
   if ($('#tipnew')) $('#tipnew').onclick = () => { S.firstRun = false; renderNew(); };
@@ -272,7 +292,6 @@ function renderNew() {
   if ($('#opt')) $('#opt').onchange = (e) => { S.opt = e.target.checked; renderNew(); };
   if ($('#compare')) $('#compare').onchange = (e) => { S.compare = e.target.checked; renderNew(); };
   $('#dia').onchange = (e) => { S.dia = e.target.checked; renderNew(); };
-  $$('[data-fmt]').forEach((b) => { b.onclick = () => { const f = b.dataset.fmt; S.formats = S.formats.includes(f) ? S.formats.filter((x) => x !== f) : FORMATS.filter((x) => x === f || S.formats.includes(x)); renderNew(); }; });
   $$('[data-rm]').forEach((b) => { b.onclick = () => { S.files.splice(+b.dataset.rm, 1); renderNew(); }; });
   $('#pick').onclick = async () => { addFiles(await api().pick_files()); };
   if ($('#go')) $('#go').onclick = start;
@@ -287,9 +306,9 @@ function renderNew() {
 function modeWarn() {
   const { opt, compare } = modeFlags(S.mode);
   const out = [];
-  if (S.mode === 'light' && S.cfg && !S.cfg.light_ok) out.push('轻量模式要用 Qwen3-ASR 0.6B（631 MB），<a href="#settings">到设置的「本地模型」里</a>下载。');
-  if (S.mode === 'light') out.push('轻量模式不区分说话人。只导出 TXT 时不做逐字对齐，更快。');
-  if (opt && S.cfg && !agentMode() && !S.cfg.has_key) out.push(`AI 校对需要先设置：<a href="#settings">到设置里</a>填 ${esc(proofName())} 的 API 密钥，或者改用“复制给 Agent”（用你订阅的 AI，不需要密钥）。`);
+  if (S.mode === 'light' && S.cfg && !S.cfg.light_ok) out.push('轻量模式要用 Qwen3-ASR 0.6B（631 MB，有显卡时用）或 SenseVoiceSmall（240 MB，没有显卡时用，纯 CPU 也很快），<a href="#settings">到设置的「本地模型」里</a>下载。');
+  if (S.mode === 'light') out.push('轻量模式不区分说话人。' + (S.formats.every((f) => f === 'TXT') ? '这次只生成 TXT，不做逐字对齐，更快。' : ''));
+  if (opt && S.cfg && !agentMode() && !S.cfg.has_key) out.push(`AI 校对需要先设置：<a href="#settings">到设置里</a>填 ${esc(proofName())} 的 API 密钥，或者改用“复制给 Agent”（用你订阅的 AI，不需要密钥）。<button class="gd-help" type="button" data-guide="proof:${proofProv()}">怎么获取密钥？</button>`);
   if (compare && !activeBackups().some(([, ms]) => ms.length)) out.push('没有可用的备用模型，只会用主模型识别。<a href="#settings">到设置里</a>下载并勾选。');
   if (opt && agentMode() && S.mode !== 'custom') out.push('跑到 AI 校对时会暂停，在进度页把提示词复制给你的 Agent，再把回复粘贴回来。');
   return out.map((x) => `<span class="warn">${x}</span>`).join('');
@@ -303,7 +322,6 @@ function addFiles(list) {
 
 async function start() {
   if (!S.files.length) return toast('请先添加文件');
-  if (!S.formats.length) return toast('请至少选择一种字幕格式');
   const { opt, compare } = modeFlags(S.mode);
   const r = await api().start(S.files.map((f) => f.path), S.lang, opt, S.formats, S.mode === 'light' ? false : S.dia, compare, S.terms, S.mode);
   if (r.error) return toast(r.error);
@@ -523,14 +541,25 @@ async function bindAgent(a) {
 const TAGS = { ok: '一致', keep: '已确认', fix: '已修正', ask: '存疑', raw: '初稿' };
 const stc = (st) => 'st-' + (TAGS[st] ? st : 'raw');
 
+/* 任务用 AI 的花费：历史页条目一栏；悬停看 token 数 */
+const tok = (n) => (n >= 10000 ? (n / 10000).toFixed(1) + ' 万' : String(n));
+function usageChip(u) {
+  if (!u || !u.calls) return '';
+  const money = u.unknown && !u.yuan ? '' : `约 ¥${u.yuan < 0.01 ? u.yuan.toFixed(3) : u.yuan.toFixed(2)}${u.unknown ? '+' : ''}`;
+  const tip = `AI 请求 ${u.calls} 次：输入 ${tok(u.in)} token（${tok(u.hit)} 命中缓存）、输出 ${tok(u.out)} token${u.unknown ? '；有的模型不知道价格，没算进去' : ''}。按设置里的价格估算，以服务商账单为准。`;
+  return `<span class="dim small" title="${esc(tip)}">AI ${money || `${u.calls} 次`}</span>`;
+}
+
 /* ---------- 译文 ---------- */
 const TR_TAGS = { ok: '已翻译', ask: '译文存疑', user: '已修改', keep: '原样保留', stale: '需要重翻', none: '未翻译' };
 const TR_LANG = { zh: '中文', ja: '日语' };
+const TR_TARGET = { mutual: '中日互译', ...TR_LANG };  // mutual：日语句子翻成中文、中文句子翻成日语
 const TR_VIEWS = { orig: '原文', both: '双语', tr: '译文' };
 const hasTr = () => !!S.job && S.job.segments.some((s) => 'tr' in s);
 const trState = (s) => (!('tr' in s) ? 'none' : s.tr_stale ? 'stale' : (s.tr_st || 'ok'));
-const trLang = () => (S.job && (S.job.tr_lang || S.job.tr_target)) || 'zh';
-const trAttr = () => langAttr(trLang());
+const trLang = () => (S.job && (S.job.tr_lang || S.job.tr_target)) || 'mutual';
+/* 译文是什么语言：中日互译时看这条原文，有假名（或识别成日语）就是翻成中文 */
+const trAttr = (s) => (trLang() !== 'mutual' ? langAttr(trLang()) : (s && (/[\u3040-\u30ff]/.test(s.text || '') || s.lang === 'ja')) ? 'zh-CN' : 'ja');
 /* 校对页看哪几行：原文 / 双语 / 译文。还没有译文时只有原文 */
 function trView() {
   if (!hasTr()) return 'orig';
@@ -580,6 +609,7 @@ async function renderReview() {
         <button class="ico" type="button" aria-label="上一条" title="上一条" id="prev">${I.prev}</button>
         <button class="ico play" type="button" aria-label="播放" id="play">${I.play}</button>
         <button class="ico" type="button" aria-label="下一条" title="下一条" id="next">${I.next}</button>
+        <button class="btn sm ghost undo" type="button" id="undo" disabled title="没有可以撤销的修改">${I.undo}撤销</button>
         <span class="tc mono" id="clock">00:00:00,000</span><span class="of mono">/ ${hms(j.duration)}</span>
       </div>
       <div class="cmp" id="cmp"></div>
@@ -589,18 +619,18 @@ async function renderReview() {
         <select class="pick" id="jobsel" aria-label="切换转写结果">${options}</select>
         <div class="seg small" role="group" aria-label="筛选" id="flt"></div>
         <div class="seg small trv" role="group" aria-label="显示原文还是译文" id="trv"></div>
-        <div class="sp">${trMenu(j)}<select class="pick" id="linemax" aria-label="导出时每条字幕的字数" title="导出时一句太长就拆成几条字幕，在标点或停顿处拆开；列表里的竖线就是拆开的位置">${Object.entries(LINE_KINDS).map(([k, l]) => `<option value="${k}" ${(j.line_max || 'wide') === k ? 'selected' : ''}>${l}</option>`).join('')}</select><label class="check tags" title="导出的字幕去掉全部句号，逗号和日语顿号改成空格"><input type="checkbox" id="nopunct" ${j.no_punct ? 'checked' : ''}><span>去掉标点</span></label>${hasSpeakers() ? `<label class="check tags"><input type="checkbox" id="tags" ${j.speaker_tags ? 'checked' : ''}><span>字幕带说话人</span></label>` : ''}<button class="btn sm" type="button" id="fr" aria-expanded="false">${I.find}查找替换</button>${exportMenu(j.id)}</div>
+        <div class="sp">${trMenu(j)}<select class="pick" id="linemax" aria-label="导出时每条字幕的字数" title="导出时一句太长就拆成几条字幕，在标点或停顿处拆开；列表里的竖线就是拆开的位置">${Object.entries(LINE_KINDS).map(([k, l]) => `<option value="${k}" ${(j.line_max || 'wide') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>${j.line_max === 'custom' ? `<span class="linenum" title="导出时每条字幕最多几个字，中文和日语（带假名的句子）分开算"><label>中文<input class="field" type="number" id="linezh" min="4" max="60" value="${lineNums(j)[0]}"></label><label>日语<input class="field" type="number" id="lineja" min="4" max="60" value="${lineNums(j)[1]}"></label></span>` : ''}<button class="btn sm" type="button" id="fr" aria-expanded="false">${I.find}查找替换</button>${exportMenu(j.id)}</div>
       </div>
       <div class="frbar" id="frbar" hidden>
         <input class="field" id="f1" placeholder="查找" aria-label="查找"><input class="field" id="f2" placeholder="替换为" aria-label="替换为"><button class="btn sm" type="button" id="frgo">全部替换</button>
       </div>
       <div class="trbar" id="trbar" hidden></div>
-      ${tipSeen('review') ? '' : `<div class="tip"><span>${Object.entries(TAGS).map(([k, l]) => `<span class="stt ${stc(k)}"><i class="dot"></i>${l}</span>`).join('')}　点一条，左边会列出各模型的写法，可以一键采用；先看<b>存疑</b>的就行。</span><button class="x" type="button" id="tiprev" aria-label="关掉提示">${I.x}</button></div>`}
+      ${tipSeen('review') ? '' : `<div class="tip"><span>${Object.entries(TAGS).map(([k, l]) => `<span class="stt ${stc(k)}"><i class="dot"></i>${l}</span>`).join('')}　点一条，在左边对照各模型的写法、一键采用；先看<b>存疑</b>的。</span><button class="x" type="button" id="tiprev" aria-label="关掉提示">${I.x}</button></div>`}
       <div class="list" id="list"></div>
     </section>
   </main>
   <section class="wave" aria-label="时间轴">
-    <div class="ov" id="ov" title="整段录音：彩色是已修正和存疑的位置，点击跳过去"></div>
+    <div class="ov" id="ov" title="整段录音：彩色是已修正和存疑的位置。点击或拖动跳到那里"></div>
     <div class="w-t mono" id="wt"></div>
     <canvas id="wc" height="52" aria-hidden="true"></canvas>
     <div class="w-s" id="ws"></div>
@@ -613,40 +643,46 @@ async function renderReview() {
   m.onplay = icon; m.onpause = icon;
   m.ontimeupdate = () => {
     $('#clock').textContent = hms(m.currentTime, true);
-    moveHead();
     if (S.stopAt != null && m.currentTime >= S.stopAt) { m.pause(); S.stopAt = null; }  // 播放这一条：到出点停
-    const seg = j.segments.find((s) => m.currentTime >= s.a && m.currentTime < s.b);
-    if (seg && seg.id !== S.sel && !m.paused) select(seg.id, false);
+    // 光标在输入框里时不跟着播放换句：换句会把输入框重画成下一句，正在改的字就写到下一句去了
+    const seg = S.scrub ? null : S.job.segments.find((s) => m.currentTime >= s.a && m.currentTime < s.b);
+    if (seg && seg.id !== S.sel && !m.paused && !editing()) select(seg.id, false);
+    if (!S.scrub && follow(m.currentTime)) drawWave(); else moveHead();  // 拖动进度条、边缘时时间条不翻页
   };
+  m.onclick = () => { S.stopAt = null; m.paused ? m.play() : m.pause(); };
+  $('#undo').onclick = undo;
+  drawUndo();
   $('#jobsel').onchange = async (e) => { await openJob(e.target.value); renderReview(); };
   if ($('#tiprev')) $('#tiprev').onclick = (e) => { tipHide('review'); e.currentTarget.parentElement.remove(); };
-  $('#linemax').onchange = async (e) => {
+  const relimit = async (kind, zh, ja) => {
     // 换了每条字数：服务器按新字数重新拆，列表跟着变；选中的条目和播放位置尽量保持
     const m = $('#media'), pos = m ? m.currentTime : 0, at = current() ? current().a : 0;
-    await api().set_line_max(j.id, e.target.value);
+    await api().set_line_max(j.id, kind, zh, ja);
+    S.undo = [];  // 重新拆过、编号全变了，之前的修改没法再撤销
+    if (kind === 'custom' && S.cfg) [S.cfg.line_zh, S.cfg.line_ja] = [zh ?? lineNums(j)[0], ja ?? lineNums(j)[1]];
     await openJob(j.id);
     const hit = S.job.segments.find((s) => s.b > at + 0.01) || S.job.segments[0];
     if (hit) S.sel = hit.id;
     await renderReview();
     if ($('#media')) $('#media').currentTime = pos;
   };
-  $('#nopunct').onchange = async (e) => { j.no_punct = e.target.checked; await api().set_no_punct(j.id, e.target.checked); };
-  if ($('#tags')) $('#tags').onchange = async (e) => { j.speaker_tags = e.target.checked; await api().set_speaker_tags(j.id, e.target.checked); };
+  $('#linemax').onchange = (e) => relimit(e.target.value, null, null);
+  const nums = () => relimit('custom', Number($('#linezh').value) || null, Number($('#lineja').value) || null);
+  if ($('#linezh')) { $('#linezh').onchange = nums; $('#lineja').onchange = nums; }
   $('#fr').onclick = () => { const b = $('#frbar'); b.hidden = !b.hidden; $('#fr').setAttribute('aria-expanded', !b.hidden); if (!b.hidden) $('#f1').focus(); };
   $('#frgo').onclick = async () => {
     const f = $('#f1').value;
     if (!f) return;
+    const before = snap(S.job.segments.filter((s) => (s.text || '').includes(f)), ['text']);
     const n = await api().replace_all(j.id, f, $('#f2').value);
+    if (n) pushUndo(`替换「${f}」${n} 处`, () => restore(before));
     await openJob(j.id);
     drawFilters(); drawList(); drawCmp(); drawWave(); drawTrMenu();
     toast(n ? `替换了 ${n} 处` : '没有找到');
   };
-  $('#ov').onclick = (e) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    const t = (e.clientX - r.left) / r.width * total();
-    const near = j.segments.reduce((a, s) => (Math.abs((s.a + s.b) / 2 - t) < Math.abs((a.a + a.b) / 2 - t) ? s : a), j.segments[0]);
-    if (near) select(near.id, true);
-  };
+  scrubber($('#ov'), (x) => x * total());
+  scrubber($('#wc'), (x) => windowStart() + x * SPAN);
+  window.onresize = () => { if ($('#wc')) drawWave(); };
   bindExport($('.e-bar'));
   bindTrMenu();
   drawFilters(); drawTrView(); drawList(); drawCmp(); drawWave(); drawTrBar();
@@ -667,33 +703,43 @@ function trGroups() {
   return out;
 }
 
-/* 免费大模型：设置里选的那家 */
-function freeLlm() {
-  const list = (S.cfg && S.cfg.free_llm) || [];
-  return list.find((x) => x.key === S.cfg.tr_llm_provider) || list[0] || { key: 'siliconflow', label: '硅基流动', model: '', has_key: false };
+/* 翻译方式：proof 跟着校对 AI；旧设置的 llm 是免费大模型；其余是 engines 的编号 */
+function trEid(k) {
+  if (!S.cfg) return k;
+  if (k === 'proof') return S.cfg.proof_engine || 'agent';
+  if (k === 'llm') return 'free:' + (S.cfg.tr_llm_provider || 'siliconflow');
+  return k;
 }
 
 function trEngineName(k) {
-  if (k === 'proof') return `校对 AI · ${proofName()}`;
-  if (k === 'baidu') return '百度翻译' + (S.cfg && S.cfg.has_tr_key ? '' : '（还没填密钥）');
-  if (k === 'llm') { const f = freeLlm(); return `免费大模型 · ${f.label}` + (f.has_key ? '' : '（还没填密钥）'); }
-  return '谷歌翻译';
+  const id = trEid(k);
+  const c = ((S.cfg && S.cfg.choices) || []).find((x) => x.id === id);
+  const name = c ? c.label.replace(/（.*）$/, '') + (c.ok ? '' : '（还没填密钥）') : '（已删除的接口）';
+  return k === 'proof' ? `跟着校对 AI · ${name}` : name;
 }
 
-const TR_DESC = {
-  proof: () => (agentMode()
-    ? '会给出提示词，复制给你的 Agent，再把回复粘贴回来。沿用这次转写的大纲、词库和文件名，人名和术语前后一致。'
-    : `沿用这次转写的大纲、词库和文件名，人名和术语前后一致，并按拆好的条数分段。会把字幕文字发给 ${proofName()}。`),
-  google: () => '免费、不用密钥。不是官方接口，可能限流；在中国大陆一般要能访问谷歌。词库里的词原样保留，没保住的标成存疑。会把字幕文字发给谷歌。',
-  baidu: () => '要在设置里填百度翻译开放平台的 APP ID 和密钥，中国大陆能直接用，个人认证后每月有免费额度。词库里的词原样保留，没保住的标成存疑。',
-  llm: () => `硅基流动、智谱都有免费的小模型（注册拿 API 密钥，中国大陆能直接用）。和校对 AI 用同一套提示词，沿用大纲和词库、按条分段，比谷歌、百度更懂上下文；小模型偶尔漏句，漏掉的会再要一次。会把字幕文字发给${freeLlm().label}。`,
-};
+function trDesc(k) {
+  const id = trEid(k);
+  if (id === 'agent') return '会给出提示词，复制给你的 Agent，再把回复粘贴回来。沿用这次转写的大纲、词库和文件名，人名和术语前后一致。';
+  if (id === 'google') return '免费、不用密钥。不是官方接口，可能限流；在中国大陆一般要能访问谷歌。词库里的词原样保留，没保住的标成存疑。';
+  if (id === 'microsoft') return '要在设置里填 Azure 翻译的密钥和区域，免费档每月 200 万字符。词库里的词原样保留，没保住的标成存疑。';
+  if (id === 'baidu') return '要在设置里填百度翻译开放平台的 APP ID 和密钥，中国大陆能直接用，每月有免费额度。词库里的词原样保留，没保住的标成存疑。';
+  if (id.startsWith('free:')) return '免费小模型：和校对 AI 用同一套提示词，沿用大纲和词库、按条分段，比谷歌、百度更懂上下文；不认识专有名词，偶尔漏句（漏掉的会再要一次）。';
+  return `沿用这次转写的大纲、词库和文件名，人名和术语前后一致，并按拆好的条数分段。会把字幕文字发给 ${trEngineName(k)}。`;
+}
+
+const trSel = (k) => (k === 'llm' ? trEid(k) : k);  // 旧设置的 llm 在选择框里显示成对应的免费大模型
+
+function trNeedsKey(k) {
+  const c = ((S.cfg && S.cfg.choices) || []).find((x) => x.id === trEid(k));
+  return !c || !c.ok;
+}
 
 function drawTrMenu() {
   const pop = $('#trpop');
   if (!pop || !S.job) return;
   const j = S.job;
-  const target = S.trTarget || j.tr_lang || j.tr_target || 'zh';
+  const target = S.trTarget || j.tr_lang || j.tr_target || 'mutual';
   const eng = S.trEngine || (S.cfg && S.cfg.tr_engine) || 'proof';
   const gs = trGroups();
   const stale = gs.filter((g) => g.some((s) => s.tr_stale)).length;
@@ -702,15 +748,15 @@ function drawTrMenu() {
   const n = $('#trn');
   n.hidden = !stale;
   n.textContent = stale;
-  $('#trsum').title = stale ? `${stale} 句原文改过了，需要重翻` : '把字幕翻成中文或日语，校对页对照修改，导出双语字幕';
+  $('#trsum').title = stale ? `${stale} 句原文改过了，需要重翻` : '把字幕翻成中文或日语（或中日互译），校对页对照修改，导出双语字幕';
   const busy = S.trRunning ? 'disabled' : '';
   pop.innerHTML = `
-    <div class="lab"><span>翻成</span><div class="seg small" role="group" aria-label="目标语言">${Object.entries(TR_LANG).map(([k, l]) => `<button type="button" class="${target === k ? 'on' : ''}" aria-pressed="${target === k}" data-trt="${k}">${l}</button>`).join('')}</div></div>
-    <label class="lab"><span>翻译方式</span><select class="field" id="treng">${Object.keys(TR_DESC).map((k) => `<option value="${k}" ${k === eng ? 'selected' : ''}>${esc(trEngineName(k))}</option>`).join('')}</select></label>
-    <p>${esc(TR_DESC[eng]())}${(eng === 'baidu' && !S.cfg.has_tr_key) || (eng === 'llm' && !freeLlm().has_key) ? ' <a class="ilink" href="#settings">去设置</a>' : ''}</p>
-    <p>已经是${TR_LANG[target]}的句子原样保留，不送去翻译。</p>
+    <div class="lab"><span>翻成</span><div class="seg small" role="group" aria-label="目标语言">${Object.entries(TR_TARGET).map(([k, l]) => `<button type="button" class="${target === k ? 'on' : ''}" aria-pressed="${target === k}" data-trt="${k}">${l}</button>`).join('')}</div></div>
+    <label class="lab"><span>翻译方式</span><select class="field" id="treng">${['proof'].concat((S.cfg.choices || []).map((x) => x.id)).map((k) => `<option value="${k}" ${k === trSel(eng) ? 'selected' : ''}>${esc(trEngineName(k))}</option>`).join('')}</select></label>
+    <p>${esc(trDesc(eng))}${trNeedsKey(eng) ? ' <a class="ilink" href="#settings">去设置</a>' : ''}</p>
+    <p>${target === 'mutual' ? '日语的句子翻成中文，中文的句子翻成日语，每条都是双语。用复制给 Agent 时要分两次粘贴（先中文后日语）。' : `已经是${TR_LANG[target]}的句子原样保留，不送去翻译。`}</p>
     ${switching
-    ? `<button class="btn sm solid" type="button" data-tro="all" ${busy}>全部改翻成${TR_LANG[target]}</button>`
+    ? `<button class="btn sm solid" type="button" data-tro="all" ${busy}>${target === 'mutual' ? '全部改成中日互译' : `全部改翻成${TR_LANG[target]}`}</button>`
     : `<button class="btn sm solid" type="button" data-tro="new" ${busy || (hasTr() && !fresh && !stale) ? 'disabled' : ''}>${hasTr() ? (fresh + stale ? `翻译 ${fresh + stale} 句（没翻过的和需要重翻的）` : '都翻译过了') : `翻译全部 ${gs.length} 句`}</button>
       ${stale ? `<button class="btn sm" type="button" data-tro="stale" ${busy}>只重翻需要重翻的 ${stale} 句</button>` : ''}
       ${hasTr() ? `<button class="btn sm ghost" type="button" data-tro="all" ${busy}>全部重新翻译</button>` : ''}`}`;
@@ -733,7 +779,7 @@ function bindTrMenu() {
 
 async function startTr({ only = 'new', ids = null } = {}) {
   const j = S.job;
-  const target = S.trTarget || j.tr_lang || j.tr_target || 'zh';
+  const target = S.trTarget || j.tr_lang || j.tr_target || 'mutual';
   const r = await api().translate_start(j.id, target, only, ids, S.trEngine || S.cfg.tr_engine || 'proof');
   if (r.error) return toast(r.error);
   if ($('#trm')) $('#trm').open = false;
@@ -811,6 +857,7 @@ async function trFinished(st) {
 }
 
 async function openJob(id) {
+  if (!S.job || S.job.id !== id) { S.undo = []; S.w0 = null; }  // 撤销只在同一个任务里有效
   S.job = await api().job(id);
   if (!S.job.segments.some((s) => s.id === S.sel)) S.sel = S.job.segments[0]?.id ?? 1;
 }
@@ -869,18 +916,18 @@ async function refreshCuts() {
 
 const fltHit = (s) => S.flt === 'all' || s.status === S.flt || (S.flt.startsWith('tr-') && trState(trHeadOf(s)) === S.flt.slice(3));
 
-/* 列表里每条原文下面的译文行：可以直接改，回车或点别处保存 */
+/* 列表里每条原文下面的译文行：和原文一样只显示，点这一条在左边改 */
 function trLine(s) {
   const st = trState(s);
   const head = trHeadOf(s);
   if (head !== s) {  // 整句译文写在这句的第一条上
-    return `<span class="trl tr-cont" lang="${trAttr()}"><span class="trx faint">↑ 和第 ${head.id} 条合用一句译文</span>${st === 'stale' ? trChip('stale') : ''}</span>`;
+    return `<span class="trl tr-cont" lang="${trAttr(s)}"><span class="trx faint">↑ 和第 ${head.id} 条合用一句译文</span>${st === 'stale' ? trChip('stale') : ''}</span>`;
   }
   if (st === 'keep' && trView() === 'tr') return `<span class="trl tr-keep" lang="${langAttr(s.lang)}"><span class="trx">${esc(s.text)}</span>${trChip('keep')}</span>`;  // 只看译文时，原样保留的句子显示原文
   if (st === 'keep') return `<span class="trl tr-keep"><span class="trx faint">已经是${TR_LANG[trLang()]}，不用翻译，原样保留</span></span>`;
   const empty = st === 'none' ? '还没有翻译' : '';
   const ph = empty ? ` data-ph="${empty}"` : '';
-  return `<span class="trl tr-${st}" lang="${trAttr()}"><span class="trx" contenteditable="plaintext-only" spellcheck="false" role="textbox" aria-label="第 ${s.id} 条的译文"${ph} data-tr="${s.id}" data-was="${esc(s.tr || '')}">${esc(s.tr || '')}</span>${st === 'ok' ? '' : trChip(st)}</span>`;
+  return `<span class="trl tr-${st}" lang="${trAttr(s)}"><span class="trx"${ph}>${esc(s.tr || '')}</span>${st === 'ok' ? '' : trChip(st)}</span>`;
 }
 
 function rowHtml(s) {
@@ -897,27 +944,17 @@ function drawList() {
   const rows = S.job.segments.filter(fltHit);
   $('#list').innerHTML = rows.map(rowHtml).join('') || '<p class="none-hit">这一类已经清空了。</p>';
   $$('.row').forEach((r) => {
-    r.onclick = (e) => { if (!e.target.closest('.trx[contenteditable]')) select(+r.dataset.id, true); };
-    r.onkeydown = (e) => { if (e.target === r && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); select(+r.dataset.id, true); } };
-  });
-  bindTrEdits();
-}
-
-/* 列表里直接改译文：点进去时只切换选中，不重画列表（重画会丢掉光标） */
-function bindTrEdits() {
-  $$('#list .trx[contenteditable]').forEach((x) => {
-    const id = +x.dataset.tr;
-    x.onfocus = () => { if (S.sel !== id) select(id, false); };
-    x.onkeydown = (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); x.blur(); }
-      if (e.key === 'Escape') { x.textContent = x.dataset.was || ''; x.blur(); }
-    };
-    x.onblur = () => { const t = x.textContent.trim(); if (t !== (x.dataset.was || '').trim()) saveTr(id, t); };
+    r.onclick = () => select(+r.dataset.id, true);
+    r.onkeydown = (e) => { if (e.target === r && e.key === 'Enter') { e.preventDefault(); select(+r.dataset.id, true); } };  // 空格键是播放 / 暂停
   });
 }
 
 async function saveTr(id, text) {
+  // 改之前记下同一句各条的译文字段（整句译文挂在第一条上时，一改会动好几条）
+  const me = S.job.segments.find((x) => x.id === id);
+  const before = snap(S.job.segments.filter((x) => x === me || (me && me.src && x.src === me.src)), TR_KEYS);
   const out = await api().set_translation(S.job.id, id, text);
+  pushUndo(`第 ${id} 条的译文`, () => restore(before), id);
   for (const f of out) {
     const s = S.job.segments.find((x) => x.id === f.id);
     if (s) { Object.assign(s, f); s.tr_stale = false; }
@@ -926,22 +963,83 @@ async function saveTr(id, text) {
   for (const f of out) {
     const s = S.job.segments.find((x) => x.id === f.id);
     const el = s && $(`.row[data-id="${s.id}"] .trl`);
-    if (el && !el.contains(document.activeElement)) el.outerHTML = trLine(s);
+    if (el) el.outerHTML = trLine(s);
   }
   $$('.row').forEach((r) => r.classList.toggle('stale', !!(S.job.segments.find((x) => x.id === +r.dataset.id) || {}).tr_stale));
-  bindTrEdits();
   drawFilters(); drawCmpTr(); drawSub(); drawTrMenu();
 }
 
 function current() { return S.job.segments.find((s) => s.id === S.sel) || S.job.segments[0]; }
+
+/* 光标在输入框里（最终字幕、译文、说话人名、查找替换、字数……）：播放时不换句，空格键、Ctrl+Z 交给输入框 */
+function editing() {
+  const a = document.activeElement;
+  return !!(a && a.matches && (a.matches('input:not([type=checkbox]):not([type=radio]):not([type=button]), textarea, select') || a.isContentEditable));
+}
+
+/* 空格键：光标不在输入框里时，在校对页播放 / 暂停（按钮、列表条目获得焦点时也是，不触发它们的点击） */
+window.addEventListener('keydown', (e) => {
+  if (e.code !== 'Space' || e.ctrlKey || e.altKey || e.metaKey || e.repeat || editing()) return;
+  const m = $('#media');
+  if (!m || !$('#play')) return;
+  e.preventDefault();
+  S.stopAt = null;
+  m.paused ? m.play() : m.pause();
+}, true);
+
+/* ---------- 撤销 ----------
+   每次修改前记下这几条原来的字段，撤销时让服务器改回去，再重新读任务。最多记 UNDO_MAX 步，换任务清空。
+   合并、拆分会重新编号，撤销时连编号一起换回去，所以栈里更早的几步（按编号记的）照样对得上。 */
+const UNDO_MAX = 100;
+const TR_KEYS = ['tr', 'tr_by', 'tr_st', 'tr_why', 'tr_whole', 'tr_src'];
+const snap = (segs, keys) => segs.map((s) => Object.fromEntries([['id', s.id], ...keys.map((k) => [k, s[k] ?? null])]));
+const restore = (items, speakers) => api().restore_fields(S.job.id, items, speakers ?? null);
+function pushUndo(label, fn, sel) {
+  S.undo = S.undo || [];
+  S.undo.push({ label, fn, sel });
+  if (S.undo.length > UNDO_MAX) S.undo.shift();
+  drawUndo();
+}
+function drawUndo() {
+  const b = $('#undo');
+  if (!b) return;
+  const u = S.undo || [];
+  const top = u[u.length - 1];
+  b.disabled = !top;
+  b.title = top ? `撤销：${top.label}（Ctrl+Z）` : '没有可以撤销的修改';
+}
+async function undo() {
+  if (S.undoing) return;
+  const u = (S.undo || []).pop();
+  drawUndo();
+  if (!u) return;
+  S.undoing = true;
+  try {
+    await u.fn();
+    await openJob(S.job.id);
+    if (u.sel != null && S.job.segments.some((s) => s.id === u.sel)) S.sel = u.sel;
+    drawFilters(); drawList(); drawCmp(); drawWave(); drawTrMenu();
+    const r = $(`.row[data-id="${S.sel}"]`);
+    if (r) r.scrollIntoView({ block: 'nearest' });
+    toast(`已撤销：${u.label}`);
+  } finally { S.undoing = false; }
+}
+/* 校对页里光标不在输入框时，Ctrl+Z 撤销上一步修改；在输入框里交给输入框自己的撤销 */
+window.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z' || !$('#undo')) return;
+  if (editing()) return;
+  e.preventDefault();
+  undo();
+});
 
 function drawCmp() {
   const s = current();
   if (!s) { $('#cmp').innerHTML = '<p class="faint small">这份结果没有字幕条目。</p>'; return; }
   drawSub();
   const cands = [];
+  const first = S.job.segments[0] === s, last = S.job.segments[S.job.segments.length - 1] === s;
   const missed = !s.qwen;  // Qwen 没识别出、由其他模型补上的一条
-  const backups = [['mimo', 'MiMo'], ['whisper', 'Whisper'], ['parakeet', 'Parakeet']].filter(([k]) => s[k]);
+  const backups = ((S.cfg && S.cfg.backup_names) || [['mimo', 'MiMo'], ['whisper', 'Whisper'], ['parakeet', 'Parakeet']]).filter(([k]) => s[k]);
   if (s.alt) backups.push(['alt', s.alt_name]);  // 支持多个备用模型之前的旧任务
   const alts = s.alts || [];  // 切块交界处时间对不齐、又听写了一遍的文字，常带着前后句的一部分
   if (backups.length || s.qwen2 || s.moss || missed || alts.length) {
@@ -959,39 +1057,39 @@ function drawCmp() {
     return `<div class="cd${ad ? ' ad' : ''}${alt ? ' alt' : ''}"><span class="who"${alt ? ' title="切块交界处时间没对齐，这个模型把这一段又听写了一遍，常带着前后句的一部分"' : ''}>${esc(who)}</span><span class="txt" lang="${langAttr(s.lang)}">${markDiff(t, other)}</span><button class="btn sm${ad ? ' ghost' : ''}" type="button" data-adopt="${esc(t)}" ${ad ? 'disabled' : ''}>${ad ? '已采用' : '采用'}</button></div>`;
   }).join('');
   $('#cmp').innerHTML = `
-    <div class="cmp-h"><h2>第 ${s.id} 条<span class="stt ${stc(s.status)}"><i class="dot"></i>${TAGS[s.status] || '初稿'}</span></h2>${hasSpeakers() ? speakerBar(s) : ''}</div>
+    <div class="cmp-h"><h2>第 ${s.id} 条<span class="stt ${stc(s.status)}"><i class="dot"></i>${TAGS[s.status] || '初稿'}</span></h2>${speakerBar(s)}</div>
     ${s.why ? `<p class="why${s.status === 'fix' ? ' fix' : ''}">${esc(s.why)}</p>` : ''}
     ${rows ? `<div class="cands">${rows}</div>` : ''}
-    <div class="final"><div class="final-h"><span>最终字幕</span><span id="trupd"></span></div><textarea class="field" id="final" rows="2" lang="${langAttr(s.lang)}" aria-label="最终字幕">${esc(s.text)}</textarea></div>
+    <div class="final"><div class="final-h"><span>最终字幕</span><span class="fh-r"><span id="trupd"></span><button class="btn sm ghost" type="button" id="cutseg" title="在光标处把这一条拆成两条（这句话在这里断开）">${I.split}在光标处拆开</button></span></div><textarea class="field" id="final" rows="2" lang="${langAttr(s.lang)}" aria-label="最终字幕">${esc(s.text)}</textarea></div>
     <div id="cmptr"></div>
-    <div class="tim">
-      ${[['a', '入点'], ['b', '出点']].map(([k, l]) => `<div class="tim-r"><span>${l}</span><input class="field mono" data-tc="${k}" value="${hms(s[k], true)}" aria-label="${l}"><button class="btn sm" type="button" data-nudge="${k}" data-d="-0.1" aria-label="${l}提前 0.1 秒">−0.1</button><button class="btn sm" type="button" data-nudge="${k}" data-d="0.1" aria-label="${l}推后 0.1 秒">+0.1</button><button class="btn sm ghost" type="button" data-here="${k}" title="设为当前播放位置">设为播放位置</button></div>`).join('')}
-    </div>
-    <div class="tim-acts"><span class="dur mono">时长 ${(s.b - s.a).toFixed(2)} 秒</span><button class="btn sm" type="button" id="playseg">${I.play}播放这一条</button>${s.status === 'ask' ? '<button class="btn sm" type="button" id="ok" title="文字没问题，不用改">标为已确认</button>' : ''}<button class="btn sm ghost danger" type="button" id="del">${I.trash}删除这条</button></div>`;
-  $$('[data-adopt]').forEach((b) => { b.onclick = () => setText(b.dataset.adopt); });
-  $('#final').onchange = (e) => setText(e.target.value);
+    <div class="tim-acts"><span class="dur mono" title="出入点在底部时间条上拖方块的左右边缘来改">${hms(s.a, true)} → ${hms(s.b, true)} · ${(s.b - s.a).toFixed(2)} 秒</span><button class="btn sm" type="button" id="playseg">${I.play}播放这一条</button>${s.status !== 'keep' ? '<button class="btn sm" type="button" id="ok" title="文字没问题，不用改">标为已确认</button>' : ''}</div>
+    <div class="tim-acts edit-acts"><button class="btn sm ghost" type="button" id="joinprev" ${first ? 'disabled' : ''} title="和上一条合成一条">${I.merge}并入上一条</button><button class="btn sm ghost" type="button" id="joinnext" ${last ? 'disabled' : ''} title="和下一条合成一条">${I.merge}和下一条合并</button><button class="btn sm ghost danger" type="button" id="del">${I.trash}删除这条</button></div>`;
+  // 处理函数都用画面上的这一条 s，不用 current()：播放、点别的条目以后，保存时选中的可能已经换了
+  $$('[data-adopt]').forEach((b) => { b.onclick = () => setText(b.dataset.adopt, s); });
+  const fin = $('#final');
+  fin.onchange = () => { S.saving = setText(fin.value, s); };
+  const caret = () => { S.caret = { id: s.id, pos: fin.selectionStart, val: fin.value }; };
+  fin.onkeyup = caret; fin.onmouseup = caret; fin.onblur = caret; fin.onselect = caret;
+  $('#cutseg').onclick = () => splitSeg(s);
+  $('#joinprev').onclick = () => { const i = S.job.segments.indexOf(s); if (i > 0) mergeSeg(S.job.segments[i - 1], s); };
+  $('#joinnext').onclick = () => mergeSeg(s, null);
   drawCmpTr();
   const m = $('#media');
-  $$('[data-tc]').forEach((i) => {
-    i.onchange = () => {
-      const t = parseTc(i.value);
-      if (t == null) { toast('时间格式不对，例如 00:01:02,345'); drawCmp(); return; }
-      setTimes(i.dataset.tc, t);
-    };
-  });
-  $$('[data-nudge]').forEach((b) => { b.onclick = () => setTimes(b.dataset.nudge, s[b.dataset.nudge] + Number(b.dataset.d)); });
-  $$('[data-here]').forEach((b) => { b.onclick = () => setTimes(b.dataset.here, m.currentTime); });
   $('#playseg').onclick = () => { m.currentTime = s.a; S.stopAt = s.b; m.play(); };
-  $('#del').onclick = deleteSeg;
-  if ($('#ok')) $('#ok').onclick = confirmSeg;
-  if (!hasSpeakers()) return;
+  $('#del').onclick = () => deleteSeg(s);
+  if ($('#ok')) $('#ok').onclick = () => confirmSeg(s);
   $('#spk').onchange = async (e) => {
+    const before = snap([s], ['speaker']), names = { ...(S.job.speakers || {}) };
     await api().set_speaker(S.job.id, s.id, e.target.value);
+    pushUndo(`第 ${s.id} 条的说话人`, () => restore(before, names), s.id);
     await reloadSpeakers();
+    if (e.target.value === '+' && $('#spkname')) { $('#spkname').focus(); $('#spkname').select(); }  // 新说话人：接着就能改名
   };
   const name = $('#spkname');
   if (name) name.onchange = async (e) => {
+    const before = snap(S.job.segments.filter((x) => x.speaker === s.speaker), ['speaker']), names = { ...(S.job.speakers || {}) };
     await api().rename_speaker(S.job.id, s.speaker, e.target.value);
+    pushUndo(`说话人改名「${names[s.speaker] || ''}」`, () => restore(before, names), s.id);
     await reloadSpeakers();
   };
 }
@@ -1006,7 +1104,7 @@ function drawSub() {
   o.lang = s ? langAttr(s.lang) : '';
   const tr = s && v !== 'orig' && s.tr_st !== 'keep' ? trOf(s) : '';
   t.textContent = tr;
-  t.lang = trAttr();
+  t.lang = trAttr(s);
   o.hidden = v === 'tr' && !!tr;
   t.hidden = !tr;
   box.classList.toggle('tr-top', (S.job.tr_top || 'orig') === 'tr');
@@ -1031,7 +1129,7 @@ function drawCmpTr() {
   const s = current();
   if (!s || !hasTr()) { box.innerHTML = ''; return; }
   const head = trHeadOf(s), st = trState(head === s ? s : head);
-  const label = `译文（${TR_LANG[trLang()]}）`;
+  const label = `译文（${TR_TARGET[trLang()]}）`;
   if (head !== s) {
     box.innerHTML = `<div class="ctr"><div class="ctr-h"><span>${label}</span>${trChip(st)}</div><p class="ctr-note">这句译文没能按条分开，整句写在 <button class="ilink" type="button" id="trgo">第 ${head.id} 条</button>，导出时这句的每条都带上整句译文。</p></div>`;
     $('#trgo').onclick = () => select(head.id, true);
@@ -1042,7 +1140,7 @@ function drawCmpTr() {
   box.innerHTML = `<div class="ctr tr-${st}"><div class="ctr-h"><span>${label}</span>${trChip(st)}${by && st !== 'none' ? `<span class="faint small">${esc(by)}</span>` : ''}<button class="btn sm ghost" type="button" id="trone" ${S.trRunning ? 'disabled' : ''}>${st === 'none' ? '翻译这一句' : '重翻这一句'}</button></div>
     ${why ? `<p class="why tr">${esc(why)}</p>` : ''}
     ${st === 'keep' ? `<p class="ctr-note">这句已经是${TR_LANG[trLang()]}，导出双语时只出一行。要改成别的写法，直接在下面填。</p>` : ''}
-    <textarea class="field trf" id="trfinal" rows="2" lang="${trAttr()}" placeholder="还没有翻译，可以直接填写">${esc(st === 'keep' ? '' : s.tr || '')}</textarea></div>`;
+    <textarea class="field trf" id="trfinal" rows="2" lang="${trAttr(s)}" placeholder="还没有翻译，可以直接填写">${esc(st === 'keep' ? '' : s.tr || '')}</textarea></div>`;
   $('#trfinal').onchange = (e) => saveTr(s.id, e.target.value.trim());
   $('#trone').onclick = () => startTr({ ids: [s.id] });
 }
@@ -1057,38 +1155,70 @@ async function reloadSpeakers() {
   drawList(); drawCmp();
 }
 
-/* 改入点或出点；服务器会把时间夹在前后两条之间，以返回的为准 */
-async function setTimes(k, t, s = current()) {
+/* 改入点或出点；服务器会把时间夹在前后两条之间，以返回的为准。quiet：拖动时由调用的地方统一记撤销、统一重画 */
+async function setTimes(k, t, s = current(), quiet = false) {
   const want = k === 'a' ? [t, s.b] : [s.a, t];
+  const before = snap([s], ['a', 'b']);
   const got = await api().set_times(S.job.id, s.id, want[0], want[1]);
   if (Math.abs(got[k] - t) > 0.0005) toast(k === 'a' ? '入点不能早于上一条的出点，也不能晚于出点' : '出点不能晚于下一条的入点，也不能早于入点');
+  if (!quiet && (got.a !== s.a || got.b !== s.b)) pushUndo(`第 ${s.id} 条的时间`, () => restore(before), s.id);
   s.a = got.a; s.b = got.b;
+  if (quiet) return;
   const m = $('#media');
-  if (m && k === 'a') m.currentTime = s.a;
+  if (m && k === 'a' && m.paused) m.currentTime = s.a;
   drawList(); drawCmp(); drawWave();
 }
 
-async function deleteSeg() {
+async function deleteSeg(s = current()) {
   const segs = S.job.segments;
-  const i = segs.findIndex((x) => x.id === S.sel);
+  const i = segs.indexOf(s);
   if (i < 0) return;
-  const r = await api().delete_segment(S.job.id, S.sel);
+  const r = await api().delete_segment(S.job.id, s.id);
   segs.splice(i, 1);
   S.sel = (segs[i] || segs[i - 1] || {}).id;
   drawFilters(); drawList(); drawCmp(); drawWave();
-  toast(`已删除第 ${r.seg.id} 条`, { label: '撤销', fn: async () => {
-    await api().restore_segment(S.job.id, r.seg, r.index);
-    await openJob(S.job.id);
-    S.sel = r.seg.id;
-    drawFilters(); drawList(); drawCmp(); drawWave();
-  } });
+  pushUndo(`删除第 ${r.seg.id} 条`, () => api().restore_segment(S.job.id, r.seg, r.index), r.seg.id);
+  toast(`已删除第 ${r.seg.id} 条`, { label: '撤销', fn: undo });
 }
 
-async function setText(t) {
-  const s = current();
+/* 把 a 和它的下一条合成一条（b 给了时是确认过的下一条，中途换过就不做） */
+async function mergeSeg(a, b) {
+  await S.saving;  // 先等正在保存的文字存完
+  const segs = S.job.segments, i = segs.indexOf(a);
+  if (i < 0 || i + 1 >= segs.length || (b && segs[i + 1] !== b)) return;
+  const r = await api().merge_segments(S.job.id, a.id);
+  await regrouped(r, `合并第 ${a.id}、${segs[i + 1].id} 条`, a.id);
+}
+
+/* 在最终字幕框的光标处把 s 拆成两条 */
+async function splitSeg(s) {
+  await S.saving;
+  const c = S.caret;
+  if (!c || c.id !== s.id) { toast('先在「最终字幕」里把光标放到要拆开的地方'); $('#final').focus(); return; }
+  if (c.val !== s.text) { toast('文字还没保存，点一下框外面再拆'); return; }
+  const r = await api().split_segment(S.job.id, s.id, c.pos);
+  await regrouped(r, `拆开第 ${s.id} 条`, s.id);
+}
+
+/* 合并、拆开以后：记撤销（连编号一起换回去），重新读任务 */
+async function regrouped(r, label, sel) {
+  if (r.error) { toast(r.error); return; }
+  pushUndo(label, () => api().replace_segments(S.job.id, r.index, r.count, r.old, r.ids), sel);
+  S.caret = null;
+  await openJob(S.job.id);
+  S.sel = r.sel;
+  drawFilters(); drawList(); drawCmp(); drawWave(); drawTrMenu();
+  const row = $(`.row[data-id="${S.sel}"]`);
+  if (row) row.scrollIntoView({ block: 'nearest' });
+}
+
+async function setText(t, s = current()) {
+  if (t === s.text) return;
+  const before = snap([s], ['text', 'status']);
+  pushUndo(`第 ${s.id} 条的文字`, () => restore(before), s.id);
   s.text = t;
   const st = await api().update_text(S.job.id, s.id, t);
-  if (st) s.status = st;  // 存疑的条目改过以后变成已确认
+  if (st) s.status = st;  // 改过以后变成已确认
   drawFilters(); drawList(); drawCmp(); drawWave();
   await refreshCuts();
   const now = current();
@@ -1097,8 +1227,9 @@ async function setText(t) {
   }
 }
 
-async function confirmSeg() {
-  const s = current();
+async function confirmSeg(s = current()) {
+  const before = snap([s], ['status']);
+  pushUndo(`第 ${s.id} 条标为已确认`, () => restore(before), s.id);
   await api().confirm_segment(S.job.id, s.id);
   s.status = 'keep';
   drawFilters(); drawList(); drawCmp(); drawWave();
@@ -1112,6 +1243,7 @@ function select(id, seek) {
   const s = current();
   const m = $('#media');
   if (seek && m) m.currentTime = s.a;
+  if (s && (s.a < windowStart() || s.b > windowStart() + SPAN)) S.w0 = Math.max(0, s.a - 8);  // 选中的条目不在时间条里才挪
   $$('#list .row.sel').forEach((r) => r.classList.remove('sel'));
   const now = $(`.row[data-id="${id}"]`);
   if (now) now.classList.add('sel');
@@ -1127,10 +1259,51 @@ function step(d) {
   if (n) select(n.id, true);
 }
 
+/* 底部时间条显示 SPAN 秒。起点 S.w0 只在选中的条目或播放位置跑出去时才挪（以前跟着选中的条目走，
+   拖完一个边缘、点一下方块整条就跳，播放时光标不换句又会跑出时间条） */
 const SPAN = 32;
 function windowStart() {
-  const s = current();
-  return Math.max(0, (s ? s.a : 0) - 8);
+  if (S.w0 == null) { const s = current(); S.w0 = Math.max(0, (s ? s.a : 0) - 8); }
+  return S.w0;
+}
+/* 播放位置跑出时间条时翻一页（左边留 back 秒），返回挪没挪 */
+function follow(t, back = 2) {
+  const w0 = windowStart();
+  if (t >= w0 && t <= w0 + SPAN - 1) return false;
+  S.w0 = Math.max(0, t - back);
+  return true;
+}
+
+/* 进度条：在 el 上点击或拖动跳到那个时间（at 把 0–1 的横向位置换成秒）。拖动时只跳播放位置，松手选中那里的条目 */
+function scrubber(el, at) {
+  el.onpointerdown = (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const m = $('#media');
+    if (!m) return;
+    const r = el.getBoundingClientRect();
+    const seek = (ev) => {
+      const t = Math.min(total(), Math.max(0, at(Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)))));
+      m.currentTime = t;
+      $('#clock').textContent = hms(t, true);
+      moveHead(t);
+      return t;
+    };
+    S.scrub = true;
+    el.setPointerCapture(e.pointerId);
+    let t = seek(e);
+    el.onpointermove = (ev) => { t = seek(ev); };
+    el.onpointerup = el.onpointercancel = () => {
+      el.onpointermove = el.onpointerup = el.onpointercancel = null;
+      S.scrub = false;
+      // 选中那里的条目；落在两条之间的空隙时选最近的一条，免得左边和视频上还是很远的那条
+      const gap = (x) => (t < x.a ? x.a - t : t >= x.b ? t - x.b : 0);
+      const hit = S.job.segments.reduce((a, x) => (!a || gap(x) < gap(a) ? x : a), null);
+      follow(t, 8);
+      if (hit && hit.id !== S.sel && !editing()) select(hit.id, false);
+      drawWave();
+    };
+  };
 }
 
 function drawWave() {
@@ -1156,15 +1329,22 @@ function drawWave() {
   const vis = S.job.segments.filter((x) => x.b > t0 && x.a < t0 + SPAN);
   $('#ws').innerHTML = vis.map((x) => `<button type="button" class="blk ${stc(x.status)}${x.id === S.sel ? ' sel' : ''}" style="left:${(x.a - t0) / SPAN * 100}%;width:${(x.b - x.a) / SPAN * 100}%" data-b="${x.id}" aria-label="跳到第 ${x.id} 条" title="${esc(x.text)}">${x.id}<i class="eg l" title="拖动改入点"></i><i class="eg r" title="拖动改出点"></i></button>`).join('') + '<span class="head" id="head"></span>';
   $$('[data-b]').forEach((b) => { b.onclick = () => select(+b.dataset.b, true); });
+  $('#ws').onclick = (e) => {  // 点方块之间的空白：跳到那个时间
+    if (e.target.id !== 'ws') return;
+    const r = e.currentTarget.getBoundingClientRect(), m = $('#media');
+    if (m) m.currentTime = windowStart() + (e.clientX - r.left) / r.width * SPAN;
+    moveHead();
+  };
   bindEdges();
   // 总览：整段录音里已修正和存疑的位置，加一个框标出下面波形显示的范围
   const T = total();
   $('#ov').innerHTML = S.job.segments.filter((x) => x.status === 'ask' || x.status === 'fix').map((x) => `<i class="${stc(x.status)}" style="left:${x.a / T * 100}%;width:${(x.b - x.a) / T * 100}%"></i>`).join('')
-    + `<span class="vw" style="left:${t0 / T * 100}%;width:${Math.min(100, SPAN / T * 100)}%"></span>`;
+    + `<span class="vw" style="left:${t0 / T * 100}%;width:${Math.min(100, SPAN / T * 100)}%"></span><span class="ph" id="ovh"></span>`;
   moveHead();
 }
 
-/* 拖时间条的左右边缘改入点、出点：拖动时只挪方块，松手再保存 */
+/* 拖时间条的左右边缘改入点、出点：拖动时只挪方块（暂停时视频跟着跳到那一帧），松手再保存。
+   和相邻一条首尾相连时交界处一起移动，一次撤销两条一起改回去。 */
 function bindEdges() {
   $$('#ws .eg').forEach((h) => {
     h.onclick = (e) => e.stopPropagation();  // 拖完松手不算点击方块
@@ -1182,37 +1362,67 @@ function bindEdges() {
       const mblk = mate && $(`#ws [data-b="${mate.id}"]`);
       const box = $('#ws').getBoundingClientRect(), t0 = windowStart();
       const place = (el, a, b) => { el.style.left = (a - t0) / SPAN * 100 + '%'; el.style.width = (b - a) / SPAN * 100 + '%'; };
+      const m = $('#media'), wasPaused = !m || m.paused;
       let t = s[k];
       h.setPointerCapture(e.pointerId);
+      blk.classList.add('drag');
+      S.scrub = true;
       h.onpointermove = (ev) => {
         t = Math.min(hi, Math.max(lo, t0 + (ev.clientX - box.left) / box.width * SPAN));
         place(blk, k === 'a' ? t : s.a, k === 'b' ? t : s.b);
         if (mblk) place(mblk, mk === 'a' ? t : mate.a, mk === 'b' ? t : mate.b);
+        $('#clock').textContent = hms(t, true);
+        if (m && wasPaused) { m.currentTime = t; moveHead(t); }
       };
       h.onpointerup = h.onpointercancel = async () => {
         h.onpointermove = h.onpointerup = h.onpointercancel = null;
-        if (Math.abs(t - s[k]) < 0.005) return;
+        blk.classList.remove('drag');
+        S.scrub = false;
+        if (Math.abs(t - s[k]) < 0.005) { drawWave(); return; }
         t = Math.round(t * 1000) / 1000;
-        S.sel = s.id;
-        // 先让出位置的那条先改，免得服务器按旧的相邻时间把另一条夹住
-        const shrink = (k === 'a') === (t > s.a);
-        if (mate && !shrink) await setTimes(mk, t, mate);
-        await setTimes(k, t, s);
-        if (mate && shrink) await setTimes(mk, t, mate);
+        const before = snap(mate ? [s, mate] : [s], ['a', 'b']);
+        // 先改让出位置的那条，免得服务器按旧的相邻时间把另一条夹住：
+        // 拖入点往右、拖出点往左是这条变短（先改这条），反过来是相邻那条变短（先改那条）
+        const shrink = k === 'a' ? t > s.a : t < s.b;
+        if (mate && !shrink) await setTimes(mk, t, mate, true);
+        await setTimes(k, t, s, true);
+        if (mate && shrink) await setTimes(mk, t, mate, true);
+        pushUndo(`第 ${s.id} 条的${k === 'a' ? '入点' : '出点'}`, () => restore(before), s.id);
+        if (S.sel !== s.id) select(s.id, false);
+        drawList(); drawCmp(); drawWave();
       };
     };
   });
 }
 
-function moveHead() {
+/* 播放位置：时间条上的红线和总览条上的红线（t 不给时用视频的当前时间） */
+function moveHead(t) {
   const h = $('#head'), m = $('#media');
   if (!h || !m) return;
-  const p = (m.currentTime - windowStart()) / SPAN * 100;
+  if (t == null) t = m.currentTime;
+  const p = (t - windowStart()) / SPAN * 100;
   h.style.left = p + '%';
   h.style.display = p < 0 || p > 100 ? 'none' : '';
+  const o = $('#ovh');
+  if (o) o.style.left = Math.min(100, t / total() * 100) + '%';
 }
 
 /* ---------- 历史 ---------- */
+/* 历史页改了任务名以后，问要不要把源文件（用户自己的视频或音频）也改成这个名字 */
+async function askRenameSource(j, r) {
+  const from = fileName(r.source), to = fileName(r.src_to);
+  const dir = r.source.replace(/[\\/][^\\/]*$/, '');
+  if (!confirm(`任务已改名。要不要把源文件也改成同样的名字？\n\n${from}\n→ ${to}\n\n位置：${dir}\n剪辑软件里用到这个文件的工程会找不到它，要重新链接。`)) {
+    toast('已改名，源文件名没有改；之后导出的字幕用新名字');
+    return;
+  }
+  const out = await api().rename_source(j.id);
+  if (out.error) { toast(out.error); return; }
+  j.source = out.source;
+  if (S.job && S.job.id === j.id) S.job.source = out.source;
+  toast(`已改名，源文件也改成了「${to}」`);
+}
+
 async function renderHistory() {
   const jobs = S.history = await api().jobs();
   if (!jobs.length) {
@@ -1236,27 +1446,31 @@ function drawHistory() {
   $('#hn').textContent = q ? `${rows.length} / ${S.history.length} 个` : `${S.history.length} 个`;
   const live = S.status && S.status.running && S.status.current ? S.status.current.id : null;
   const chips = (j) => [LANGS[j.lang], j.compare && '对照', j.opt && 'AI 优化', j.speakers && '说话人'].filter(Boolean).map((t) => `<span class="chip">${t}</span>`).join('');
+  // 操作区每行同样的四个格位（主操作 | 导出 | 重新转写、实时页查看上下叠放 | 文件夹、删除），缺的按钮留空位，
+  // 不然各行按钮多少不同，整列对不齐（2026-12-03 用户反馈）
   const acts = (j) => {
-    if (j.id === live) return '<span class="undone">正在转写</span>';
+    const icons = `<div class="h-a4"><button class="btn sm ghost" type="button" data-reveal="${esc(j.source)}" title="在资源管理器里显示源文件" aria-label="打开源文件所在文件夹">${I.folder}</button>
+      <button class="btn sm ghost danger" type="button" data-del="${j.id}" title="删除这条记录" aria-label="删除这条记录">${I.trash}</button></div>`;
+    if (j.id === live) return '<div class="h-a1"><span class="undone">正在转写</span></div><div></div><div></div><div></div>';
     const usable = j.done && j.count > 0 || !j.params && j.count > 0;  // 没做完、能接着跑的不打开校对，免得改了又被覆盖
     const resumable = !j.done && j.params;
-    return `${resumable ? `<button class="btn sm solid" type="button" data-resume="${j.id}" title="已经跑完的模型不重跑，从停下的那一步开始">继续转写</button>` : ''}
-      ${usable ? `<button class="btn sm" type="button" data-open="${j.id}">打开校对</button>${exportMenu(j.id)}` : ''}
-      <button class="btn sm ghost" type="button" data-again="${j.id}" title="用同一个源文件重新转写，可以先改设置">重新转写</button>
-      <button class="btn sm ghost" type="button" data-reveal="${esc(j.source)}" title="在资源管理器里显示源文件" aria-label="打开源文件所在文件夹">${I.folder}</button>
-      <button class="btn sm ghost danger" type="button" data-del="${j.id}" title="删除这条记录" aria-label="删除这条记录">${I.trash}</button>`;
+    return `<div class="h-a1">${resumable ? `<button class="btn sm solid" type="button" data-resume="${j.id}" title="已经跑完的模型不重跑，从停下的那一步开始">继续转写</button>` : usable ? `<button class="btn sm" type="button" data-open="${j.id}">打开校对</button>` : ''}</div>
+      <div class="h-a2">${usable ? exportMenu(j.id) : ''}</div>
+      <div class="h-a3"><button class="btn sm ghost" type="button" data-again="${j.id}" title="用同一个源文件重新转写，可以先改设置">重新转写</button>${j.live && j.done ? `<button class="btn sm ghost" type="button" data-liveview="${j.id}" title="回到实时页看这次的文字稿、纪要要点和导图，以及当时的背景信息和词库">实时页查看</button>` : ''}</div>
+      ${icons}`;
   };
-  $('#hlist').innerHTML = `<div class="h-row h-head"><span>文件</span><span>识别时间</span><span>时长</span><span>处理</span><span>条目</span><span></span></div>`
+  $('#hlist').innerHTML = `<div class="h-row h-head"><span>文件</span><span class="h-when">识别时间</span><span class="h-dur">时长</span><span class="h-chips">处理</span><span class="h-count">条目</span><span></span></div>`
     + rows.map((j) => `<div class="h-row${S.job && S.job.id === j.id ? ' cur' : ''}">
-      <div class="h-name"><b title="${esc(j.name)}">${esc(j.name)}</b><span title="${esc(j.source)}">${esc(j.source)}</span></div>
+      <div class="h-name"><div class="h-title"><b title="${esc(j.name)}">${esc(j.name)}</b>${j.id === live ? '' : `<button class="btn sm ghost h-ren" type="button" data-ren="${j.id}" title="改名（导出字幕的文件名也跟着变，实时转写的录音文件一起改名）" aria-label="改名">${I.pen}</button>`}</div><span title="${esc(j.source)}">${esc(j.source)}</span></div>
       <span class="h-when mono small dim">${when(j.created)}</span>
       <span class="h-dur mono small dim">${hms(j.duration)}</span>
       <div class="h-chips">${chips(j)}</div>
-      <div class="h-count">${j.done || j.id === live ? `<span>${j.count} 条</span>` : `<span class="undone" title="${esc(j.error || '')}">${{ stopped: '已取消，没有做完', failed: '出错，没有做完', running: '中途被关掉，没有做完' }[j.state] || '没有做完'}</span>`}${j.ask ? `<span class="a st-ask"><i class="dot"></i>存疑 ${j.ask}</span>` : ''}${j.fix ? `<span class="f st-fix"><i class="dot"></i>已修正 ${j.fix}</span>` : ''}</div>
+      <div class="h-count">${j.done || j.id === live ? `<span>${j.count} 条</span>` : `<span class="undone" title="${esc(j.error || '')}">${{ stopped: '已取消，没有做完', failed: '出错，没有做完', running: '中途被关掉，没有做完' }[j.state] || '没有做完'}</span>`}${j.ask ? `<span class="a st-ask"><i class="dot"></i>存疑 ${j.ask}</span>` : ''}${j.fix ? `<span class="f st-fix"><i class="dot"></i>已修正 ${j.fix}</span>` : ''}${usageChip(j.usage)}</div>
       <div class="h-acts">${acts(j)}</div>
     </div>`).join('')
     + (rows.length ? '' : '<p class="none-hit" style="padding:28px 32px">没有文件名包含这个词的记录。</p>');
   $$('[data-open]').forEach((b) => { b.onclick = async () => { await openJob(b.dataset.open); S.flt = 'all'; location.hash = '#review'; }; });
+  $$('[data-liveview]').forEach((b) => { b.onclick = () => liveView(b.dataset.liveview); });
   $$('[data-reveal]').forEach((b) => { b.onclick = async () => { const r = await api().reveal(b.dataset.reveal); if (r && r.error) toast(r.error); }; });
   $$('[data-resume]').forEach((b) => {
     b.onclick = async () => {
@@ -1278,6 +1492,38 @@ function drawHistory() {
       S.files = got;
       location.hash = '#new';
       toast('已放进新建页，确认设置后点开始');
+    };
+  });
+  // 改名：名字变成输入框，回车或点别处保存，Esc 取消；扩展名不用改
+  $$('[data-ren]').forEach((b) => {
+    b.onclick = () => {
+      const j = S.history.find((x) => x.id === b.dataset.ren);
+      const box = b.closest('.h-title');
+      const dot = j.name.lastIndexOf('.');
+      const stem = dot > 0 ? j.name.slice(0, dot) : j.name;
+      box.innerHTML = `<input class="field h-renin" value="${esc(stem)}" aria-label="新名字">`;
+      const inp = box.querySelector('input');
+      inp.focus();
+      inp.select();
+      let done = false;
+      const finish = async (save) => {
+        if (done) return;
+        done = true;
+        const v = inp.value.trim();
+        if (save && v && v !== stem) {
+          const r = await api().rename_job(j.id, v);
+          if (r.error) toast(r.error);
+          else {
+            j.name = r.name;
+            if (S.job && S.job.id === j.id) S.job.name = r.name;
+            if (r.src_to) await askRenameSource(j, r);
+            else toast('已改名，之后导出的字幕用新名字');
+          }
+        }
+        drawHistory();
+      };
+      inp.onkeydown = (e) => { if (e.key === 'Enter') finish(true); else if (e.key === 'Escape') finish(false); };
+      inp.onblur = () => finish(true);
     };
   });
   // 删除要点两次：第一次按钮变红提示，4 秒内再点才删
@@ -1310,81 +1556,62 @@ async function renderSettings() {
   const fetchRow = (m) => m.installed ? '' : `<div class="mget" data-get="${m.name}"><select class="field" data-src="${m.name}" aria-label="${esc(m.label)} 下载来源">${srcs.map((s) => `<option value="${s.key}" ${s.key === (S.src || 'hf') ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select><button class="btn" type="button" data-dl="${m.name}" data-label="下载（${bytes(m.size)}）">下载（${bytes(m.size)}）</button><span class="dlst" data-dlst="${m.name}"></span></div>`;
   const LANG = { zh: '中文', ja: '日语' };
   const files = (m) => m.files.map((f) => `<div class="mrow"><span>${m.files.length > 1 ? esc(f.key.replace(/^\w+_/, '')) : '文件'}</span><input class="field mono" data-cfg="${f.key}" value="${esc(f.path)}" aria-label="${esc(m.label)} 路径"><span class="ok${f.ok ? '' : ' bad'}">${f.ok ? '就绪' : '找不到文件'}</span></div>`).join('');
-  const card = (m) => `<div class="mcard"><div class="mhead"><b>${esc(m.label)}</b><span class="state${m.installed ? '' : ' no'}"><i></i>${m.installed ? '已安装' : '未安装'}</span></div><p class="desc">${esc(m.desc)}</p>${fetchRow(m)}${m.role === 'backup' ? `<div class="muse">${m.langs.map((l) => `<label class="check"><input type="checkbox" data-bk="${m.name}" data-lang="${l}" ${m.use.includes(l) ? 'checked' : ''}><span>用于${LANG[l]}</span></label>`).join('')}${m.installed ? '' : '<span class="faint">未安装时不会使用</span>'}</div>` : ''}${files(m)}</div>`;
+  // 云端转写不用下载：显示密钥框（和同一家服务商的校对接口共用密钥）
+  const cloudRow = (m) => `<div class="key"><input class="field mono" type="password" autocomplete="off" style="flex:1;min-width:220px" data-ckey="${m.name}" placeholder="${m.installed ? '已保存，粘贴新密钥可替换' : '粘贴 API 密钥'}" aria-label="${esc(m.label)} 的 API 密钥"><button class="btn" type="button" data-csave="${m.name}">保存</button>${m.installed ? `<button class="btn ghost danger" type="button" data-cdel="${m.name}">删除密钥</button>` : ''}</div>`;
+  const card = (m) => `<div class="mcard"><div class="mhead"><b>${esc(m.label)}</b><span class="state${m.installed ? '' : ' no'}"><i></i>${m.cloud ? (m.installed ? '已填密钥' : '还没填密钥') : m.installed ? '已安装' : '未安装'}</span></div><p class="desc">${esc(m.desc)}</p>${m.cloud ? cloudRow(m) + `<p><button class="gd-help" type="button" data-guide="cloud:${m.provider}">怎么获取 ${esc(m.short)} 的密钥？</button></p>` : fetchRow(m)}${m.role === 'backup' ? `<div class="muse">${m.langs.map((l) => `<label class="check"><input type="checkbox" data-bk="${m.name}" data-lang="${l}" ${m.use.includes(l) ? 'checked' : ''}><span>用于${LANG[l]}</span></label>`).join('')}${m.installed ? '' : `<span class="faint">${m.cloud ? '没填密钥时不会使用' : '未安装时不会使用'}</span>`}</div>` : ''}${m.cloud ? '' : files(m)}</div>`;
   const group = (role) => ms.filter((m) => m.role === role).map(card).join('');
   view.innerHTML = `
   <main class="s-grid">
-    <nav class="s-nav" aria-label="设置分类"><a href="#settings" data-j="api">校对 AI</a><a href="#settings" data-j="trs">翻译</a><a href="#settings" data-j="models">本地模型</a><a href="#settings" data-j="runtime">运行环境</a><a href="#settings" data-j="terms">校对术语</a></nav>
+    <nav class="s-nav" aria-label="设置分类"><a href="#settings" data-j="api">API 接口</a><a href="#settings" data-j="trs">翻译</a><a href="#settings" data-j="models">本地模型</a><a href="#settings" data-j="runtime">运行环境</a><a href="#settings" data-j="terms">校对术语</a></nav>
     <div class="s-main" id="smain">
       <section class="sec" id="api">
-        <div><h2>校对 AI</h2><p class="desc">开启 AI 精度优化时用来写大纲和逐句校对。只发送识别出的文字，音视频不会上传。</p></div>
+        <div><h2>API 接口</h2><p class="desc">各家服务商的接口和密钥都存在这里：大模型接口和免费大模型用来做 AI 校对、翻译和实时的 AI（只发送文字），云端转写会上传音频。加过的接口在校对、实时页、校对页翻译的选择框里都能选：比如加一个便宜快的 DeepSeek 做日常校对和翻译，再加一个更强的 Gemini 留给要求高的地方。</p></div>
         <div class="stack">
-          <div class="lab"><span>校对方式</span><div class="seg" role="group" aria-label="校对方式">
-            <button type="button" class="${agentMode() ? '' : 'on'}" data-pm="api">服务商接口（API 密钥）</button><button type="button" class="${agentMode() ? 'on' : ''}" data-pm="agent">复制给 Agent（订阅制）</button>
-          </div></div>
-          ${agentMode() ? `<p class="desc">适合已经订阅了 Claude、ChatGPT、Gemini 等、但没有 API 密钥的情况。跑到 AI 精度优化时转写会暂停，进度页给出提示词：复制给 Agent，等它回复完，把回复整段粘贴回来，程序会自动识别。每个文件要复制粘贴两次（先写大纲，再逐句校对），也可以跳过其中一步。</p>` : `
-          <div class="two">
-            <label class="lab"><span>服务商</span><select class="field" id="prov">${c.providers.map((p) => `<option value="${p.key}" ${p.key === c.proof_provider ? 'selected' : ''}>${esc(p.label)}${p.has_key ? '（已保存密钥）' : ''}</option>`).join('')}</select></label>
-            <label class="lab"><span>接口地址（OpenAI 兼容格式）</span><input class="field mono" data-cfg="proof_url" value="${esc(c.proof_url)}" placeholder="https://…/v1"></label>
-          </div>
-          <div class="lab"><span>API 密钥</span>
-            <div class="key">
-              <input class="field mono" id="key" type="password" autocomplete="off" style="flex:1;min-width:220px" placeholder="${c.has_key ? '已保存，粘贴新密钥可替换' : '粘贴 API 密钥'}" aria-label="API 密钥">
-              <button class="btn" type="button" id="ksave">保存</button>
-              ${c.has_key ? '<button class="btn ghost danger" type="button" id="kdel">删除</button>' : ''}
-            </div>
-          </div>
-          <p class="lock">${I.lock}<span>${c.has_key ? '密钥已用 Windows DPAPI 加密保存，只有当前 Windows 账户能解开。每个服务商的密钥分开保存。' : '保存后用 Windows DPAPI 加密，只有当前 Windows 账户能解开。'}</span></p>
-          <div class="lab"><span>模型</span>
-            <div class="key"><select class="field mono" id="pmodel" style="flex:1;min-width:220px" ${c.has_key ? '' : 'disabled'}><option>${c.has_key ? '正在获取模型列表…' : '保存密钥后从接口获取'}</option></select><button class="btn" type="button" id="mrefresh" ${c.has_key ? '' : 'disabled'}>刷新列表</button></div>
-            <span class="faint small" id="mstat"></span>
-          </div>`}
+          <label class="lab"><span>文件转写的 AI 校对用（开启 AI 精度优化时写大纲和逐句校对）</span><select class="field" id="peng">${engOpts(c.choices.filter((x) => x.kind !== 'mt'), c.proof_engine)}</select></label>
+          ${agentMode() ? '<p class="desc">复制给 Agent：适合订阅了 Claude、ChatGPT、Gemini 等、但没有 API 密钥的情况。跑到 AI 精度优化时转写会暂停，进度页给出提示词：复制给 Agent，等它回复完，把回复整段粘贴回来。每个文件要复制粘贴两次（先写大纲，再逐句校对），也可以跳过其中一步。实时转写等不及粘贴，用不了这种方式。</p>' : ''}
+          <div class="gd-h3"><h3>服务商接口</h3><button class="gd-help" type="button" data-guide="proof">怎么获取密钥？各地区推荐哪家</button></div>
+          <div class="apis">${c.apis.map(apiCard).join('')}${S.apiDraft ? apiDraftCard() : ''}</div>
+          <div><button class="btn" type="button" id="apiadd">＋ 添加接口</button> <span class="faint small">填接口地址会自动认出是哪家；同一家服务商的几个接口（比如两个模型）共用一个密钥。</span></div>
+          <div class="gd-h3"><h3>免费大模型</h3><button class="gd-help" type="button" data-guide="free">怎么获取密钥？</button></div>
+          <p class="desc">硅基流动、智谱都有免费的小模型，注册拿 API 密钥，中国大陆能直接用。不认识游戏名、店名这类专有名词，适合要求不高、量大的地方。</p>
+          ${c.free_llm.map((f) => `<div class="lab"><span>${esc(f.label)} · ${esc(f.model)} <button class="gd-help" type="button" data-guide="free:${f.key}">怎么获取密钥？</button></span><div class="key">
+            <input class="field mono" type="password" autocomplete="off" style="flex:1;min-width:220px" data-freekey="${f.key}" placeholder="${f.has_key ? '已保存，粘贴新密钥可替换' : '粘贴 API 密钥'}" aria-label="${esc(f.label)} 的 API 密钥">
+            <button class="btn" type="button" data-freesave="${f.key}">保存</button>${f.has_key ? `<button class="btn ghost danger" type="button" data-freedel="${f.key}">删除</button>` : ''}</div></div>`).join('')}
+          <div class="gd-h3" id="cloud"><h3>云端转写</h3><button class="gd-help" type="button" data-guide="cloud">怎么获取密钥？各地区推荐哪家</button></div><p class="desc">文件转写时当作备用模型用：开启多模型对照时，勾选的云端模型和本机模型一起识别，不占显卡。实时页也可以把它们选作识别引擎。音频会上传到对应的服务商，按音频时长或用量收费，花费记在历史页。和同一家服务商的接口共用一个密钥。</p>${ms.filter((m) => m.cloud).map(card).join('')}
+          <p class="lock">${I.lock}<span>密钥都用 Windows DPAPI 加密保存，只有当前 Windows 账户能解开。</span></p>
         </div>
       </section>
       <section class="sec" id="trs">
-        <div><h2>翻译</h2><p class="desc">在校对页把字幕翻成中文或日语（只做中译日、日译中），对照修改后导出双语字幕。这里选默认的翻译方式，校对页也可以临时换。</p></div>
+        <div><h2>翻译</h2><p class="desc">在校对页把字幕翻成中文、日语，或中日互译（日语句子翻成中文、中文句子翻成日语，每条都有双语），对照修改后导出双语字幕。这里选默认的翻译方式，校对页也可以临时换。</p></div>
         <div class="stack">
-          <div class="lab"><span>翻译方式</span><div class="seg" role="group" aria-label="翻译方式">
-            ${[['proof', '沿用校对 AI'], ['llm', '免费大模型'], ['google', '谷歌翻译'], ['baidu', '百度翻译']].map(([k, l]) => `<button type="button" class="${(c.tr_engine || 'proof') === k ? 'on' : ''}" data-tre="${k}">${l}</button>`).join('')}
-          </div></div>
-          <p class="desc">${esc(TR_DESC[c.tr_engine || 'proof']())}</p>
-          ${(c.tr_engine || 'proof') === 'baidu' ? `
-          <div class="lab"><span>百度翻译开放平台（fanyi-api.baidu.com）的 APP ID 和密钥</span>
+          <label class="lab"><span>默认翻译方式</span><select class="field" id="treng">${engOpts([{ id: 'proof', label: `跟着校对 AI（现在是 ${proofName()}）`, ok: true }].concat(c.choices), c.tr_engine === 'llm' ? 'free:' + (c.tr_llm_provider || 'siliconflow') : (c.tr_engine || 'proof'))}</select></label>
+          <p class="desc">AI（服务商接口、免费大模型、Agent）会沿用这次转写的大纲、词库和文件名，人名和术语前后一致，并按拆好的条数分段。谷歌、微软、百度不看上下文、不认词库：词库里的词会原样保留在译文里，没保住的标成存疑。</p>
+          <div class="lab"><span class="lab-row">微软翻译（Azure AI Translator）的密钥和区域<button class="gd-help" type="button" data-guide="mt:microsoft">怎么获取密钥？</button></span>
+            <div class="key">
+              <input class="field mono" id="msid" type="password" autocomplete="off" style="flex:2;min-width:200px" placeholder="${c.has_ms_key ? '已保存，填新的可替换' : '密钥'}" aria-label="微软翻译密钥">
+              <input class="field mono" id="msreg" autocomplete="off" style="flex:1;min-width:110px" placeholder="区域，如 eastasia" aria-label="区域">
+              <button class="btn" type="button" id="mssave">保存</button>${c.has_ms_key ? '<button class="btn ghost danger" type="button" id="msdel">删除</button>' : ''}
+            </div>
+            <span class="faint small">免费档每月 200 万字符。密钥和区域都在 Azure 门户里翻译资源的「密钥和终结点」页。</span>
+          </div>
+          <div class="lab"><span class="lab-row">百度翻译开放平台的 APP ID 和密钥<button class="gd-help" type="button" data-guide="mt:baidu">怎么获取密钥？</button></span>
             <div class="key">
               <input class="field mono" id="trid" autocomplete="off" style="flex:1;min-width:160px" placeholder="${c.has_tr_key ? '已保存，填新的可替换' : 'APP ID'}" aria-label="APP ID">
               <input class="field mono" id="trsec" type="password" autocomplete="off" style="flex:1;min-width:160px" placeholder="密钥" aria-label="密钥">
               <button class="btn" type="button" id="trksave">保存</button>
               ${c.has_tr_key ? '<button class="btn ghost danger" type="button" id="trkdel">删除</button>' : ''}
             </div>
+            <span class="faint small">APP ID 和密钥在「管理控制台 → 开发者信息」页（「API Key 管理」页的 Key 用不上），还要开通「通用文本翻译」。</span>
           </div>
-          <p class="lock">${I.lock}<span>${c.has_tr_key ? 'APP ID 和密钥已用 Windows DPAPI 加密保存，只有当前 Windows 账户能解开。' : '保存后用 Windows DPAPI 加密，只有当前 Windows 账户能解开。'}在控制台开通「通用文本翻译」后能拿到 APP ID 和密钥。</span></p>` : ''}
-          ${(c.tr_engine || 'proof') === 'llm' ? (() => {
-    const f = freeLlm();
-    return `
-          <div class="two">
-            <label class="lab"><span>服务商</span><select class="field" id="llmprov">${c.free_llm.map((x) => `<option value="${x.key}" ${x.key === f.key ? 'selected' : ''}>${esc(x.label)}${x.has_key ? '（已保存密钥）' : ''}</option>`).join('')}</select></label>
-            <label class="lab"><span>模型（留空用默认的 ${esc(f.model)}）</span><input class="field mono" id="llmmodel" list="llmlist" value="${esc(c.tr_llm_model || '')}" placeholder="${esc(f.model)}"><datalist id="llmlist"></datalist></label>
-          </div>
-          <div class="lab"><span>${esc(f.label)} 的 API 密钥（和校对 AI 选同一家时共用）</span>
-            <div class="key">
-              <input class="field mono" id="llmkey" type="password" autocomplete="off" style="flex:1;min-width:220px" placeholder="${f.has_key ? '已保存，粘贴新密钥可替换' : '粘贴 API 密钥'}" aria-label="API 密钥">
-              <button class="btn" type="button" id="llmksave">保存</button>
-              ${f.has_key ? '<button class="btn ghost danger" type="button" id="llmkdel">删除</button><button class="btn ghost" type="button" id="llmlistbtn">获取模型列表</button>' : ''}
-            </div>
-            <span class="faint small" id="llmstat"></span>
-          </div>
-          <p class="lock">${I.lock}<span>密钥用 Windows DPAPI 加密保存。免费模型的名字和额度常有变化，以服务商控制台标着「免费」的为准；拿不准就点「获取模型列表」挑一个。</span></p>`;
-  })() : ''}
-          ${['google', 'baidu'].includes(c.tr_engine) ? '<p class="faint small">谷歌、百度不看上下文、不认词库：词库里的词会原样保留在译文里，没保住的标成存疑。校对 AI 和免费大模型会沿用大纲和词库，人名和术语更一致。</p>' : ''}
         </div>
       </section>
       <section class="sec" id="models">
-        <div><h2>本地模型</h2><p class="desc">Qwen 是主识别模型。开启多模型对照时，勾选的备用模型各识别一遍，校对页逐句列出；同时开启 AI 精度优化，校对 AI 会按多数一致来校对。备用模型越多越准，也越慢。改了路径后重新打开这一页检查。</p></div>
+        <div><h2>本地模型</h2><p class="desc">Qwen 是主识别模型。开启多模型对照时，勾选的备用模型各识别一遍，校对页逐句列出；同时开启 AI 精度优化，校对 AI 会按多数一致来校对。备用模型越多越准，也越慢。改了路径后重新打开这一页检查。云端转写在「API 接口」里填密钥。</p></div>
         <div class="stack">
           <h3>必装</h3>${group('main')}
           <h3>区分说话人</h3>${group('diarize')}
           <h3>轻量模式</h3>${group('light')}
-          <h3>备用模型</h3>${group('backup')}
+          <h3>备用模型</h3>${ms.filter((m) => m.role === 'backup' && !m.cloud).map(card).join('')}
         </div>
       </section>
       <section class="sec" id="runtime">
@@ -1422,6 +1649,15 @@ async function renderSettings() {
   $$('[data-cfg]').forEach((i) => { i.onchange = async () => { await api().save_config({ [i.dataset.cfg]: i.value }); toast('已保存'); }; });
   $$('[data-src]').forEach((s) => { s.onchange = () => { S.src = s.value; }; });
   watchDownloads();
+  $$('[data-csave]').forEach((b) => { b.onclick = async () => {
+    const r = await api().cloud_key(b.dataset.csave, $(`[data-ckey="${b.dataset.csave}"]`).value.trim());
+    if (r.error) return toast(r.error);
+    toast('密钥已加密保存'); S.cfg = await api().config(); goto('cloud');
+  }; });
+  $$('[data-cdel]').forEach((b) => { b.onclick = async () => {
+    if (!confirm('这个密钥和同一家服务商的校对接口共用，删掉后那边也会用不了；很多服务商的密钥只显示一次。确定删除吗？')) return;
+    await api().cloud_key_delete(b.dataset.cdel); toast('已删除'); S.cfg = await api().config(); goto('cloud');
+  }; });
   $$('[data-bk]').forEach((i) => { i.onchange = async () => { await api().set_backup(i.dataset.bk, i.dataset.lang, i.checked); S.cfg = await api().config(); }; });
   $('#bench').onclick = async () => {
     const r = await api().bench_start();
@@ -1437,72 +1673,128 @@ async function renderSettings() {
       + `<p style="margin-top:8px">按现在的设置会用：<b>${esc(r.chosen)}</b></p>`;
   };
   $$('[data-back]').forEach((b) => { b.onclick = async () => { await api().save_config({ gpu_backend: b.dataset.back }); showSys(b.dataset.back); renderSettings(); }; });
-  $$('[data-pm]').forEach((b) => { b.onclick = async () => { await api().save_config({ proof_mode: b.dataset.pm }); renderSettings(); }; });
-  $$('[data-tre]').forEach((b) => { b.onclick = async () => { await api().save_config({ tr_engine: b.dataset.tre }); S.trEngine = null; await renderSettings(); $('#trs').scrollIntoView(); }; });
-  if ($('#trksave')) $('#trksave').onclick = async () => {
+  const goto = async (id) => { await renderSettings(); $('#' + id).scrollIntoView(); };
+  $('#peng').onchange = async (e) => { await api().save_config({ proof_engine: e.target.value }); goto('api'); };
+  $('#treng').onchange = async (e) => { await api().save_config({ tr_engine: e.target.value }); S.trEngine = null; goto('trs'); };
+  // 添加接口：先出一张没选服务商的草稿卡片，选了服务商（或填了地址）才真正存下来。
+  // 以前一点就存一条 DeepSeek：已有 DeepSeek 时多出一栏，容易误删共用的密钥。
+  $('#apiadd').onclick = () => { S.apiDraft = true; S.apiOpen = null; goto('api'); };
+  if ($('#apidraft')) {
+    const card = $('#apidraft');
+    const create = async (patch) => {
+      const r = await api().api_save(Object.assign({ name: '', url: '', model: '' }, patch));
+      if (r.error) return toast(r.error);
+      S.apiDraft = false; S.apiOpen = r.id; goto('api');
+    };
+    $('[data-dprov]', card).onchange = (e) => { if (e.target.value) create({ provider: e.target.value }); };
+    $('[data-durl]', card).onchange = (e) => { if (e.target.value.trim()) create({ provider: '', url: e.target.value.trim() }); };
+    $('[data-dcancel]', card).onclick = () => { S.apiDraft = false; goto('api'); };
+  }
+  $$('[data-apiedit]').forEach((b) => { b.onclick = () => { S.apiOpen = S.apiOpen === b.dataset.apiedit ? null : b.dataset.apiedit; goto('api'); }; });
+  $$('.apicard[data-aid]').forEach((card) => {
+    const id = card.dataset.aid;
+    const val = (k) => { const el = $(`[data-af="${k}"]`, card); return el ? el.value.trim() : ''; };
+    const save = async (patch) => {
+      const r = await api().api_save(Object.assign({ id, name: val('name'), provider: val('provider'), url: val('url'), model: val('model'), think: val('think') }, patch));
+      if (r.error) return toast(r.error);
+      toast('已保存');
+      goto('api');
+    };
+    // 换服务商时地址换成它预置的；改地址时按地址重新认服务商
+    $$('[data-af]', card).forEach((el) => {
+      el.onchange = () => save(el.dataset.af === 'provider' ? { url: '' } : el.dataset.af === 'url' ? { provider: '' } : {});
+    });
+    const on = (sel, fn) => { const el = $(sel, card); if (el) el.onclick = fn; };
+    on('[data-akey]', async () => {
+      const r = await api().api_key(id, $('[data-akeyin]', card).value.trim());
+      if (r.error) return toast(r.error);
+      toast('密钥已加密保存'); goto('api');
+    });
+    on('[data-akeydel]', async () => {
+      // 密钥按服务商存，同一家的几个接口共用；很多服务商的密钥只在创建时显示一次，删了要重新去申请
+      const a = (S.cfg.apis || []).find((x) => x.id === id) || {};
+      const prov = ((S.cfg.providers || []).find((p) => p.key === a.provider) || {}).label || '这家服务商';
+      const msg = (a.shared > 1 ? `${prov} 的 ${a.shared} 个接口共用这一个密钥，删掉后它们都会用不了。\n` : '')
+        + '很多服务商的密钥只在创建时显示一次，删掉后要重新去网站申请。确定删除密钥吗？';
+      if (!confirm(msg)) return;
+      await api().api_key_delete(id); toast('密钥已删除'); goto('api');
+    });
+    on('[data-adel]', async () => {
+      const r = await api().api_delete(id);
+      if (r.error) return toast(r.error);
+      goto('api');
+    });
+    on('[data-alist]', async () => {
+      const st = $('[data-ast]', card);
+      st.textContent = '正在连接…';
+      const r = await api().api_models(id);
+      if (r.error) { st.textContent = '拿不到模型列表：' + r.error + '。可以直接手动填写模型名。'; return; }
+      $('datalist', card).innerHTML = r.models.map((m) => `<option value="${esc(m)}">`).join('');
+      st.textContent = `连接正常，共 ${r.models.length} 个模型，点模型框可以挑。`;
+    });
+  });
+  $$('[data-freesave]').forEach((b) => {
+    b.onclick = async () => {
+      const r = await api().api_key('free:' + b.dataset.freesave, $(`[data-freekey="${b.dataset.freesave}"]`).value.trim());
+      if (r.error) return toast(r.error);
+      toast('密钥已加密保存'); goto('api');
+    };
+  });
+  $$('[data-freedel]').forEach((b) => { b.onclick = async () => { await api().api_key_delete('free:' + b.dataset.freedel); toast('密钥已删除'); goto('api'); }; });
+  $('#mssave').onclick = async () => {
+    const r = await api().set_ms_key($('#msid').value, $('#msreg').value);
+    if (r.error) return toast(r.error);
+    toast('微软翻译的密钥已加密保存'); goto('trs');
+  };
+  if ($('#msdel')) $('#msdel').onclick = async () => { await api().delete_ms_key(); toast('已删除'); goto('trs'); };
+  $('#trksave').onclick = async () => {
     const r = await api().set_tr_key($('#trid').value, $('#trsec').value);
     if (r.error) return toast(r.error);
-    toast('APP ID 和密钥已加密保存');
-    await renderSettings(); $('#trs').scrollIntoView();
+    toast('APP ID 和密钥已加密保存'); goto('trs');
   };
-  if ($('#trkdel')) $('#trkdel').onclick = async () => { await api().delete_tr_key(); toast('已删除'); await renderSettings(); $('#trs').scrollIntoView(); };
-  const again = async () => { await renderSettings(); $('#trs').scrollIntoView(); };
-  if ($('#llmprov')) {
-    $('#llmprov').onchange = async (e) => { await api().save_config({ tr_llm_provider: e.target.value, tr_llm_model: '' }); again(); };
-    $('#llmmodel').onchange = async (e) => { await api().save_config({ tr_llm_model: e.target.value.trim() }); toast('已保存'); };
-    $('#llmksave').onclick = async () => {
-      const r = await api().set_llm_key(freeLlm().key, $('#llmkey').value.trim());
-      if (r.error) return toast(r.error);
-      toast('密钥已加密保存');
-      again();
-    };
-    if ($('#llmkdel')) $('#llmkdel').onclick = async () => { await api().delete_llm_key(freeLlm().key); toast('密钥已删除'); again(); };
-    if ($('#llmlistbtn')) $('#llmlistbtn').onclick = async () => {
-      const st = $('#llmstat');
-      st.textContent = '正在连接…';
-      const r = await api().llm_models();
-      if (r.error) { st.textContent = '拉不到模型列表：' + r.error; return; }
-      $('#llmlist').innerHTML = r.models.map((m) => `<option value="${esc(m)}">`).join('');
-      st.textContent = `拿到 ${r.models.length} 个模型，点模型框可以挑（免费的以控制台标注为准）。`;
-    };
-  }
-  if (agentMode()) return;
-  $('#prov').onchange = async (e) => { await api().set_provider(e.target.value); renderSettings(); };
-  $('#ksave').onclick = async () => {
-    const v = $('#key').value.trim();
-    if (!v) return toast('请先粘贴密钥');
-    await api().set_key(v);
-    toast('密钥已加密保存');
-    renderSettings();
-  };
-  const del = $('#kdel');
-  if (del) del.onclick = async () => { await api().delete_key(); toast('密钥已删除'); renderSettings(); };
-  if (c.has_key) loadModels(c);
-  $('#mrefresh').onclick = () => loadModels(c);
+  if ($('#trkdel')) $('#trkdel').onclick = async () => { await api().delete_tr_key(); toast('已删除'); goto('trs'); };
 }
 
-/* 从接口拉模型列表填进下拉框；拉不到时改成手动填写 */
-async function loadModels(c) {
-  const sel = $('#pmodel'), st = $('#mstat');
-  if (!sel) return;
-  st.textContent = '正在连接…';
-  const r = await api().list_models();
-  if (!$('#pmodel')) return;
-  if (r.error) {
-    st.textContent = '获取模型列表失败：' + r.error + '。可以检查密钥和接口地址后点刷新，或者直接手动填写模型名。';
-    const input = document.createElement('input');
-    input.className = 'field mono'; input.id = 'pmodel'; input.style.cssText = 'flex:1;min-width:220px';
-    input.value = c.proof_model; input.setAttribute('aria-label', '模型名');
-    input.onchange = async () => { await api().save_config({ proof_model: input.value.trim() }); toast('已保存'); };
-    sel.replaceWith(input);
-    return;
-  }
-  const list = r.models.includes(c.proof_model) || !c.proof_model ? r.models : [c.proof_model, ...r.models];
-  sel.innerHTML = list.map((m) => `<option value="${esc(m)}" ${m === c.proof_model ? 'selected' : ''}>${esc(m)}${r.models.includes(m) ? '' : '（当前设置，接口列表里没有）'}</option>`).join('');
-  sel.disabled = false;
-  st.textContent = `连接正常，共 ${r.models.length} 个模型。`;
-  if (!c.proof_model || !r.models.includes(c.proof_model)) st.textContent += '当前选的模型不在列表里，请重新选一个。';
-  sel.onchange = async () => { await api().save_config({ proof_model: sel.value }); c.proof_model = sel.value; S.cfg.proof_model = sel.value; toast('已保存'); };
+/* 选择框的选项：engines.choices 给的列表，密钥没填的标出来 */
+function engOpts(list, cur) {
+  return list.map((x) => `<option value="${x.id}" ${x.id === cur ? 'selected' : ''}>${esc(x.label)}${x.ok ? '' : '（还没填密钥）'}</option>`).join('');
+}
+
+/* 设置页的一个服务商接口：折叠时一行（名字、模型、密钥状态），点「修改」展开 */
+const THINK_OPTS = { '': '自动（按用途）', off: '不思考', low: '少想（low）', medium: '中等（medium）', high: '多想（high）' };
+function apiCard(a) {
+  const c = S.cfg;
+  const open = S.apiOpen === a.id;
+  const used = c.proof_engine === 'api:' + a.id ? '<span class="chip">校对在用</span>' : '';
+  const head = `<div class="apihead"><b>${esc(a.label)}</b>${used}<span class="state${a.has_key ? '' : ' no'}"><i></i>${a.has_key ? '已保存密钥' : '还没填密钥'}</span><button class="btn sm ghost" type="button" data-apiedit="${a.id}" aria-expanded="${open}">${open ? '收起' : '修改'}</button></div>`;
+  if (!open) return `<div class="mcard apicard">${head}</div>`;
+  return `<div class="mcard apicard" data-aid="${a.id}">${head}
+    <div class="two">
+      <label class="lab"><span>名字（选择框里显示，留空用服务商名）</span><input class="field" data-af="name" value="${esc(a.name || '')}" placeholder="比如：DeepSeek 便宜快"></label>
+      <label class="lab"><span>服务商</span><select class="field" data-af="provider">${c.providers.map((p) => `<option value="${p.key}" ${p.key === a.provider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label>
+    </div>
+    <label class="lab"><span>接口地址（OpenAI 兼容格式；改了会自动认出服务商）</span><input class="field mono" data-af="url" value="${esc(a.url || '')}" placeholder="https://…/v1"></label>
+    <div class="lab"><span>模型</span><div class="key"><input class="field mono" data-af="model" list="ml-${a.id}" value="${esc(a.model || '')}" style="flex:1;min-width:220px" placeholder="${esc(a.default_model ? `留空用 ${a.default_model}` : '模型名')}"><datalist id="ml-${a.id}"></datalist><button class="btn" type="button" data-alist ${a.has_key ? '' : 'disabled'}>获取模型列表</button></div><span class="faint small" data-ast></span></div>
+    <label class="lab"><span>思考</span><select class="field" data-af="think">${Object.entries(THINK_OPTS).map(([k, l]) => `<option value="${k}" ${k === (a.think || '') ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <span class="faint small">自动：实时译文和定稿不思考，文件校对、纪要少想（DeepSeek 一律不思考）。想让翻译和定稿用同一家的不同模型或档位，就再加一个这家的接口（密钥共用），在各处分别选。</span></label>
+    <div class="lab"><span>API 密钥（同一家服务商的接口共用）${GUIDES[a.provider] ? ` <button class="gd-help" type="button" data-guide="proof:${a.provider}">怎么获取 ${esc(GUIDES[a.provider].name)} 的密钥？</button>` : ''}</span><div class="key">
+      <input class="field mono" data-akeyin type="password" autocomplete="off" style="flex:1;min-width:220px" placeholder="${a.has_key ? '已保存，粘贴新密钥可替换' : '粘贴 API 密钥'}" aria-label="API 密钥">
+      <button class="btn" type="button" data-akey>保存</button>${a.has_key ? '<button class="btn ghost danger" type="button" data-akeydel>删除密钥</button>' : ''}</div></div>
+    <div><button class="btn ghost danger sm" type="button" data-adel>删除这个接口</button></div>
+  </div>`;
+}
+
+/* 「添加接口」后的草稿卡片：服务商默认不选，选了或填了地址才存下来 */
+function apiDraftCard() {
+  const c = S.cfg;
+  return `<div class="mcard apicard" id="apidraft">
+    <div class="apihead"><b>新接口</b><span class="state no"><i></i>还没选服务商</span><button class="btn sm ghost" type="button" data-dcancel>取消</button></div>
+    <div class="two">
+      <label class="lab"><span>服务商</span><select class="field" data-dprov><option value="" selected disabled>请选择服务商…</option>${c.providers.map((p) => `<option value="${p.key}">${esc(p.label)}${p.has_key ? '（已有密钥）' : ''}</option>`).join('')}</select></label>
+      <label class="lab"><span>或者直接填接口地址（会自动认出服务商）</span><input class="field mono" data-durl placeholder="https://…/v1"></label>
+    </div>
+    <p class="small"><button class="gd-help" type="button" data-guide="proof">还没有密钥？看看各地区推荐哪家、怎么申请</button></p>
+  </div>`;
 }
 
 /* ---------- 首次运行引导：选运行库，下载运行库和必装模型 ---------- */
@@ -1746,7 +2038,7 @@ async function poll() {
 
 async function boot() {
   S.cfg = await api().config();
-  S.lang = S.cfg.lang; S.mode = S.cfg.mode || 'accurate'; S.opt = S.cfg.opt; S.compare = S.cfg.compare; S.dia = S.cfg.diarize; S.formats = S.cfg.formats;
+  S.lang = S.cfg.lang; S.mode = S.cfg.mode || 'accurate'; S.opt = S.cfg.opt; S.compare = S.cfg.compare; S.dia = S.cfg.diarize; S.formats = (S.cfg.formats || []).length ? S.cfg.formats : ['SRT', 'ASS'];
   showSys(S.cfg.gpu_backend);
   window.addEventListener('hashchange', route);
   const si = await api().setup_info();  // 运行库或必装模型缺了，先进引导页

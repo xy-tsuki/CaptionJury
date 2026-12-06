@@ -8,6 +8,9 @@ from . import words
 MAX_CHARS = 28
 # 导出时每条字幕的字数上限：横屏、竖屏短视频、不限（只在句子太长时才拆）
 LINE_MAX = {"wide": 18, "tall": 12, "full": MAX_CHARS}
+# 自定义（line_max 是 custom）：中文、日语每条字数分开设，存在 line_zh / line_ja
+CUSTOM_ZH, CUSTOM_JA = 16, 24
+CUSTOM_RANGE = (4, 60)
 # 日语一句的字比中文多（假名一个音一个字），每条字数上限按中文的 1.5 倍算，不然切得太碎；ASS 里日语字号小一号
 JA_RATIO = 1.5
 JA_SCALE = 0.85
@@ -225,8 +228,31 @@ def breaks(s, max_chars=MAX_CHARS):
 
 
 def char_limit(text, max_chars):
-    """这句每条最多几个字：max_chars 是按中文定的，带假名的（日语）放宽到 JA_RATIO 倍。"""
+    """这句每条最多几个字：max_chars 是按中文定的，带假名的（日语）放宽到 JA_RATIO 倍。
+
+    自定义字数时 max_chars 是 (中文, 日语) 两个数，带假名的用后一个。
+    """
+    if isinstance(max_chars, (tuple, list)):
+        return max_chars[1] if KANA_RE.search(text or "") else max_chars[0]
     return int(max_chars * JA_RATIO) if KANA_RE.search(text or "") else max_chars
+
+
+def _clamp(v, default):
+    try:
+        return max(CUSTOM_RANGE[0], min(CUSTOM_RANGE[1], int(v)))
+    except (TypeError, ValueError):
+        return default
+
+
+def custom_limits(d):
+    """自定义的 (中文, 日语) 每条字数；d 是任务或设置。"""
+    return _clamp(d.get("line_zh"), CUSTOM_ZH), _clamp(d.get("line_ja"), CUSTOM_JA)
+
+
+def split_key(job):
+    """记在 job["split"] 里：按哪种字数拆过。自定义时带上两个数，改了数也要重拆。"""
+    kind = job.get("line_max") or "wide"
+    return "custom:%d:%d" % custom_limits(job) if kind == "custom" else kind
 
 
 def _fs(text, size):
@@ -235,7 +261,9 @@ def _fs(text, size):
 
 
 def line_max(job):
-    """这个任务导出时每条字幕最多几个字。"""
+    """这个任务导出时每条字幕最多几个字；自定义时是 (中文, 日语)。"""
+    if job.get("line_max") == "custom":
+        return custom_limits(job)
     return LINE_MAX.get(job.get("line_max") or "wide", MAX_CHARS)
 
 
@@ -453,6 +481,8 @@ def export(job, formats, content=None):
     content 是 orig / both / tr，不给时用任务里记的 tr_export（没有译文时总是原文）。
     """
     src = Path(job["source"])
+    if job.get("name"):  # 历史页改过名字时按新名字导出（实时转写的录音名是时间码），仍写在源文件旁边
+        src = src.with_name(Path(job["name"]).stem + src.suffix)
     content = content or job.get("tr_export") or "both"
     if not has_translation(job):
         content = "orig"

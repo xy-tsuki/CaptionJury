@@ -11,13 +11,14 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import webview
 from webview.dom import DOMEventHandler
 
 import queue
 
-from core import bench, deepseek, download, lines, live, live_ai, models, pipeline, runtime, store, subtitles, translate, winpos, words
+from core import bench, cloud_asr, deepseek, download, engines, lines, live, live_ai, live_cloud, models, pipeline, runtime, store, subtitles, translate, usage, winpos, words
 from core.version import VERSION
 
 # 打包成 exe 后，界面文件在 PyInstaller 解出的目录（sys._MEIPASS）里
@@ -27,6 +28,17 @@ TOKEN = secrets.token_urlsafe(16)
 OVERLAY_MIN = (320, 70)  # 悬浮字幕窗最小的宽和高
 NO_WINDOW = 0x08000000
 MIN_LEN = 0.2  # 一条字幕最短 0.2 秒
+def open_ok(url):
+    """open_url 放不放行：https、有主机名、不含空白和控制字符。"""
+    if not isinstance(url, str) or len(url) > 2000 or re.search(r"[\s\x00-\x1f\x7f]", url):
+        return False
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        return False
+    return u.scheme == "https" and bool(u.hostname) and not u.username
+
+
 MEDIA_EXT = "*.mp4;*.mkv;*.mov;*.webm;*.avi;*.ts;*.wav;*.mp3;*.flac;*.m4a;*.aac;*.ogg;*.opus"
 
 
@@ -89,6 +101,15 @@ TR_KEY = "baidutr"  # 百度翻译的 APP ID 和密钥，经 DPAPI 加密存在 
 
 class _Stop(Exception):
     """用户取消了翻译。"""
+
+
+def tr_eid(cfg, engine):
+    """校对页翻译方式 -> engines 编号：proof 跟着校对 AI 走；旧设置的 llm 是免费大模型。"""
+    if engine == "proof":
+        return cfg.get("proof_engine") or "agent"
+    if engine == "llm":
+        return "free:" + (cfg.get("tr_llm_provider") if cfg.get("tr_llm_provider") in translate.FREE_LLM else "siliconflow")
+    return engine
 
 
 def llm_cfg(cfg):
@@ -159,27 +180,24 @@ class Translator:
             return "正在翻译，结束后再试"
         cfg = store.load_config()
         engine = engine or cfg.get("tr_engine", "proof")
-        if engine not in translate.ENGINES:
-            return "不认识这个翻译方式"
-        if engine == "proof" and cfg.get("proof_mode") != "agent" and not store.has_key():
-            return f"还没有保存 {deepseek.label(cfg)} 的密钥，请先在设置里填写，或者换成免费翻译接口"
-        if engine == "baidu" and not store.has_key(TR_KEY):
-            return "还没有保存百度翻译的 APP ID 和密钥，请先在设置的「翻译」里填写"
-        if engine == "llm" and not store.has_key(llm_cfg(cfg)["proof_provider"]):
-            return f"还没有保存 {deepseek.label(llm_cfg(cfg))} 的 API 密钥，请先在设置的「翻译」里填写"
+        eid = tr_eid(cfg, engine)
+        if not (eid == "agent" or eid in engines.MT or engines.find(cfg, eid)):
+            return "选的翻译方式不存在了，请重新选一个"
+        if eid != "agent" and not engines.has_key(cfg, eid):
+            return f"还没有保存 {engines.label(cfg, eid)} 的密钥，请先在设置里填写，或者换一个翻译方式"
         job = store.load_job(jid)
         todo = translate.pick(job["segments"], target, only, set(ids) if ids else None)
         if not todo:
             return "没有需要翻译的句子"
         self.cancel = False
-        label = (deepseek.label(cfg) if engine == "proof" else deepseek.label(llm_cfg(cfg)) if engine == "llm"
-                 else translate.ENGINES[engine])
+        label = engines.label(cfg, eid)
         self.state = {"running": True, "jid": jid, "done": 0, "total": len(todo), "engine": label, "error": None, "result": None}
         threading.Thread(target=self._run, args=(jid, target, todo, engine, cfg, only == "all"), daemon=True).start()
         return None
 
     def _run(self, jid, target, todo, engine, cfg, fresh=False):
         job = store.load_job(jid)
+        before = self._tr_fields(job)  # 开始时各句的译文，写回时用来认出这期间用户改过的
         cfg["glossary"] = "\n".join(dict.fromkeys(deepseek.glossary(cfg) + list(job.get("terms") or [])))  # 这次转写的词库
         d = store.JOBS / jid
         cache_file = d / "ai_translate.json"
@@ -200,27 +218,24 @@ class Translator:
             self.state.update(done=done, total=total)
 
         chat = None
+        meter = usage.Meter(prices=cfg.get("prices"))
         try:
-            if engine == "proof":
-                agent = cfg.get("proof_mode") == "agent"
-                chat = self if agent else deepseek.Chat(cfg, store.get_key())
+            eid = tr_eid(cfg, engine)
+            if eid == "agent":
+                chat = self
                 stats = translate.run(job, cfg, target, "proof", todo, chat=chat, cache=(read, write), check=self.check,
-                                      report=report, by="agent" if agent else "ai", fresh=fresh)
-            elif engine == "llm":  # 免费大模型：和校对 AI 同一套提示词，只是换了服务商和模型，每批少一点
-                lc = llm_cfg(cfg)
-                chat = deepseek.Chat(lc, store.get_key(lc["proof_provider"]))
-                chat.max_tokens = translate.LLM_MAX_TOKENS
-                stats = translate.run(job, lc, target, "proof", todo, chat=chat, cache=(read, write), check=self.check,
-                                      report=report, by="llm", batch=translate.LLM_BATCH, fresh=fresh)
-            else:
-                if engine == "baidu":
-                    appid, _, secret = (store.get_key(TR_KEY) or "").partition("\n")
-                    eng = translate.Baidu(appid.strip(), secret.strip())
-                else:
-                    eng = translate.Google()
+                                      report=report, by="agent", fresh=fresh)
+            elif eid in engines.MT:
+                eng = engines.make_mt(eid, 30)
                 with eng.client:
                     stats = translate.run(job, cfg, target, eng, todo, check=self.check, report=report)
-            self._merge(jid, job, target)
+            else:  # 服务商接口或免费大模型：同一套提示词；免费模型每批少一点
+                free = engines.find(cfg, eid)["free"]
+                chat = usage.attach(engines.make_chat(cfg, eid, 900), meter, "translate")
+                stats = translate.run(job, engines.chat_cfg(cfg, eid), target, "proof", todo, chat=chat, cache=(read, write),
+                                      check=self.check, report=report, by="llm" if free else "ai",
+                                      batch=translate.LLM_BATCH if free else translate.AI_BATCH, fresh=fresh)
+            self._merge(jid, job, target, meter.summary() if meter.rows else None, before)
             self.state["result"] = stats
         except _Stop:
             self.state["error"] = None
@@ -232,23 +247,38 @@ class Translator:
                 chat.client.close()
             self.state["running"] = False
 
-    @staticmethod
-    def _merge(jid, done, target):
-        """把译文写进最新的任务：按句子（几条的编号和原文都一样）对上才写。"""
-        fields = ("tr", "tr_by", "tr_st", "tr_src", "tr_why", "tr_whole")
+    TR_FIELDS = ("tr", "tr_by", "tr_st", "tr_src", "tr_why", "tr_whole")
+
+    @classmethod
+    def _tr_fields(cls, job):
+        """每句（几条的编号）→ 各条的译文字段。"""
+        return {tuple(s["id"] for s in g): [{k: s[k] for k in cls.TR_FIELDS if k in s} for s in g]
+                for g in translate.groups(job["segments"])}
+
+    @classmethod
+    def _merge(cls, jid, done, target, used=None, before=None):
+        """把译文写进最新的任务：按句子（几条的编号和原文都一样）对上才写。
+        before 是开始翻译时的译文：翻译期间用户在校对页改过译文的句子不写，免得盖掉手改的。"""
+        fields = cls.TR_FIELDS
         got = {}
         for g in translate.groups(done["segments"]):
             if translate.has_tr(g):
                 got[tuple(s["id"] for s in g)] = (translate.fp(translate.full_text(g)), [{k: s[k] for k in fields if k in s} for s in g])
         job = store.load_job(jid)
+        now = cls._tr_fields(job)
         for g in translate.groups(job["segments"]):
-            hit = got.get(tuple(s["id"] for s in g))
+            key = tuple(s["id"] for s in g)
+            hit = got.get(key)
+            if before is not None and now.get(key) != before.get(key):
+                continue
             if hit and hit[0] == translate.fp(translate.full_text(g)):
                 for s, f in zip(g, hit[1]):
                     for k in fields:
                         s.pop(k, None)
                     s.update(f)
         job["tr_lang"] = target
+        if used:  # 这次翻译的 AI 用量加进任务的合计
+            job["usage"] = usage.merge(job.get("usage"), used)
         store.save_job(job)
 
 
@@ -297,14 +327,14 @@ class Api:
         cfg = store.load_config()
         if self._bench.state["running"]:
             return {"error": "正在测速，结束后再开始转写"}
-        if self._live.busy():
-            return {"error": "正在实时转写，结束后再开始转写"}
+        if self._live.gpu_busy():
+            return {"error": "正在用本机模型实时转写，结束后再开始转写（两边会抢显卡）"}
         if opt and cfg.get("proof_mode") != "agent" and not store.has_key():
             return {"error": f"AI 精度优化需要 {deepseek.label(cfg)} 的密钥，请先在设置里保存，或者改用复制给 Agent 的方式"}
         light = mode == "light"
         if light:
-            if not models.installed(cfg, "qwen06"):
-                return {"error": "轻量模式要用 Qwen3-ASR 0.6B，请先在设置的「本地模型」里下载"}
+            if not models.light_model(cfg, True):
+                return {"error": "轻量模式要用 Qwen3-ASR 0.6B 或 SenseVoiceSmall（没有显卡时用），请先在设置的「本地模型」里下载"}
             opt = compare = diarize = False
         if diarize and not Path(store.load_config()["moss_model"]).exists():
             return {"error": "找不到 MOSS 模型，请在设置里检查路径"}
@@ -356,6 +386,25 @@ class Api:
             else:
                 return {"error": f"{Path(p).name} 不是文本文件，或者编码认不出来"}
         return {"text": "\n".join(x for x in parts if x), "files": [Path(p).name for p in res]}
+
+    def save_export(self, name, content, b64=False):
+        """实时纪要的导出：弹保存框存成文件。content 是文字（Markdown），b64 时是图片的 data URL（png / jpg）。"""
+        ext = Path(name).suffix.lower()
+        kinds = {".md": "Markdown (*.md)", ".png": "PNG 图片 (*.png)", ".jpg": "JPG 图片 (*.jpg)"}
+        if ext not in kinds:
+            return {"error": "不支持的格式"}
+        res = self._window.create_file_dialog(webview.SAVE_DIALOG, save_filename=re.sub(r'[\\/:*?"<>|]', "_", name), file_types=(kinds[ext],))
+        if not res:
+            return None
+        path = res if isinstance(res, str) else res[0]
+        if not path.lower().endswith(ext):
+            path += ext
+        if b64:
+            import base64
+            Path(path).write_bytes(base64.b64decode(str(content).split(",", 1)[-1]))
+        else:
+            Path(path).write_text(str(content), encoding="utf-8")
+        return {"path": path}
 
     def save_terms(self, text):
         """把词库存成 txt（UTF-8，每行一个词），返回保存的路径；取消返回 None。"""
@@ -445,6 +494,33 @@ class Api:
         store.delete_job(jid)
         return {}
 
+    def rename_job(self, jid, name):
+        c = self._queue.state.get("current") or {}
+        if self._queue.state["running"] and c.get("id") == jid:
+            return {"error": "这个任务正在运行，结束后才能改名"}
+        try:
+            name = store.rename_job(jid, name)
+        except (ValueError, OSError) as e:
+            return {"error": str(e)}
+        # 源文件是用户自己的视频或音频、名字和新名字不一样时，前端问要不要一起改
+        dst = store.source_rename_target(store.load_job(jid))
+        return {"name": name, "source": store.load_job(jid).get("source", ""), "src_to": str(dst) if dst else ""}
+
+    def rename_source(self, jid):
+        """把源文件也改成任务的新名字（用户在改名后的提示里点了同意）。"""
+        cur = (self._queue.state.get("current") or {}).get("id")
+        if self._queue.state["running"] and cur:
+            try:
+                busy = store.load_job(cur).get("source") == store.load_job(jid).get("source")
+            except (OSError, ValueError, KeyError):
+                busy = False
+            if busy:
+                return {"error": "正在转写这个文件，结束后才能改源文件名"}
+        try:
+            return {"source": store.rename_source(jid)}
+        except (ValueError, OSError) as e:
+            return {"error": str(e)}
+
     def job(self, jid):
         j = store.load_job(jid)
         if lines.ensure(j):  # 旧任务，或者改了每条字数：按现在的字数拆好再给校对页
@@ -471,8 +547,8 @@ class Api:
     # ---------- 翻译 ----------
     def translate_start(self, jid, target, only="new", ids=None, engine=None):
         """开始翻译。only：new 没翻过的和需要重翻的、stale 只要需要重翻的、all 全部重翻；ids 时只翻这几条所在的句子。"""
-        if target not in translate.LANG_NAME:
-            return {"error": "只能翻成中文或日语"}
+        if target not in translate.TARGETS:
+            return {"error": "只能翻成中文、日语或中日互译"}
         why = self._tr.start(jid, target, only, ids, engine)
         return {"error": why} if why else {}
 
@@ -523,6 +599,9 @@ class Api:
         appid, secret = str(appid).strip(), str(secret).strip()
         if not appid or not secret:
             return {"error": "APP ID 和密钥都要填"}
+        if not appid.isdigit():  # 常见的填错：把「API Key管理」里的 Key 当成了 APP ID
+            return {"error": "APP ID 是一串数字（像 2015063000000001），在百度翻译开放平台「管理控制台 → 开发者信息」页，"
+                             "和密钥在一起；「API Key管理」页的 Key 不是 APP ID"}
         store.set_key(appid + "\n" + secret, TR_KEY)
         return {}
 
@@ -552,23 +631,23 @@ class Api:
         store.delete_key(TR_KEY)
 
     def update_text(self, jid, seg_id, text):
-        """用户改了一条字幕的文字（手动填写或采用某个模型的写法）。存疑的条目改过就算用户确认过，返回新的状态。"""
+        """用户改了一条字幕的文字（手动填写或采用某个模型的写法）。不管原来是什么状态，改过就算用户确认过，返回新的状态。"""
         j = store.load_job(jid)
         status = None
         for s in j["segments"]:
             if s["id"] == seg_id:
-                s["text"] = text
-                if s.get("status") == "ask":
+                if s.get("text") != text:
                     s["status"] = "keep"
+                s["text"] = text
                 status = s.get("status")
         store.save_job(j)
         return status
 
     def confirm_segment(self, jid, seg_id):
-        """存疑的条目文字不用改，用户直接确认。"""
+        """文字不用改，用户直接确认（存疑、已修正、初稿、一致都可以）。"""
         j = store.load_job(jid)
         for s in j["segments"]:
-            if s["id"] == seg_id and s.get("status") == "ask":
+            if s["id"] == seg_id:
                 s["status"] = "keep"
         store.save_job(j)
 
@@ -599,6 +678,61 @@ class Api:
         if not any(s["id"] == seg["id"] for s in j["segments"]):
             j["segments"].insert(min(index, len(j["segments"])), seg)
             store.save_job(j)
+
+    # 撤销时能改回去的字段（restore_fields）
+    UNDO_FIELDS = ("text", "status", "a", "b", "speaker", "tr", "tr_by", "tr_st", "tr_why", "tr_whole", "tr_src")
+
+    def restore_fields(self, jid, items, speakers=None):
+        """撤销：把几条字幕的字段改回修改前的样子。items 是 [{id, 字段: 旧值}]，旧值 None 表示原来没有这个字段；
+        speakers 给了时说话人名单也换回去（撤销改名、合并说话人）。"""
+        j = store.load_job(jid)
+        by = {s["id"]: s for s in j["segments"]}
+        for it in items:
+            s = by.get(it.get("id"))
+            if not s:
+                continue
+            for k in self.UNDO_FIELDS:
+                if k in it:
+                    if it[k] is None:
+                        s.pop(k, None)
+                    else:
+                        s[k] = it[k]
+        if speakers is not None:
+            j["speakers"] = dict(speakers)
+        store.save_job(j)
+
+    def merge_segments(self, jid, seg_id):
+        """把这一条和下一条合成一条（两句并成一句）。返回撤销要用的 {index, count, old, ids}，出错时 {error}。"""
+        return self._regroup(jid, seg_id, lambda segs, i: lines.join(segs, i))
+
+    def split_segment(self, jid, seg_id, pos):
+        """在这一条文字的第 pos 个字前面拆成两条（这句话在这里断成两句）。返回值和 merge_segments 一样。"""
+        return self._regroup(jid, seg_id, lambda segs, i: lines.cut(segs, i, int(pos)))
+
+    def _regroup(self, jid, seg_id, fn):
+        if self._tr.state.get("running"):
+            return {"error": "正在翻译，等翻完再改断句"}
+        j = store.load_job(jid)
+        segs = j["segments"]
+        ids = [s["id"] for s in segs]
+        i = next((i for i, s in enumerate(segs) if s["id"] == seg_id), None)
+        if i is None:
+            return {"error": "找不到这一条"}
+        try:
+            at, old, new = fn(segs, i)
+        except ValueError as e:
+            return {"error": str(e)}
+        store.save_job(j)
+        return {"index": at, "count": len(new), "old": old, "ids": ids, "sel": i + 1}  # 合并后的那条、拆开后的前一条（编号就是位置）
+
+    def replace_segments(self, jid, index, count, segs, ids=None):
+        """撤销合并、拆分：把 segments[index:index+count] 换回原来那几条；ids 给了且条数对得上时，整个任务的编号也换回去。"""
+        j = store.load_job(jid)
+        j["segments"][index:index + count] = [{k: v for k, v in s.items() if k not in ("cut", "tr_stale")} for s in segs]
+        if ids and len(ids) == len(j["segments"]):
+            for s, n in zip(j["segments"], ids):
+                s["id"] = n
+        store.save_job(j)
 
     def replace_all(self, jid, find, repl):
         j = store.load_job(jid)
@@ -646,14 +780,22 @@ class Api:
         j["no_punct"] = bool(on)
         store.save_job(j)
 
-    def set_line_max(self, jid, kind):
-        """每条字幕的字数（wide 横屏 / tall 竖屏 / full 不限）。校对页随后重新打开任务时按新字数重新拆。也记进设置，下次新建的任务沿用。"""
-        if kind not in subtitles.LINE_MAX:
+    def set_line_max(self, jid, kind, zh=None, ja=None):
+        """每条字幕的字数（wide 横屏 / tall 竖屏 / full 不限 / custom 自定义，这时 zh、ja 是中文和日语每条最多几个字）。
+
+        校对页随后重新打开任务时按新字数重新拆。也记进设置，下次新建的任务沿用。
+        """
+        if kind not in subtitles.LINE_MAX and kind != "custom":
             return
         j = store.load_job(jid)
         j["line_max"] = kind
+        change = {"line_max": kind}
+        if kind == "custom":
+            cfg = store.load_config()  # 没给数时沿用任务里的，任务里也没有就用设置里上次的
+            base = subtitles.custom_limits({k: v if v is not None else (j.get(k) or cfg.get(k)) for k, v in (("line_zh", zh), ("line_ja", ja))})
+            j["line_zh"], j["line_ja"] = change["line_zh"], change["line_ja"] = base
         store.save_job(j)
-        store.save_config({"line_max": kind})
+        store.save_config(change)
 
     def export(self, jid, formats, content=None):
         j = store.load_job(jid)
@@ -670,6 +812,14 @@ class Api:
         subprocess.Popen(["explorer", "/select,", path])
         return {}
 
+    def open_url(self, url):
+        """用系统默认浏览器打开外部链接（教程里的官方页面）。只放行 https，防止页面里混进 file:、javascript: 之类的地址。"""
+        url = str(url or "")
+        if not open_ok(url):
+            return {"error": "只能打开 https 开头的网址"}
+        os.startfile(url)
+        return {}
+
     # ---------- settings ----------
     def config(self):
         cfg = store.load_config()
@@ -677,13 +827,95 @@ class Api:
         cfg["providers"] = [{"key": k, "label": v[0], "url": v[1], "has_key": store.has_key(k)} for k, v in deepseek.PROVIDERS.items()]
         cfg["version"] = VERSION
         cfg["backups_active"] = {lang: [models.MODELS[k]["short"] for k in models.backups_for(cfg, lang)] for lang in ("zh", "ja")}
-        cfg["backups_keys"] = {lang: list(models.backups_for(cfg, lang)) for lang in ("zh", "ja")}  # 估算用时按这些键查速度
-        cfg["light_ok"] = models.installed(cfg, "qwen06")
+        cfg["backups_keys"] = {lang: list(models.backups_for(cfg, lang)) for lang in ("zh", "ja")}
+        # 校对页逐句列出的备用模型：字段名和显示名（parakeet 是旧任务里才有的）
+        cfg["backup_names"] = [[k, models.MODELS[k]["short"]] for k in models.BACKUPS] + [["parakeet", "Parakeet"]]  # 估算用时按这些键查速度
+        cfg["light_ok"] = bool(models.light_model(cfg, True))
         cfg["has_tr_key"] = store.has_key(TR_KEY)
         cfg["tr_engines"] = translate.ENGINES
         cfg["free_llm"] = [{"key": k, "label": deepseek.PROVIDERS[k][0], "model": m, "has_key": store.has_key(k)}
                            for k, m in translate.FREE_LLM.items()]
+        # 设置页「API 接口」的接口列表，以及各处选择框能选的（接口、免费大模型、免费翻译接口、Agent）
+        # shared：和它共用同一个密钥文件的接口有几个（含自己），删密钥前提醒会一起失效
+        names = [engines.key_name(a) for a in cfg["apis"]]
+        cfg["apis"] = [dict(a, has_key=store.has_key(engines.key_name(a)), label=engines.api_label(a), default_model=engines.DEFAULT_MODEL.get(a.get("provider"), ""),
+                            shared=names.count(engines.key_name(a))) for a in cfg["apis"]]
+        cfg["choices"] = engines.choices(cfg, mt=True, agent=True)
+        cfg["has_ms_key"] = store.has_key(engines.MS_KEY)
         return cfg
+
+    # ---------- 校对 AI 的接口列表（core/engines.py） ----------
+    def api_save(self, a):
+        """新加或修改一个服务商接口。服务商没选时按地址认；地址没填时用服务商预置的。返回新的接口列表。"""
+        cfg = store.load_config()
+        apis = [dict(x) for x in cfg["apis"]]
+        a = {k: str((a or {}).get(k) or "").strip() for k in ("id", "name", "provider", "url", "model", "think")}
+        if a["think"] not in engines.THINK:
+            a["think"] = ""
+        if not a["provider"] or a["provider"] not in deepseek.PROVIDERS:
+            a["provider"] = engines.guess_provider(a["url"])
+        if not a["url"]:
+            a["url"] = deepseek.PROVIDERS[a["provider"]][1]
+        if not a["url"]:
+            return {"error": "自定义接口要填接口地址"}
+        old = next((x for x in apis if x["id"] == a["id"]), None)
+        if old:
+            old.update({k: v for k, v in a.items() if k != "id"})
+        else:
+            a["id"] = engines.new_id()
+            apis.append(a)
+        store.save_config({"apis": apis})
+        return {"id": a["id"], "apis": self.config()["apis"]}
+
+    def api_delete(self, aid):
+        cfg = store.load_config()
+        apis = [x for x in cfg["apis"] if x["id"] != aid]
+        if not apis:
+            return {"error": "至少留一个接口"}
+        changes = {"apis": apis}
+        if cfg.get("proof_engine") == "api:" + aid:  # 校对正用着它：换成剩下的第一个
+            changes["proof_engine"] = "api:" + apis[0]["id"]
+        store.save_config(changes)
+        return {}
+
+    def api_key(self, aid, key):
+        """保存某个接口的密钥（同一家服务商的几个接口共用）。aid 是 free:<服务商> 时存免费大模型的。"""
+        cfg = store.load_config()
+        f = engines.find(cfg, aid if ":" in aid else "api:" + aid)
+        if f is None:
+            return {"error": "接口不存在"}
+        if not str(key or "").strip():
+            return {"error": "请先粘贴 API 密钥"}
+        store.set_key(str(key), f["key"])
+        return {}
+
+    def api_key_delete(self, aid):
+        cfg = store.load_config()
+        f = engines.find(cfg, aid if ":" in aid else "api:" + aid)
+        if f:
+            store.delete_key(f["key"])
+
+    def api_models(self, aid):
+        """这个接口能用的模型列表。"""
+        cfg = store.load_config()
+        eid = aid if ":" in aid else "api:" + aid
+        f = engines.find(cfg, eid)
+        key = f and store.get_key(f["key"])
+        if not key:
+            return {"error": "还没有保存密钥"}
+        try:
+            return {"models": deepseek.test(engines.chat_cfg(cfg, eid), key)}
+        except Exception as e:
+            return {"error": str(e)[:200]}
+
+    def set_ms_key(self, key, region):
+        if not str(key or "").strip():
+            return {"error": "请先粘贴密钥"}
+        store.set_key(str(key).strip() + "\n" + str(region or "").strip(), engines.MS_KEY)
+        return {}
+
+    def delete_ms_key(self):
+        store.delete_key(engines.MS_KEY)
 
     def save_config(self, changes):
         store.save_config(changes)
@@ -729,7 +961,24 @@ class Api:
             "installed": models.installed(cfg, name),
             "size": sum(f["size"] for k, f in m["files"].items() if not Path(cfg[k]).is_file()),
             "use": [lang for lang in m.get("langs", ()) if name in picked.get(lang, [])],
+            "cloud": bool(m.get("cloud")),
+            "short": m.get("short", m["label"]),
+            "provider": cloud_asr.SERVICES[m["cloud"]][0] if m.get("cloud") else "",  # 云端转写是哪家服务商，教程按它打开
         } for name, m in models.MODELS.items()]
+
+    def cloud_key(self, name, key):
+        """保存云端转写的密钥（和同一家服务商的校对接口共用一个密钥文件）。"""
+        if name not in cloud_asr.SERVICES:
+            return {"error": "没有这个云端模型"}
+        if not str(key or "").strip():
+            return {"error": "请先粘贴 API 密钥"}
+        store.set_key(str(key).strip(), cloud_asr.SERVICES[name][0])
+        return {}
+
+    def cloud_key_delete(self, name):
+        if name in cloud_asr.SERVICES:
+            store.delete_key(cloud_asr.SERVICES[name][0])
+        return {}
 
     def sources(self):
         return [{"key": k, "label": v} for k, v in models.SOURCES.items()]
@@ -794,7 +1043,7 @@ class Api:
 
     def bench_start(self, model="qwen"):
         """设置页的「测试并选择最快后端」。转写时不能测，两边会抢显卡。"""
-        if self._queue.state["running"] or self._live.busy():
+        if self._queue.state["running"] or self._live.gpu_busy():
             return {"error": "有任务正在转写，结束后再测速"}
         return self._bench.start(model)
 
@@ -813,20 +1062,50 @@ class Api:
         except Exception as e:  # 没装录音库、或者音频服务出错
             return {"mic": [], "loop": [], "error": f"读不到录音设备：{e}"}
 
-    def live_start(self, sources, lang, terms=""):
-        if self._queue.state["running"]:
-            return {"error": "有任务正在转写，结束后再开始实时转写（两边会抢显卡）"}
-        if self._bench.state["running"]:
+    def live_start(self, sources, lang, terms="", engine="local", info="", dual=False):
+        """engine 是识别引擎：local（本机 Qwen，占显卡）或云端（live_cloud.ENGINES，不占显卡，可以和文件转写同时跑）。"""
+        gpu = engine == "local" or dual  # 云端加本机对照也要用显卡
+        if gpu and self._queue.state["running"]:
+            return {"error": "有任务正在转写，结束后再开始实时转写（两边会抢显卡）；也可以改用云端识别" + ("、关掉本机对照" if dual else "")}
+        if gpu and self._bench.state["running"]:
             return {"error": "正在测速，结束后再开始实时转写"}
-        store.save_config({"live": store.load_config().get("live", {}) | {"sources": sources, "lang": lang}})
+        store.save_config({"live": store.load_config().get("live", {}) | {"sources": sources, "lang": lang, "engine": engine, "info": info or "", "dual": bool(dual)}})
         try:
-            self._live.start([int(x) for x in sources], lang, deepseek.clean_terms(terms))
+            self._live.start([int(x) for x in sources], lang, deepseek.clean_terms(terms), engine=engine, info=info or "", dual=bool(dual))
         except RuntimeError as e:
             return {"error": str(e)}
         return {}
 
     def live_stop(self):
         self._live.stop()
+
+    def live_load(self, jid):
+        """历史页「在实时页查看」：把这次实时转写的文字稿、纪要、导图、背景信息和词库放回实时页。"""
+        try:
+            return self._live.load(jid)
+        except RuntimeError as e:
+            return {"error": str(e)}
+
+    def live_info(self, info):
+        """改背景信息（谁的直播、标题、出场的人），转写中改了下一次请求就用。"""
+        self._live.info = info or ""
+        store.save_config({"live": store.load_config().get("live", {}) | {"info": info or ""}})
+        return {"ok": True}
+
+    def live_make_terms(self, info, lang):
+        """按背景信息让 AI 生成词库：用实时的定稿 AI（没有就用纪要的、快的那层的 AI），都没选时用校对 AI。"""
+        cfg = store.load_config()
+        if not (info or "").strip():
+            return {"error": "先在背景信息里写上是谁的直播、标题、会出现的人"}
+        c = live_ai.conf(cfg)
+        eid = c.get("acc") or c.get("sum_eng") or (c.get("fast") if c.get("fast") not in engines.MT else "") or cfg.get("proof_engine") or ""
+        if not eid or eid == "agent":
+            return {"error": "还没有能用的 AI：在右侧实时 AI 里选一个定稿用的 AI，或者在设置里加一个接口"}
+        try:
+            with engines.make_chat(cfg, eid, 180) as chat:
+                return {"terms": deepseek.make_terms(chat, {"topic": info, "field": "", "people": "", "lang": lang, "files": []})}
+        except Exception as e:
+            return {"error": str(e)[:200]}
 
     def live_sources(self, sources):
         """转写中换音源（勾选麦克风 / 系统声音、换设备）。"""
@@ -841,40 +1120,31 @@ class Api:
         return self._live.status(since, rev, srev)
 
     def live_caption(self):
-        """悬浮窗要显示的：字幕流（只追加的暂定段，不随第二遍替换）最近几条文字和译文（最多 3 条，显示几行看样式里的 lines）、正在说的草稿，以及样式。"""
-        s = self._live.state
-        return {"items": [{"text": x["text"], "tr": x.get("tr", "")} for x in s.get("cap", [])[-3:]],
-                "draft": (s["draft"] or {}).get("text", ""), "draft_tr": (s["draft"] or {}).get("tr", ""), "phase": s["phase"], "style": live.style(store.load_config())}
+        """悬浮窗要显示的：定下来的句子（只追加，不再变）最近几条和译文（最多 3 条，显示几条看样式里的 lines）、
+        还没定下来的那句加草稿（最下面一行灰色显示），以及样式。"""
+        s, ai = self._live.state, self._live.ai
+        tr_on = bool(ai and ai.conf.get("tr") in live_ai.TR_LANGS and ai.conf.get("fast"))
+        # trp：译文还在路上，悬浮窗先留出译文那一行的位置，译文到了不会把整块往上顶
+        return {"items": [{"text": x["text"], "tr": x.get("tr", "") if x.get("tr_src") == x["text"] else "",
+                           "trp": tr_on and x.get("tr_src") != x["text"] and x.get("tr_try", 0) < 2}
+                          for x in s.get("cap", [])[-8:]],  # 悬浮窗按自己的高度挑能放下的几句
+                "open": self._live.open_text(), "phase": s["phase"], "style": live.style(store.load_config())}
 
     def live_ai_get(self):
-        """实时 AI 的设置，以及能用哪些接口、密钥存了没有。"""
+        """实时 AI 的设置，以及能选哪些服务（设置里加的接口、免费大模型、免费翻译接口）、密钥齐不齐。"""
         cfg = store.load_config()
-        c = live_ai.conf(cfg)
-        free = [{"id": p, "label": deepseek.PROVIDERS[p][0], "model": m, "key": store.has_key(p)} for p, m in live_ai.FREE_LLM.items()]
-        proof = {"label": deepseek.label(cfg), "agent": cfg.get("proof_mode") == "agent", "key": store.has_key()}
-        return {"conf": c, "free": free, "proof": proof, "langs": live_ai.TR_LANGS, "tr_engines": live_ai.TR_ENGINES,
-                "baidu": store.has_key(live_ai.BAIDU_KEY)}
+        asr = [{"id": "local", "label": "本机 Qwen", "note": "免费，不联网", "ready": True}] + [
+            {"id": k, "label": e["short"], "note": "云端，" + e["price"], "ready": live_cloud.ready(k)}
+            for k, e in live_cloud.ENGINES.items()]
+        return {"conf": live_ai.conf(cfg), "choices": engines.choices(cfg, mt=True), "langs": live_ai.TR_LANGS,
+                "asr": asr, "engine": (cfg.get("live") or {}).get("engine", "local"), "qwen": models.installed(cfg, "qwen"),
+                "tones": {k: v[0] for k, v in live_ai.TONES.items()}}
 
     def live_ai_set(self, changes):
         cfg = store.load_config()
         c = live_ai.conf(cfg) | {k: v for k, v in (changes or {}).items() if k in live_ai.CONF}
         store.save_config({"live": cfg.get("live", {}) | {"ai": c}})
         self._live.set_ai(c)
-        return self.live_ai_get()
-
-    def live_ai_key(self, provider, key):
-        """保存免费大模型的密钥，或百度翻译的 APP ID 和密钥（provider 为 baidu，key 是两行）。DPAPI 加密，和翻译用的是同一个文件。"""
-        if provider == "baidu":
-            appid, _, secret = str(key).strip().partition("\n")
-            if not appid.strip() or not secret.strip():
-                return {"error": "APP ID 和密钥都要填"}
-            store.set_key(f"{appid.strip()}\n{secret.strip()}", live_ai.BAIDU_KEY)
-            return self.live_ai_get()
-        if provider not in live_ai.FREE_LLM:
-            return {"error": "不认识这个服务商"}
-        if not str(key).strip():
-            return {"error": "密钥是空的"}
-        store.set_key(str(key), provider)
         return self.live_ai_get()
 
     def live_style(self, changes):
@@ -897,7 +1167,7 @@ class Api:
         # 窗口一出现就按物理像素摆到该放的地方（core/winpos.py：混合缩放的多屏下 pywebview 的坐标换算会把窗口放到屏幕外）。
         # 不能用 hidden=True 建：pywebview 的透明窗口靠“先显示再隐藏、开始加载时再显示”这套流程，隐藏着建会丢掉透明，
         # 变成一整块灰底、圆角外露白边。
-        # easy_drag 关掉：只有字幕区（.pywebview-drag-region）能拖，右下角的拉伸手柄要自己处理鼠标
+        # easy_drag 关掉：拖动和改大小都由页面在按下鼠标时调 live_overlay_grab，由 core/winpos.drag 跟着光标挪窗口
         self._ov_hwnd = None
         self._overlay = webview.create_window("实时字幕", self._url + "overlay.html", js_api=self, width=winpos.SIZE[0],
                                               height=winpos.SIZE[1], on_top=True, frameless=True, easy_drag=False,
@@ -934,10 +1204,30 @@ class Api:
             self._overlay = None
             self._save_geom()
 
+    _drag_user32 = None  # 检查脚本换成假的光标和按键
+
+    def live_overlay_grab(self, kind="move"):
+        """悬浮窗上按下鼠标时调（move：字幕区，size：右下角手柄）：由 winpos.drag 跟着鼠标挪或改大小，松手后才返回。
+        改完大小重新变透明（winpos.reshow）。"""
+        if not (self._overlay and self._ov_hwnd) or kind not in winpos.HT:
+            return False
+        moved, crossed = winpos.drag(self._ov_hwnd, kind, OVERLAY_MIN, user32=self._drag_user32)
+        if moved and (kind == "size" or crossed):  # 改过大小、跨过显示器（缩放变了要重画）后透明窗口会变灰，重新显示一次
+            winpos.reshow(self._ov_hwnd)
+        self._overlay_track()
+        return True
+
     def live_overlay_size(self, width, height):
         """悬浮窗右下角手柄拖动时调：按左上角不动改大小。"""
         if self._overlay:
             self._overlay.resize(max(OVERLAY_MIN[0], int(width)), max(OVERLAY_MIN[1], int(height)))
+
+    def live_overlay_size_done(self):
+        """悬浮窗改完大小（手柄松开、自动拉高之后）调：重新变透明（winpos.reshow）。"""
+        if self._overlay and self._ov_hwnd:
+            winpos.reshow(self._ov_hwnd)
+            self._overlay_track()
+        return True
 
     def setup_info(self):
         """首次运行引导页要的信息：显卡、各个运行库、必装模型是否就绪。"""

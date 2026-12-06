@@ -4,3 +4,4 @@ pywin32
 jieba==0.42.1
 tinysegmenter==0.4
 PyAudioWPatch
+sherpa-onnx==2.0.3

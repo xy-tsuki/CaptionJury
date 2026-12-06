@@ -12,6 +12,7 @@
 | MiMo 音频编码器 | cstr/mimo-tokenizer-GGUF | MIT | XiaomiMiMo/MiMo-Audio-Tokenizer | MIT |
 | Whisper large-v3 | ggerganov/whisper.cpp | MIT | openai/whisper-large-v3 | Apache-2.0（Hugging Face 页）；OpenAI 代码仓库为 MIT |
 | Parakeet CTC 1.1B ja（2026-11-12 起程序不再使用，备份里仍保留） | cstr/parakeet-ctc-1.1b-ja-GGUF | Apache-2.0 | grider-transwithai/parakeet-ctc-1.1b-ja | Apache-2.0 |
+| SenseVoiceSmall（无显卡轻量模式，int8 ONNX；2026-12-06 加，不在 GitHub 备份里） | csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 | 未标注 | FunAudioLLM/SenseVoiceSmall | FunASR Model Open Source License 1.1（可以使用、复制、修改、分享，要注明来源和作者、保留模型名；不得无端诋毁该模型，否则许可终止） |
 
 所有仓库都不是 gated（不需要登录同意条款就能下载）。
 

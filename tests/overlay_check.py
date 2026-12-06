@@ -21,10 +21,11 @@ import app  # noqa: E402
 from core import winpos  # noqa: E402
 
 api = app.Api()
-CAP = [{"text": "大家好，今天我们开组会。"}, {"text": "先看一下上周的实验结果。", "tr": "先週の実験結果を見ましょう。"}]
-api._live.state.update(phase="live", items=CAP, cap=CAP,  # 悬浮窗显示只追加的字幕流
-                       draft={"a": 1, "b": 2, "text": "最近的中国の若者って"})
-api.live_style({"size": 36, "opacity": 0.4})
+CAP = [{"text": "大家好，今天我们开组会。"},
+       {"text": "先看一下上周的实验结果。", "tr": "先週の実験結果を見ましょう。", "tr_src": "先看一下上周的实验结果。"}]
+api._live.state.update(phase="live", items=CAP, cap=CAP,  # 悬浮窗上面是定下来的句子
+                       draft={"a": 1, "b": 2, "text": "最近的中国の若者って"})  # 最下面灰色一行是正在说的
+api.live_style({"size": 30, "opacity": 0.4})
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 api._url = f"http://127.0.0.1:{server.server_port}/{app.TOKEN}/"
@@ -61,17 +62,23 @@ def check():
     rect = winpos.get_rect(api._ov_hwnd)
     result["first"] = rect
     result["first_ok"] = inside(rect) and rect == winpos.place(None, mons)
-    result["lines"] = w.evaluate_js("[...document.querySelectorAll('.l')].map(e => e.className + '|' + e.textContent)")
+    result["lines"] = w.evaluate_js("[...document.querySelectorAll('.blk')].map(e => e.className + '|' + e.querySelector('.l').textContent)")
+    result["open"] = w.evaluate_js("document.querySelector('.open').textContent")
     result["tr"] = w.evaluate_js("[...document.querySelectorAll('.tr')].map(e => e.textContent)")
     api.live_style({"tr": False})  # 关掉显示译文
     time.sleep(0.8)
     result["tr_off"] = w.evaluate_js("document.querySelectorAll('.tr').length")
-    result["size"] = w.evaluate_js("getComputedStyle(document.querySelector('.l.draft')).fontSize")
+    result["size"] = w.evaluate_js("getComputedStyle(document.querySelector('.l')).fontSize")
     result["bg"] = w.evaluate_js("getComputedStyle(document.getElementById('cap')).backgroundColor")
     result["on_top"] = w.on_top
-    api.live_style({"lines": 3})  # 三行：两条旧的 + 草稿
+    api.live_style({"lines": 1})  # 只显示最新一句定下来的（加上正在说的那行）
     time.sleep(0.8)
-    result["lines3"] = w.evaluate_js("document.querySelectorAll('.l').length")
+    result["lines1"] = w.evaluate_js("document.querySelectorAll('.blk').length")
+    if os.environ.get("HOLD"):  # 留着看效果：先截一张，改一次大小，再留一会儿（透明是否还在要人眼看）
+        time.sleep(float(os.environ["HOLD"]))
+        api.live_overlay_size(w.evaluate_js("window.innerWidth") + 120, w.evaluate_js("window.innerHeight") + 40)
+        api.live_overlay_size_done()
+        time.sleep(float(os.environ["HOLD"]))
     # 模拟鼠标：右下角手柄拖 (+60, +30) 改大小（CSS 像素）；按住字幕区拖动移动窗口
     before = w.evaluate_js("[window.innerWidth, window.innerHeight]")
     ev = "(t, x, y) => new MouseEvent(t, {bubbles: true, screenX: x, screenY: y, clientX: 10, clientY: 10})"
@@ -102,9 +109,10 @@ def check():
 webview.start(check)
 print(result)
 assert result["first_ok"], result  # 第一次打开就在屏幕里（主屏下方正中）
-assert result["lines"] == ["l old|先看一下上周的实验结果。", "l draft|最近的中国の若者って"], result
-assert result["size"] == "36px" and "0.4" in result["bg"] and result["on_top"] and result["closed"], result
-assert result["lines3"] == 3, result
+assert result["lines"] == ["blk old|大家好，今天我们开组会。", "blk|先看一下上周的实验结果。"], result
+assert result["open"] == "最近的中国の若者って", result
+assert result["size"] == "30px" and "0.4" in result["bg"] and result["on_top"] and result["closed"], result
+assert result["lines1"] == 1, result
 assert result["tr"] == ["先週の実験結果を見ましょう。"] and result["tr_off"] == 0, result  # 有译文时跟在原文下面，可以关掉
 assert result["grip"] == [60, 30], result  # 手柄拖动改了大小
 assert result["moved"][0] < 0 and result["moved"][1] < 0, result  # 拖字幕区把窗口往左上移了

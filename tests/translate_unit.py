@@ -75,7 +75,7 @@ assert T.summary(g) == {"sentences": 1, "done": 1, "stale": 0, "ask": 0}
 # 语言：已经是目标语言的句子原样保留
 assert T.lang_of([seg(1, "这个好吃", 0, 1, "zh")]) == "zh"
 assert T.lang_of([seg(1, "それな", 0, 1, "zh")]) == "ja"  # 有假名就是日语
-assert T.default_target({"lang": "zh"}) == "ja" and T.default_target({"lang": "mix"}) == "zh"
+assert T.default_target({"lang": "zh"}) == "mutual" and T.default_target({"lang": "mix"}) == "mutual"  # 默认中日互译
 assert T.default_target({"lang": "zh", "tr_lang": "zh"}) == "zh"
 
 # pick：没翻过的和需要重翻的
@@ -503,4 +503,52 @@ assert nc2.names_asked == 0 and nc2.seen[0] == [{"src": "すいせい", "tr": "�
 nc3 = NameChat()
 T.run(job_n, {"glossary": "", "proof_mode": "api"}, "zh", "proof", [2], chat=nc3, cache=box_n.pair, batch=2, fresh=True)
 assert nc3.names_asked == 0 and nc3.seen == [[{"src": "すいせい", "tr": "彗星"}]]  # 只翻一句：不再定，沿用
+
+# 中日互译：日语句子翻成中文、中文句子翻成日语，没有原样保留的；进度按两份加起来报
+job_m = {"name": "a.mp4", "lang": "mix", "segments": [seg(1, "今日はいい天気", 0, 2, "ja"), seg(2, "很好吃", 2, 4, "zh"),
+                                                      seg(3, "それな", 4, 5, "zh")]}
+eng = FakeEngine({"今日はいい天気": "今天天气好", "很好吃": "おいしい", "それな": "就是说"})
+todo = T.pick(job_m["segments"], "mutual")
+seen = []
+st = T.run(job_m, {"glossary": ""}, "mutual", eng, todo, report=lambda d, n: seen.append((d, n)))
+assert job_m["tr_lang"] == "mutual" and st == {"done": 3, "keep": 0, "ask": 0, "failed": 0}, st
+assert [s["tr"] for s in job_m["segments"]] == ["今天天气好", "おいしい", "就是说"]
+assert sorted((c[1], c[2]) for c in eng.calls) == [("ja", "zh"), ("zh", "ja")] and seen[-1] == (3, 3)
+assert T.target_of([seg(1, "很好吃", 0, 1, "zh")], "mutual") == "ja" and T.target_of([seg(1, "很好吃", 0, 1, "zh")], "zh") == "zh"
+# 以前按「翻成中文」原样保留的中文句子，改成互译时要翻
+job_m["segments"][1].update(tr="很好吃", tr_st="keep", tr_by="keep", tr_src=T.fp("很好吃"))
+assert T.pick(job_m["segments"], "mutual") == [1] and T.pick(job_m["segments"], "zh") == []
 print("names ok")
+
+
+# 接口翻译时用户取消：还没发的批不再发（Codex 审查 P2）
+class Stop(Exception):
+    pass
+
+
+class CountChat(FakeChat):
+    batch = 1
+
+    def ask(self, system, payload, history=()):
+        self.asked.append(payload)
+        return {"items": [{"id": r["id"], "text": f"这是第{r['id']}句话"} for r in payload["segments"]]}, "raw"
+
+
+cc, flag = CountChat(), {"n": 0}
+
+
+def check():
+    flag["n"] += 1
+    if flag["n"] > 2:
+        raise Stop()
+
+
+job4 = {"name": "x.mp4", "lang": "ja", "segments": [seg(i, f"文{i}です", i * 2, i * 2 + 2, "ja") for i in range(1, 13)]}
+saved4 = Box()
+try:
+    T.run(job4, cfg, "zh", "proof", T.pick(job4["segments"], "zh"), chat=cc, cache=saved4.pair, check=check)
+    raise AssertionError("取消了还在翻")
+except Stop:
+    pass
+assert len(cc.asked) < 12, len(cc.asked)
+print("cancel ok")

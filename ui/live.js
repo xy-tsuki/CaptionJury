@@ -13,12 +13,16 @@ async function renderLive() {
   const saved = (S.cfg && S.cfg.live) || {};
   if (!LV.style) LV.style = Object.assign({ size: 30, opacity: 0.6 }, saved.style || {});
   if (!LV.lang) LV.lang = saved.lang || S.lang || 'mix';
+  if (LV.info == null) LV.info = saved.info || '';
+  if (LV.dual == null) LV.dual = !!saved.dual;
   if (!LV.src) {
     const keep = (saved.sources || []).map(Number);
     const pick = (list) => (list.find((d) => keep.includes(d.index)) || list.find((d) => d.default) || list[0] || {}).index;
     LV.src = { mic: pick(LV.devs.mic), loop: pick(LV.devs.loop), useMic: !keep.length || LV.devs.mic.some((d) => keep.includes(d.index)), useLoop: LV.devs.loop.some((d) => keep.includes(d.index)) };
   }
   LV.ai = await api().live_ai_get();
+  if (!LV.engine) LV.engine = LV.ai.engine || 'local';
+  if (!LV.ai.asr.some((e) => e.id === LV.engine && e.ready)) LV.engine = 'local';
   const st = await api().live_status(0, null, null);
   LV.items = st.items; LV.since = st.total; LV.rev = st.rev; LV.phase = st.phase;
   LV.summary = st.summary; LV.srev = st.srev; LV.aiState = st.ai;
@@ -30,7 +34,7 @@ async function renderLive() {
       <div class="lv-head"><h1>实时转写</h1><span class="lv-state" id="lvstate"></span><span class="faint small mono" id="lvmeta"></span></div>
       <div class="lv-body">
         <div class="lv-text" id="lvtext" aria-live="polite"></div>
-        <aside class="lv-sum" id="lvsum" aria-label="会议摘要" hidden></aside>
+        <aside class="lv-sum" id="lvsum" aria-label="纪要" hidden></aside>
       </div>
       <div class="lv-foot" id="lvfoot"></div>
     </section>
@@ -45,18 +49,25 @@ async function renderLive() {
           <span class="faint small">组会用麦克风；看直播、网课选系统声音；线上会议两个一起选。转写中也可以换。</span>
         </div>
         <div class="m-sec"><span class="lbl">识别语言</span><div class="seg" role="group" aria-label="识别语言">${langs}</div></div>
+        <div class="m-sec"><span class="lbl">识别引擎</span><div class="seg" role="group" aria-label="识别引擎">${LV.ai.asr.map((e) => `<button type="button" class="${LV.engine === e.id ? 'on' : ''}" aria-pressed="${LV.engine === e.id}" data-leng="${e.id}" ${e.ready ? '' : 'data-nokey="1"'}>${esc(e.label)}</button>`).join('')}</div>
+          <span class="faint small" id="lvengnote"></span>
+          <label class="check" id="lvdualrow"><input type="checkbox" id="lvdual" ${LV.dual ? 'checked' : ''} ${LV.ai.qwen ? '' : 'disabled'}>同时用本机 Qwen 对照</label>
+          <span class="faint small" id="lvdualnote"></span></div>
+        <div class="m-sec"><label class="lbl" for="lvinfo">背景信息</label>
+          <textarea class="field terms" id="lvinfo" rows="2" placeholder="谁的直播 / 会议、标题、会出现的人、想要的语气……&#10;交给实时 AI（译文、定稿、纪要）当前提：专有名词更准，译文按场合定语气（讲座严肃、直播贴合人设）。转写中也能改。">${esc(LV.info)}</textarea>
+        </div>
         <div class="m-sec"><label class="lbl" for="lvterms">词库</label>
-          <textarea class="field terms" id="lvterms" rows="3" placeholder="每行一个词：人名、项目名、术语……&#10;开始前定好，作为 Qwen 的提示；设置里的术语表照常使用。">${esc(LV.terms)}</textarea>
-          <div class="t-bar"><button class="btn sm" type="button" id="lvimp">导入词库</button><button class="btn sm" type="button" id="lvcopy">用新建页的词库</button></div>
+          <textarea class="field terms" id="lvterms" rows="3" placeholder="每行一个词：人名、项目名、术语……&#10;开始前定好，作为识别的提示（本机 Qwen 和云端都用）；设置里的术语表照常使用。">${esc(LV.terms)}</textarea>
+          <div class="t-bar"><button class="btn sm" type="button" id="lvimp">导入词库</button><button class="btn sm" type="button" id="lvcopy">用新建页的词库</button><button class="btn sm" type="button" id="lvexpterms">导出词库</button><button class="btn sm" type="button" id="lvgen">按背景信息让 AI 生成</button></div>
         </div>
         <div class="m-sec" id="lvai"></div>
         <div class="m-sec"><span class="lbl">悬浮字幕</span>
           <label class="check"><input type="checkbox" id="lvov" ${LV.overlay ? 'checked' : ''}>显示置顶悬浮窗（可拖动）</label>
           <label class="lv-range"><span>字号</span><input type="range" id="lvsize" min="16" max="64" step="2" value="${LV.style.size}"><b class="mono" id="lvsizev">${LV.style.size}</b></label>
-          <label class="lv-range"><span>底色</span><input type="range" id="lvop" min="0" max="1" step="0.05" value="${LV.style.opacity}"><b class="mono" id="lvopv">${Math.round(LV.style.opacity * 100)}%</b></label>
+          <label class="lv-range"><span>背景不透明度</span><input type="range" id="lvop" min="0" max="1" step="0.05" value="${LV.style.opacity}"><b class="mono" id="lvopv">${Math.round(LV.style.opacity * 100)}%</b></label>
           <label class="check"><input type="checkbox" id="lvovtr" ${LV.style.tr !== false ? 'checked' : ''}>有译文时显示译文</label>
-          <div class="lv-range"><span>行数</span><div class="seg" role="group" aria-label="悬浮窗显示几行">${[1, 2, 3].map((n) => `<button type="button" class="${(LV.style.lines || 2) === n ? 'on' : ''}" aria-pressed="${(LV.style.lines || 2) === n}" data-lvlines="${n}">${n}</button>`).join('')}</div></div>
-          <span class="faint small">拖字幕移动，拖右下角改大小，位置和大小下次照旧。</span>
+          <label class="lv-range"><span>译文</span><input type="range" id="lvtrs" min="0.5" max="1" step="0.05" value="${LV.style.tr_scale || 0.8}"><b class="mono" id="lvtrsv">${Math.round((LV.style.tr_scale || 0.8) * 100)}%</b></label>
+          <span class="faint small">拖字幕移动，拖右下角改大小；窗口拉多高就显示几句，放不下时先收起最旧的。位置和大小下次照旧。译文字号是原文的百分比。</span>
         </div>
       </div>
       <div class="m-go" id="lvgo"></div>
@@ -75,7 +86,29 @@ function liveSources() {
   return out;
 }
 
+function engNote() {
+  const e = LV.ai.asr.find((x) => x.id === LV.engine) || LV.ai.asr[0];
+  const el = $('#lvengnote');
+  if (el) el.textContent = e.id === 'local' ? '本机 Qwen：免费、不联网，占显卡，和文件转写不能同时跑。'
+    : `${e.label}：${e.note}，录音会上传到服务商；${LV.dual ? '' : '不占显卡，'}延迟更低、更准${LV.dual ? '' : '，可以和文件转写同时跑'}。`;
+  const row = $('#lvdualrow'), note = $('#lvdualnote');
+  if (!row) return;
+  row.hidden = note.hidden = e.id === 'local';
+  note.textContent = !LV.ai.qwen ? '要先装好本机的 Qwen3-ASR 1.7B 模型。'
+    : '云端每说完一句，本机 Qwen 把同一段再识别一遍，两份写法一起交给定稿的 AI 对照，同音字、专有名词更准。要开「定稿」才有用；定稿的输入多大约一半，要占显卡（和文件转写不能同时跑）。';
+}
+
 function bindLive() {
+  engNote();
+  $$('[data-leng]').forEach((b) => {
+    b.onclick = () => {
+      if (b.dataset.nokey) return toast(`还没填 ${b.textContent} 的密钥：设置 → API 接口 → 云端转写 里填好就能用`);
+      LV.engine = b.dataset.leng;
+      $$('[data-leng]').forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
+      engNote(); drawGo();
+    };
+  });
+  $('#lvdual').onchange = () => { LV.dual = $('#lvdual').checked; engNote(); };
   $$('[data-llang]').forEach((b) => { b.onclick = () => { LV.lang = b.dataset.llang; $$('[data-llang]').forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); }); }; });
   // 转写中也能改音源：改完马上切换；切换失败（比如两个都取消了）就把界面改回去
   const sync = () => {
@@ -102,6 +135,30 @@ function bindLive() {
     LV.terms = [LV.terms.trim(), r.text.trim()].filter(Boolean).join('\n');
     $('#lvterms').value = LV.terms;
   };
+  let infoT = null;
+  const NL = String.fromCharCode(10);
+  $('#lvinfo').oninput = () => {
+    LV.info = $('#lvinfo').value;
+    clearTimeout(infoT); infoT = setTimeout(() => api().live_info(LV.info), 600);  // 停手再存，转写中下一次 AI 请求就用
+  };
+  $('#lvgen').onclick = async () => {
+    const b = $('#lvgen');
+    b.disabled = true; b.textContent = '正在生成…';
+    try {
+      const r = await api().live_make_terms(LV.info, LV.lang);
+      if (r.error) return toast(r.error);
+      const have = new Set(LV.terms.split(/\r?\n/).map((x) => x.trim()).filter(Boolean));
+      const add = r.terms.filter((t) => !have.has(t));
+      LV.terms = [LV.terms.trim(), ...add].filter(Boolean).join(NL);
+      $('#lvterms').value = LV.terms;
+      toast(add.length ? `加了 ${add.length} 个词，看一眼再开始` : '没有新的词');
+    } finally { b.disabled = false; b.textContent = '按背景信息让 AI 生成'; }
+  };
+  $('#lvexpterms').onclick = async () => {
+    if (!LV.terms.trim()) return toast('词库是空的');
+    const r = await api().save_terms(LV.terms);
+    if (r) toast('已保存：' + r.path);
+  };
   $('#lvcopy').onclick = () => {
     if (!S.terms.trim()) return toast('新建页的词库是空的');
     LV.terms = S.terms; $('#lvterms').value = LV.terms;
@@ -113,12 +170,8 @@ function bindLive() {
   $('#lvop').oninput = () => { $('#lvopv').textContent = Math.round($('#lvop').value * 100) + '%'; };
   $('#lvop').onchange = () => style('opacity', Number($('#lvop').value));
   $('#lvovtr').onchange = () => style('tr', $('#lvovtr').checked);
-  $$('[data-lvlines]').forEach((b) => {
-    b.onclick = () => {
-      $$('[data-lvlines]').forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
-      style('lines', Number(b.dataset.lvlines));
-    };
-  });
+  $('#lvtrs').oninput = () => { $('#lvtrsv').textContent = Math.round($('#lvtrs').value * 100) + '%'; };
+  $('#lvtrs').onchange = () => style('tr_scale', Number($('#lvtrs').value));
   const box = $('#lvtext');
   box.onscroll = () => { LV.follow = box.scrollTop + box.clientHeight >= box.scrollHeight - 30; };
 }
@@ -140,25 +193,37 @@ function drawGo() {
     if (setHtml(go, `<button class="btn solid" type="button" id="lvstop" ${LV.phase === 'saving' ? 'disabled' : ''}>${LV.phase === 'loading' ? '取消' : '结束并保存'}</button><span class="faint">结束后存成任务，可以进校对页修改。</span>`)) {
       $('#lvstop').onclick = () => api().live_stop();
     }
-  } else if (running) {
-    setHtml(go, '<a class="btn solid" href="#progress">有任务正在转写，查看进度</a><span class="faint">文件转写结束后才能开始实时转写（两边会抢显卡）。</span>');
+  } else if (running && LV.engine === 'local') {
+    setHtml(go, '<a class="btn solid" href="#progress">有任务正在转写，查看进度</a><span class="faint">文件转写结束后才能用本机模型实时转写（两边会抢显卡）；改用云端识别可以同时跑。</span>');
   } else {
     const n = liveSources().length;
-    if (setHtml(go, `<button class="btn solid" type="button" id="lvgo1" ${n ? '' : 'disabled'}>开始实时转写</button><span class="faint">${!n ? '至少选一个音源。' : AI_ON(LV.ai && LV.ai.conf) ? '识别在本机；开着的 AI 功能会联网。' : '只在本机识别，不联网。'}</span>`)) {
+    if (setHtml(go, `<button class="btn solid" type="button" id="lvgo1" ${n ? '' : 'disabled'}>开始实时转写</button><span class="faint">${!n ? '至少选一个音源。' : LV.engine !== 'local' ? '识别在云端，录音会上传。' : AI_ON(LV.ai && LV.ai.conf) ? '识别在本机；开着的 AI 功能会联网。' : '只在本机识别，不联网。'}</span>`)) {
       $('#lvgo1').onclick = startLive;
     }
   }
   $$('.m-form input, .m-form select, .m-form textarea, .m-form .seg button').forEach((el) => {
-    if (['lvov', 'lvsize', 'lvop', 'lvovtr'].includes(el.id) || el.dataset.lvlines || el.closest('#lvai')) return;  // 悬浮窗和 AI 随时可以调
+    if (['lvov', 'lvsize', 'lvop', 'lvovtr', 'lvtrs', 'lvinfo'].includes(el.id) || el.closest('#lvai')) return;  // 悬浮窗和 AI 随时可以调
     const src = ['lvmic', 'lvloop', 'lvmicdev', 'lvloopdev'].includes(el.id);  // 音源在转写中也能换，加载和保存时不行
     el.disabled = (src ? busy && LV.phase !== 'live' : busy) || (el.id === 'lvmic' && !LV.devs.mic.length) || (el.id === 'lvloop' && !LV.devs.loop.length);
   });
 }
 
+/* 历史页「实时页查看」：后台把这次的文字稿和纪要放回实时页（Api.live_load），背景信息和词库填回输入框 */
+async function liveView(jid) {
+  const r = await api().live_load(jid);
+  if (r.error) return toast(r.error);
+  LV.info = r.info || '';
+  LV.terms = (r.terms || []).join('\n');
+  if (r.lang) LV.lang = r.lang;
+  LV.items = []; LV.since = 0; LV.rev = null; LV.srev = null; LV.summary = null; LV.follow = false;
+  if (location.hash === '#live') renderLive(); else location.hash = '#live';
+}
+
 async function startLive() {
-  const r = await api().live_start(liveSources().map(String), LV.lang, LV.terms);
+  const r = await api().live_start(liveSources().map(String), LV.lang, LV.terms, LV.engine, LV.info, LV.engine !== 'local' && LV.dual);
   if (r.error) return toast(r.error);
   LV.items = []; LV.since = 0; LV.rev = null; LV.follow = true;
+  LV.summary = null; LV.srev = null; drawSum();  // 新开一段：上一段的要点和导图马上清掉，不等新纪要来覆盖
   $('#lvtext').innerHTML = '';
   if (!LV.overlay) { LV.overlay = await api().live_overlay(true); $('#lvov').checked = LV.overlay; }
   pollLive();
@@ -185,12 +250,12 @@ function drawLive(st) {
     d.querySelector('.x').textContent = st.draft.text;
   } else if (d) d.remove();
   if (!LV.items.length && !st.draft) {
-    box.innerHTML = `<div class="lv-empty faint">${LV.phase === 'idle' ? '选好音源后点「开始实时转写」，说的话会一段段出现在这里。先显示的是浅色的暂定结果，攒够十几秒或停下来时，会把这段整段再识别一遍，换成更准的定稿。' : LV.phase === 'live' ? '正在听……' : ''}</div>`;
+    box.innerHTML = `<div class="lv-empty faint">${LV.phase === 'idle' ? (LV.engine !== 'local' ? '选好音源后点「开始实时转写」，说的话会出现在这里：正在说的这句先出灰色草稿，说完一句换成云端的定稿。' : '选好音源后点「开始实时转写」，说的话会出现在这里：正在说的这句先出灰色草稿，说完一句就定下来。') : LV.phase === 'live' ? '正在听……' : ''}</div>`;
     box.dataset.n = 0;
   } else $('.lv-empty', box)?.remove();
   if (LV.follow) box.scrollTop = box.scrollHeight;
   const state = $('#lvstate');
-  state.textContent = LIVE_PHASE[LV.phase] || '';
+  state.textContent = (LV.phase === 'loading' && LV.engine !== 'local' ? '正在连接云端…' : LIVE_PHASE[LV.phase]) || '';
   state.className = `lv-state ${LV.phase}`;
   const meta = [];
   if (st.device) meta.push(st.device);
@@ -206,7 +271,7 @@ function drawLive(st) {
     $('#lvlevel').style.width = Math.min(100, st.level * 2) + '%';
   } else if (LV.phase === 'error') setHtml(foot, `<span class="warn">${esc(st.error)}</span>`);
   else if (LV.phase === 'done' && st.job) {
-    if (!setHtml(foot, `<span>已存成任务。</span><button class="btn solid sm" type="button" id="lvrev">去校对</button><button class="btn sm" type="button" id="lvfull">补跑完整流程</button>${warn}`)) return drawGo();
+    if (!setHtml(foot, `<span>${st.view ? `正在看历史记录：${esc(st.view)}` : '已存成任务。'}</span><button class="btn solid sm" type="button" id="lvrev">去校对</button><button class="btn sm" type="button" id="lvfull">补跑完整流程</button>${warn}`)) return drawGo();
     $('#lvrev').onclick = async () => { await openJob(st.job); S.flt = 'all'; location.hash = '#review'; };
     $('#lvfull').onclick = async () => {
       const j = await api().job(st.job);
@@ -224,6 +289,8 @@ async function pollLive() {
   try {
     const st = await api().live_status(LV.since, LV.rev, LV.srev);
     if (st.summary) { LV.summary = st.summary; LV.srev = st.srev; }
+    else if (st.srev !== LV.srev && LV.srev != null) { LV.summary = null; LV.srev = st.srev; }  // 换了一段（看历史、新开）但这段没有纪要
+    LV.viewName = st.view || '';
     // reset：第二遍定稿替换了暂定段，或者新开了一次，整份重给，正文整页重画
     if (st.reset) { LV.items = st.items; const box = $('#lvtext'); if (box) box.dataset.n = ''; }
     else LV.items = LV.items.concat(st.items);
@@ -238,85 +305,77 @@ async function pollLive() {
   }
 }
 
-/* ---------- AI：修正、摘要、翻译（core/live_ai.py） ---------- */
+/* ---------- AI：即时译文、定稿（修正和准的译文）、纪要（core/live_ai.py） ----------
+   每项各选用哪个服务（设置里加的接口、免费大模型、免费翻译接口，core/engines.py 的编号），一行一项；
+   缺密钥时下面一行提示去设置里填。 */
 function drawAi() {
   const box = $('#lvai');
   if (!box || !LV.ai) return;
-  const c = LV.ai.conf, free = LV.ai.free.find((f) => f.id === c.provider) || LV.ai.free[0], proof = LV.ai.proof;
-  const opt = (pairs, cur) => pairs.map(([k, v]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${esc(v)}</option>`).join('');
-  // 纪要、AI 翻译可以单独选接口；用到「下面选的 AI」（或免费大模型）时才显示它的密钥设置
-  const own = (e) => !e || e === 'llm';
-  const usesAi = c.fix || (c.summary && own(c.sum_engine)) || (c.tr && c.tr_engine === 'ai' && own(c.tr_ai));
-  const proofNote = () => (proof.agent ? '<span class="warn">校对 AI 现在是「复制给 Agent」方式，实时用不了。</span>'
-    : proof.key ? `现在用 ${esc(proof.label)}。` : `<span class="warn">校对 AI（${esc(proof.label)}）还没有保存密钥。</span>`);
-  let trWho = '';
-  if (c.tr && c.tr_engine === 'google') trWho = '<span class="faint small">不用密钥，最快（零点几秒）；中国大陆要能访问谷歌。不是官方接口，请求多了会被限流，被限流时自动歇一会儿再试。</span>';
-  else if (c.tr && c.tr_engine === 'baidu') {
-    trWho = LV.ai.baidu ? '<span class="faint small">已保存百度翻译的 APP ID 和密钥。中国大陆能直接用；一秒最多请求一次。</span>'
-      : `<div class="lv-key lv-key2"><input class="field" id="lvbdid" placeholder="APP ID" autocomplete="off"><input class="field" type="password" id="lvbdkey" placeholder="密钥" autocomplete="off"><button class="btn sm" type="button" id="lvbdsave">保存</button></div>
-         <span class="faint small">在百度翻译开放平台（fanyi-api.baidu.com）注册、开通通用文本翻译后拿到，个人认证后每月有免费额度。</span>`;
-  } else if (c.tr) {
-    trWho = `<label class="lv-range lv-tr"><span>AI 用</span><select class="field" id="lvaitrai" aria-label="翻译用哪个 AI">${opt([['', '和修正一样'], ['llm', '免费大模型'], ['proof', '校对 AI']], c.tr_ai || '')}</select></label>
-      <span class="faint small">AI 会结合前文认出识别错的游戏名、店名、人名，译文最准；建议用校对 AI（比如不带思考的 DeepSeek，一句一两秒）。免费小模型不认识这些名字。${c.tr_ai === 'proof' ? proofNote() : ''}</span>`;
-  }
-  const eng = [['llm', '免费大模型'], ['proof', '校对 AI']].map(([k, v]) => `<button type="button" class="${c.engine === k ? 'on' : ''}" aria-pressed="${c.engine === k}" data-lvaieng="${k}">${v}</button>`).join('');
-  let who;
-  if (c.engine === 'llm') {
-    who = `<select class="field" id="lvaiprov" aria-label="免费大模型服务商">${LV.ai.free.map((f) => `<option value="${f.id}" ${f.id === free.id ? 'selected' : ''}>${esc(f.label)} · ${esc(f.model)}</option>`).join('')}</select>`
-      + (free.key ? `<span class="faint small">已保存${esc(free.label)}的密钥。</span>`
-        : `<div class="lv-key"><input class="field" type="password" id="lvaikey" placeholder="粘贴${esc(free.label)}的 API 密钥" autocomplete="off"><button class="btn sm" type="button" id="lvaikeysave">保存</button></div>
-           <span class="faint small">在${esc(free.label)}官网注册后免费创建；加密保存在本机，翻译也用这一个。</span>`);
-  } else {
-    who = proof.agent ? '<span class="warn">校对 AI 现在是「复制给 Agent」方式，实时用不了：去设置里换成接口，或改用免费大模型。</span>'
-      : proof.key ? `<span class="faint small">用设置里的校对 AI：${esc(proof.label)}。带思考过程的模型很慢，实时建议换不带思考的。</span>`
-        : `<span class="warn">校对 AI（${esc(proof.label)}）还没有保存密钥，去设置里填。</span>`;
-  }
-  box.innerHTML = `<span class="lbl">翻译（需要联网）</span>
-    <label class="lv-range lv-tr"><span>译成</span><select class="field" id="lvaitr" aria-label="翻译成">${opt([['', '不翻译']].concat(Object.entries(LV.ai.langs)), c.tr)}</select></label>
-    ${c.tr ? `<label class="lv-range lv-tr"><span>用</span><select class="field" id="lvaitre" aria-label="翻译用什么">${opt(Object.entries(LV.ai.tr_engines), c.tr_engine)}</select></label>` : ''}
-    ${trWho}
-    <span class="lbl lv-lbl2">AI（需要联网）</span>
-    <label class="check"><input type="checkbox" id="lvaifix" ${c.fix ? 'checked' : ''}>修正字幕（同音字、专有名词）</label>
-    <label class="check"><input type="checkbox" id="lvaisum" ${c.summary ? 'checked' : ''}>会议纪要（要点、导图）</label>
-    ${c.summary ? `<label class="lv-range lv-tr lv-sume"><span>纪要用</span><select class="field" id="lvaisume" aria-label="纪要用哪个 AI">${opt([['', '和修正一样'], ['llm', '免费大模型'], ['proof', '校对 AI']], c.sum_engine || '')}</select></label>
-      <span class="faint small">纪要每两分钟按整段重写一次，不急，建议用写得更好的校对 AI（比如 DeepSeek）；免费小模型写得比较潦草。${c.sum_engine === 'proof' ? proofNote() : ''}</span>` : ''}
-    <div class="seg small" role="group" aria-label="用哪个 AI">${eng}</div>
-    ${usesAi ? who : ''}
-    <span class="faint small">${AI_ON(c) ? '开着的这几项会把识别出的文字发给所选服务商。转写中也能开关。' : '都不开就只在本机识别，不联网。'}</span>
-    <span class="small" id="lvaistate"></span>`;
+  const c = LV.ai.conf, ch = LV.ai.choices;
+  const find = (id) => ch.find((x) => x.id === id);
+  const opt = (list, cur, empty) => (empty ? `<option value="" ${cur ? '' : 'selected'}>${esc(empty)}</option>` : '')
+    + list.map((x) => `<option value="${x.id}" ${x.id === cur ? 'selected' : ''}>${esc(x.label)}${x.ok ? '' : '（还没填密钥）'}</option>`).join('');
+  const ai = ch.filter((x) => x.kind !== 'mt');
+  // 快的那层：免费的排前面（谷歌、微软、百度、免费大模型），付费接口放最后
+  const fastList = ch.filter((x) => x.kind === 'mt').concat(ch.filter((x) => x.kind === 'free'), ch.filter((x) => x.kind === 'api'));
+  const tr = !!c.tr, accOn = !!c.acc && (c.fix || tr);
+  const row = (id, label, on, sel, aria) => `<div class="lv-airow ${on ? '' : 'off'}">${label}<select class="field" id="${id}" aria-label="${aria}" ${on ? '' : 'disabled'}>${sel}</select></div>`;
+  const notes = [];
+  const missing = [...new Set([tr && c.fast, accOn && c.acc, c.summary && (c.sum_eng || c.acc)].filter(Boolean))].map(find).filter((x) => x && !x.ok);
+  if (missing.length) notes.push(`<p class="warn">${missing.map((x) => esc(x.label.replace(/（.*）$/, ''))).join('、')} 还没填密钥：<a href="#settings">去设置里填</a>。</p>`);
+  if (tr && (find(c.fast) || {}).kind === 'api') notes.push('<p class="faint small">即时译文用的是付费接口：每说完一段就请求一次，比较花钱，正在说的那句也不翻。省钱可以改用谷歌、微软或免费大模型，准的译文交给下面的「定稿」。</p>');
+  if (c.fast === 'google' && tr) notes.push('<p class="faint small">谷歌翻译不是官方接口，请求多了会被限流（自动歇一会儿再试）；中国大陆要能访问谷歌。</p>');
+  box.innerHTML = `<span class="lbl">AI 和翻译（需要联网）</span>
+    <div class="lv-ai">
+      <div class="lv-airow"><label for="lvaitr">翻译成</label><select class="field" id="lvaitr">${opt(Object.entries(LV.ai.langs).map(([k, v]) => ({ id: k, label: v, ok: true })), c.tr, '不翻译')}</select></div>
+      ${row('lvaitone', '<span class="lv-sub">译文语气</span>', tr, opt(Object.entries(LV.ai.tones || {}).map(([k, v]) => ({ id: k, label: v, ok: true })), c.tone || 'auto'), '译文用什么语气')}
+      ${row('lvaifast', '<span class="lv-sub">即时译文</span>', tr, opt(fastList, c.fast), '即时译文用什么')}
+      <div class="lv-airow"><span><label class="check"><input type="checkbox" id="lvaifix" ${c.fix ? 'checked' : ''}>修正字幕</label></span><span class="faint small">${c.fix ? '定稿时改同音字和专有名词' : '不修正'}</span></div>
+      ${row('lvaiacc', '<span class="lv-sub">定稿用</span>', tr || c.fix, opt(ai, c.acc, tr ? '不做（只用即时译文）' : '不修正'), '定稿的修正和翻译用哪个 AI')}
+      <div class="lv-airow lv-airow1"><label class="check"><input type="checkbox" id="lvaisum" ${c.summary ? 'checked' : ''}>纪要（要点和导图）</label></div>
+      ${row('lvaisume', '<span class="lv-sub">纪要用</span>', c.summary, opt(ai, c.sum_eng, '和定稿一样'), '纪要用哪个 AI')}
+    </div>
+    <details class="lv-help" id="lvaihelp" ${LV.aiHelp ? 'open' : ''}><summary>这几项是什么、怎么选？</summary>
+      <ul>
+        <li><b>即时译文</b>：字幕一定下来就翻，给悬浮窗看，要快。用免费的翻译接口，或便宜快的 AI（DeepSeek Flash、qwen-flash）。</li>
+        <li><b>定稿</b>：下一句出来时把上一句连同前文交给 AI，一次改正同音字、专有名词并重新翻译，换掉即时译文；后文说明了前面的意思时还会回头改。要准，用设置里加的接口：GPT-6.1 Terra 最准，GPT-6 Luna 便宜，中国大陆可以用 DeepSeek。</li>
+        <li><b>纪要</b>：大约每分钟按整段重写一次要点和思维导图，不急，用便宜的 GPT-6 Luna 就够。</li>
+        <li><b>译文语气</b>：直播选「可爱俏皮」或「自然口语」，讲座、会议选「严肃准确」；「自动」按背景信息判断。</li>
+      </ul>
+    </details>
+    ${notes.join('')}
+    <p class="faint small">${AI_ON(c) ? '开着的这几项会把识别出的文字发给所选服务。转写中也能改。' : '都不开就只在本机识别，不联网。'}</p>
+    <p class="small" id="lvaistate"></p>`;
+  $('#lvaihelp').ontoggle = (e) => { LV.aiHelp = e.target.open; };
   const set = async (changes) => {
     LV.ai = await api().live_ai_set(changes);
     if (S.cfg) S.cfg.live = Object.assign({}, S.cfg.live, { ai: LV.ai.conf });
     drawAi(); drawGo(); drawSum();
   };
-  $('#lvaifix').onchange = () => set({ fix: $('#lvaifix').checked });
-  $('#lvaisum').onchange = () => set({ summary: $('#lvaisum').checked });
-  if ($('#lvaisume')) $('#lvaisume').onchange = () => set({ sum_engine: $('#lvaisume').value });
   $('#lvaitr').onchange = () => set({ tr: $('#lvaitr').value });
-  if ($('#lvaitre')) $('#lvaitre').onchange = () => set({ tr_engine: $('#lvaitre').value });
-  if ($('#lvaitrai')) $('#lvaitrai').onchange = () => set({ tr_ai: $('#lvaitrai').value });
-  $$('[data-lvaieng]').forEach((b) => { b.onclick = () => set({ engine: b.dataset.lvaieng }); });
-  if ($('#lvaiprov')) $('#lvaiprov').onchange = () => set({ provider: $('#lvaiprov').value, model: '' });
-  const saveKey = async (provider, key) => {
-    const r = await api().live_ai_key(provider, key);
-    if (r.error) return toast(r.error);
-    LV.ai = r; drawAi(); toast('已加密保存');
-  };
-  if ($('#lvaikeysave')) $('#lvaikeysave').onclick = () => saveKey(free.id, $('#lvaikey').value);
-  if ($('#lvbdsave')) $('#lvbdsave').onclick = () => saveKey('baidu', `${$('#lvbdid').value}\n${$('#lvbdkey').value}`);
+  $('#lvaitone').onchange = () => set({ tone: $('#lvaitone').value });
+  $('#lvaifast').onchange = () => set({ fast: $('#lvaifast').value });
+  $('#lvaifix').onchange = () => set({ fix: $('#lvaifix').checked });
+  $('#lvaiacc').onchange = () => set({ acc: $('#lvaiacc').value });
+  $('#lvaisum').onchange = () => set({ summary: $('#lvaisum').checked });
+  $('#lvaisume').onchange = () => set({ sum_eng: $('#lvaisume').value });
   drawAiState(LV.aiState);
 }
+
+const fmtTok = (n) => (n >= 10000 ? (n / 10000).toFixed(1) + ' 万 token' : n + ' token');
 
 function drawAiState(a) {
   LV.aiState = a;
   const el = $('#lvaistate');
   if (!el) return;
   const busy = ['loading', 'live', 'saving'].includes(LV.phase);
-  if (!a || (!busy && !a.calls && !a.error)) { el.textContent = ''; el.className = 'small'; return; }
+  if (!a || (!busy && !a.calls && !a.error && !a.usage)) { el.textContent = ''; el.className = 'small'; return; }
   const bits = [];
   if (a.busy) bits.push(`正在${a.busy}…`);
-  const secs = Object.entries(a.secs || {}).map(([k, v]) => `${{ tr: '翻译', fix: '修正', sum: '摘要' }[k]} ${v} 秒`);
+  const secs = Object.entries(a.secs || {}).map(([k, v]) => `${{ tr: '即时译文', fix: '定稿', sum: '纪要' }[k]} ${v} 秒`);
   if (secs.length) bits.push(`上次用时：${secs.join('、')}`);
+  const u = a.usage;
+  if (u) bits.push(`已用 ${fmtTok(u.in)} 输入（${fmtTok(u.hit)} 命中缓存）、${fmtTok(u.out)} 输出${u.unknown ? '' : `，约 ¥${u.yuan.toFixed(2)}`}`);
   if (a.fixed) bits.push(`已修正 ${a.fixed} 句`);
   if (a.error) bits.push(`出错：${a.error}（过一会儿自动重试）`);
   el.textContent = bits.join(' · ');
@@ -401,20 +460,27 @@ function drawSum() {
   if (!$('#lvsumhead', box)) box.innerHTML = '<div id="lvsumhead"></div><div class="lv-sumbody" id="lvsumbody"></div>';
   box.classList.toggle('lv-big', !!LV.sumBig);
   const s = LV.summary && LV.summary.md ? LV.summary : null;  // 旧格式（按话题的 JSON）不再显示
-  const busy = LV.aiState && (LV.aiState.busy || '').includes('摘要');
+  const busy = LV.aiState && (LV.aiState.busy || '').includes('纪要');
   const view = (k, label) => `<button type="button" data-lvsv="${k}" class="${LV.sumView === k ? 'on' : ''}" aria-pressed="${LV.sumView === k}">${label}</button>`;
   const head = $('#lvsumhead', box);
   if (setHtml(head, `<div class="lv-sumhead"><b>纪要</b>
     <div class="seg small" role="group" aria-label="纪要的显示方式">${view('list', '要点')}${view('map', '导图')}</div>
     <button class="btn sm" type="button" id="lvsumbig" aria-pressed="${!!LV.sumBig}">${LV.sumBig ? '收起' : '放大'}</button>
-    <button class="btn sm" type="button" id="lvsumcopy" ${s ? '' : 'disabled'}>复制</button></div>
-    <div class="faint small lv-sumnote">${busy ? '正在更新…' : s ? `写到 ${hms(s.upto)}，大约每两分钟按整段重写一次。` : '说满半分钟左右出第一版，之后大约每两分钟按整段重写一次。'}</div>`)) {
+    <button class="btn sm" type="button" id="lvsumcopy" ${s ? '' : 'disabled'}>复制</button>
+    <details class="lv-exp"><summary class="btn sm" ${s ? '' : 'aria-disabled="true"'}>导出</summary><div class="lv-menu" role="menu">
+      <button type="button" data-lvexp="md">要点（Markdown）</button>
+      <button type="button" data-lvexp="mapmd" ${s && s.map ? '' : 'disabled'}>导图（Markdown，可导入 XMind、幕布等）</button>
+      <button type="button" data-lvexp="png" ${s && s.map ? '' : 'disabled'}>导图图片（PNG）</button>
+      <button type="button" data-lvexp="jpg" ${s && s.map ? '' : 'disabled'}>导图图片（JPG）</button></div></details></div>
+    <div class="faint small lv-sumnote">${busy ? '正在更新…' : s ? `写到 ${hms(s.upto)}，大约每分钟更新一次。` : '说满半分钟左右出第一版，之后大约每分钟更新一次。'}</div>`)) {
     $$('[data-lvsv]', head).forEach((b) => { b.onclick = () => { LV.sumView = b.dataset.lvsv; drawSum(); }; });
     $('#lvsumbig').onclick = () => { LV.sumBig = !LV.sumBig; drawSum(); };
     $('#lvsumcopy').onclick = async () => {
       const m = LV.sumView === 'map' && LV.summary.map;  // 看导图时复制导图
       if (await copyText(m || LV.summary.md)) toast(m ? '导图已复制（Markdown，可导入 XMind 等）' : '纪要已复制（Markdown）');
     };
+    $('.lv-exp summary', head).onclick = (e) => { if (!LV.summary || !LV.summary.md) e.preventDefault(); };
+    $$('[data-lvexp]', head).forEach((b) => { b.onclick = () => { b.closest('details').open = false; exportSum(b.dataset.lvexp); }; });
   }
   const body = $('#lvsumbody', box);
   body.onclick = (e) => {
@@ -431,6 +497,64 @@ function drawSum() {
   } else {
     dropMindmap();
     setHtml(body, !s ? '' : LV.sumView === 'map' ? '<p class="faint small">这一版纪要还没有导图，下次更新时再画。</p>' : sumListHtml(mdTree(s.md)));
+  }
+}
+
+/* 导出纪要：要点和导图各一份 Markdown，导图也能存成图片 */
+async function exportSum(kind) {
+  const s = LV.summary;
+  if (!s || !s.md) return;
+  const base = (LV.viewName || '实时转写').replace(/\.[^.]+$/, '');
+  let r;
+  if (kind === 'md') r = await api().save_export(`${base} 纪要.md`, s.md);
+  else if (kind === 'mapmd') r = await api().save_export(`${base} 导图.md`, s.map);
+  else {
+    let url;
+    try { url = await mapImage(s.map, kind); } catch (e) { return toast('导图图片生成失败：' + e.message); }
+    r = await api().save_export(`${base} 导图.${kind}`, url, true);
+  }
+  if (r && r.error) toast(r.error);
+  else if (r) toast('已保存：' + r.path);
+}
+
+/* 导图画成图片：在屏幕外用 markmap 按完整大小再画一遍（全部展开），把颜色、字体写死进 svg，再画到 canvas 上。
+   白底黑字（JPG 没有透明，PNG 也用白底，贴到文档里都好看） */
+async function mapImage(md, kind) {
+  const holder = document.createElement('div');
+  holder.style.cssText = 'position:fixed;left:-10000px;top:0;width:2400px;height:1600px';
+  holder.className = 'lv-map';
+  holder.innerHTML = '<svg width="2400" height="1600"></svg>';
+  document.body.appendChild(holder);
+  try {
+    const svg = holder.firstChild;
+    const mm = window.markmap.Markmap.create(svg, { duration: 0, maxWidth: 260, spacingVertical: 10, paddingX: 12, autoFit: false, initialExpandLevel: -1 });
+    await mm.setData(mmData(mdTree(md)));
+    await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
+    const box = svg.querySelector('g').getBBox();
+    const pad = 32, scale = 2;
+    const bg = '#ffffff', fg = '#1a1a1a';
+    const clone = svg.cloneNode(true);
+    clone.querySelector('g').removeAttribute('transform');
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('viewBox', `${box.x - pad} ${box.y - pad} ${box.width + pad * 2} ${box.height + pad * 2}`);
+    const W = Math.ceil((box.width + pad * 2) * scale), H = Math.ceil((box.height + pad * 2) * scale);
+    clone.setAttribute('width', W);
+    clone.setAttribute('height', H);
+    clone.setAttribute('style', `--markmap-text-color:${fg};--markmap-circle-open-bg:${bg};--markmap-font:400 13px/18px "Microsoft YaHei UI","Noto Sans SC",sans-serif;color:${fg};background:${bg}`);
+    mm.destroy();
+    const img = new Image();
+    const src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(clone));
+    await new Promise((ok, bad) => { img.onload = ok; img.onerror = () => bad(new Error('画不出这张图')); img.src = src; });
+    const cv = document.createElement('canvas');
+    cv.width = W;
+    cv.height = H;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+    ctx.drawImage(img, 0, 0, W, H);
+    return cv.toDataURL(kind === 'jpg' ? 'image/jpeg' : 'image/png', 0.92);
+  } finally {
+    holder.remove();
   }
 }
 

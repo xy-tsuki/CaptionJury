@@ -5,6 +5,8 @@ import os
 import random
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 os.environ["CAPTIONJURY_HOME"] = tempfile.mkdtemp()
@@ -13,6 +15,9 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 from core import live, live_audio  # noqa: E402
 from core.live_audio import RATE, Segmenter  # noqa: E402
+
+PACK = live.PACK_CHARS
+live.PACK_CHARS = 0  # 下面的拆句用例先不装回一条；装回一条的规则在文件末尾单独测
 
 rnd = random.Random(1)
 
@@ -149,7 +154,11 @@ assert len(got) == 2 and got[1][0] > got[0][1] + 3, got
 
 # ---------- 第二遍识别（定稿） ----------
 got = live.revise("今日はいい天気です。散歩に行きましょう！はい", 10.0, 20.0)
-assert [x["text"] for x in got] == ["今日はいい天気です。", "散歩に行きましょう！", "はい"], got
+assert [x["text"] for x in got] == ["今日はいい天気です。", "散歩に行きましょう！はい"], got  # 碎片并进前一条
+got2 = live.revise("今日はいい天気です。散歩に行きましょう！はい", 10.0, 20.0, keep_tail=True)
+assert [x["text"] for x in got2] == ["今日はいい天気です。", "散歩に行きましょう！", "はい"], got2  # 留给下一句
+assert [x["text"] for x in live.revise("うん。だから、明日は休みにしようと思う。", 0, 5)] == ["うん。だから、明日は休みにしようと思う。"]
+assert live.short("だから") and live.short("えっと。") and not live.short("明日は休みにしよう")
 assert got[0]["a"] == 10.0 and got[-1]["b"] == 20.0 and all(x["st"] == "final" for x in got)
 assert all(a["b"] == b["a"] for a, b in zip(got, got[1:]))  # 按字数分摊，首尾相接
 
@@ -235,9 +244,23 @@ s.utt = {"s0": 0, "hist": [{"s1": 3 * R, "text": "一", "words": [], "gap": 0.0}
                            {"s1": 9 * R, "text": "一二。三", "words": [], "gap": 0.0}]}
 cut = s._cut_at(9 * R, 14 * R)  # 新段紧接着（停顿 0），到 14 秒：只有 6 秒那个切点合格且停顿更长
 assert cut and cut["text"] == "一二。" and cut["s1"] == 6 * R, cut
-assert s._cut_at(int(9.5 * R), 14 * R) is None  # 最新的切点停顿最长：照旧从新段开始
+s.utt["hist"][2]["text"] = "一二。三。"
+assert s._cut_at(int(9.5 * R), 14 * R) is None  # 最新的切点也是一句说完、停顿最长：照旧从新段开始
+s.utt["hist"][2]["text"] = "一二。三"
+assert s._cut_at(int(9.5 * R), 14 * R)["s1"] == 6 * R  # 最新的切点停得久但停在半句：还是切在句末
+s.utt["hist"][2]["text"] = "一二。三。"
 s.utt["hist"][1]["gap"] = 0.0
 assert s._cut_at(9 * R, 14 * R) is None  # 没有比最新切点停得更久的
+
+# 悬浮窗只放定下来的句子：前面某次识别以句号结尾、这次更长的识别开头一样，这半句先定下来
+hist = [{"s1": 1, "text": "今日はいい天気。"}, {"s1": 2, "text": "今日はいい天気、散"}, {"s1": 3, "text": "（这次）"}]
+assert live.stable_end(hist, "今日はいい天気。散歩しよう") is hist[0]
+assert live.after("今日はいい天気。散歩しよう", hist[0]["text"]) == "散歩しよう"
+assert live.stable_end(hist, "今日は良い天気。散歩しよう") is None  # 开头变了：还没稳定
+assert live.stable_end(hist, "今日はいい天気。") is None  # 后面没有别的字：整句还在说
+assert live.stable_end([{"s1": 1, "text": "はい。"}, {"s1": 2, "text": "x"}], "はい。そう") is None  # 太短
+s = live_run(FakeAsr(), speech)
+assert s.state["cap"] and all(x.get("ov") for x in s.state["cap"]) and s.utt is None and s.open_text() == ""
 
 # 第二遍字数太少（整段漏听）时保留第一遍的文字，只是标成定稿
 s = live_run(FakeAsr(short_p2=True), speech)
@@ -301,5 +324,23 @@ used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isins
 assert {"Session", "devices", "style"} <= used, used
 for name in used:
     assert hasattr(live, name), f"core.live 没有 {name}"
+
+# 相邻的短句装回一条（不超过 PACK_CHARS 字），太长的照样拆开
+live.PACK_CHARS = PACK
+got = [x["text"] for x in live.revise("ゆっくりで大丈夫ですよ。数量限定じゃないんでね。ぜひ皆様買っていただけたらいいなと思っております。", 0, 9)]
+assert got == ["ゆっくりで大丈夫ですよ。数量限定じゃないんでね。", "ぜひ皆様買っていただけたらいいなと思っております。"], got
+got = [x["text"] for x in live.revise("おしゃべりしたり。ウミングはね。あのでもウミングと。", 0, 5)]
+assert got == ["おしゃべりしたり。ウミングはね。あのでもウミングと。"], got
+got = [x["text"] for x in live.revise("今日はいい天気です。散歩に行きましょう！はい", 0, 5, keep_tail=True)]
+assert got == ["今日はいい天気です。散歩に行きましょう！", "はい"], got  # 留给下一句的碎片不装进来
+
+# 已经点了结束、正在存时关窗口：stop(wait=True) 要等收尾线程存完（Codex 审查 P1）
+s = live.Session()
+done = []
+s.state["phase"] = "saving"
+s.finisher = threading.Thread(target=lambda: (time.sleep(0.3), done.append(1), s.state.update(phase="done")), daemon=True)
+s.finisher.start()
+s.stop(save=True, wait=True)
+assert done == [1]
 
 print("live_unit: 全部通过")

@@ -31,6 +31,15 @@ MODELS = {
                                    "f63771c02dfa486d9399d41ab6ab8cd2d8ca24e077cd32130ea1f67f4fd8dade")},
         "desc": "轻量模式用的小模型，内存和显存不够、或者只想快点出个草稿时用。比 1.7B 快，错字多一些。", "vram": 2000,
     },
+    "sensevoice": {
+        "label": "SenseVoiceSmall（无显卡轻量）", "role": "light", "cpu": True,
+        # sherpa-onnx 转换的 int8 版，在本进程里跑（core/sensevoice.py），不走 CrispASR；不进 GitHub 备份
+        "files": {"sensevoice_model": _f(r"SenseVoiceSmall\model.int8.onnx", "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
+                                       239233841, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
+                  "sensevoice_tokens": _f(r"SenseVoiceSmall\tokens.txt", "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
+                                        315894, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc")},
+        "desc": "没有可用显卡时轻量模式用它代替 Qwen 0.6B：纯 CPU 快近十倍（10 分钟音频二三十秒），错字略多一点。", "vram": 0,
+    },
     "aligner": {
         "label": "Qwen3 强制对齐", "role": "main",
         "files": {"aligner_model": _f(r"Qwen3-ForcedAligner-0.6B\qwen3-forced-aligner-0.6b-q8_0.gguf", "cstr/qwen3-forced-aligner-0.6b-GGUF", 985594624,
@@ -58,6 +67,27 @@ MODELS = {
         "files": {"whisper_model": _f(r"whisper\ggml-large-v3-q5_0.bin", "ggerganov/whisper.cpp", 1081140203,
                                     "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1")},
         "desc": "中日都能当备用，速度快，错误和 Qwen 不同，适合投票；单独用时会凭空编句子。",
+    },
+    # 云端转写（core/cloud_asr.py）：不用下载，填了密钥就能用；不占显卡，和本机模型同时跑。cloud 是 cloud_asr.SERVICES 的编号
+    "scribe": {
+        "label": "ElevenLabs Scribe v3（云端）", "short": "Scribe", "role": "backup", "langs": ("zh", "ja"), "cloud": "scribe",
+        "files": {},
+        "desc": "云端转写，2026-12 实测最准（名言集字错率 3.74%），约 1.8 元/小时。中国大陆以外推荐；音频会上传到 ElevenLabs。",
+    },
+    "bailian": {
+        "label": "阿里云百炼 qwen3-asr-flash（云端）", "short": "百炼", "role": "backup", "langs": ("zh", "ja"), "cloud": "bailian",
+        "files": {},
+        "desc": "云端转写，阿里的千问语音识别托管版，中国大陆直连，约 0.8 元/小时；密钥和「阿里云百炼」接口共用。音频会上传到阿里云。",
+    },
+    "gemini": {
+        "label": "Google Gemini 3.8 Flash（云端）", "short": "Gemini", "role": "backup", "langs": ("zh", "ja"), "cloud": "gemini",
+        "files": {},
+        "desc": "云端转写，实测准确度和 Scribe 接近，约 0.9 元/小时（2027 年起翻倍）；密钥和「Google Gemini」接口共用。音频会上传到 Google。",
+    },
+    "grok": {
+        "label": "xAI Grok Voice Transcribe 2.0（云端）", "short": "Grok", "role": "backup", "langs": ("zh", "ja"), "cloud": "grok",
+        "files": {},
+        "desc": "云端转写，xAI 的语音识别，约 0.7 元/小时，最便宜；2026-12 实测名言集字错率 6.57%，和百炼差不多。密钥在 console.x.ai 申请；音频会上传到 xAI。",
     },
 }
 
@@ -114,6 +144,10 @@ def default_paths(models_dir):
 
 
 def installed(cfg, name):
+    """本机模型：文件都在；云端转写：保存了密钥。"""
+    if MODELS[name].get("cloud"):
+        from . import cloud_asr  # 放在这里：cloud_asr 经 store 反过来要用 models
+        return cloud_asr.ready(MODELS[name]["cloud"])
     return all(Path(cfg[key]).is_file() for key in MODELS[name]["files"])
 
 
@@ -130,6 +164,18 @@ def urls(f, source):
         n = math.ceil(f["size"] / PART)
         return [GITHUB_BACKUP + name] if n == 1 else [f"{GITHUB_BACKUP}{name}.{i:03d}" for i in range(1, n + 1)]
     raise KeyError(source)
+
+
+def light_model(cfg, gpu):
+    """轻量模式的主模型：用不上显卡（或没装 Qwen 0.6B）时用 SenseVoiceSmall，否则 Qwen 0.6B。都没装时返回 None。
+
+    显卡上两者差不多快，Qwen 0.6B 更准；纯 CPU 上 SenseVoice 快近十倍（见 core/sensevoice.py）。"""
+    from . import sensevoice  # 放在这里：只有轻量模式才要检查 sherpa-onnx
+    sv = installed(cfg, "sensevoice") and sensevoice.available()
+    q = installed(cfg, "qwen06")
+    if sv and (not gpu or not q):
+        return "sensevoice"
+    return "qwen06" if q else None
 
 
 def size(name):

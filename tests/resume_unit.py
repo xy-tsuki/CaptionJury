@@ -44,4 +44,47 @@ assert t.rates["qwen"] == before and next(x for x in cur["lanes"] if x["key"] ==
 t.finish("extract", "失败", learn=False)
 assert next(x for x in cur["lanes"] if x["key"] == "extract")["state"] == "失败"
 
+# AI 那一步：大纲和校对中间隔着 Qwen 复核，只算 AI 自己干活的时间；学到的速度有上限
+now = [0.0]
+cur = {}
+t = progress.Tracker(["qwen2", "deepseek"], 200, cur, {"deepseek": 1.13}, lambda: now[0])
+assert t.rates["deepseek"] == progress.AI_RATE_MAX
+t.set_audio("deepseek", 100)
+t.set("deepseek", 2)
+now[0] = 10  # 大纲 10 秒
+t.set("deepseek", 40)
+t.hold("deepseek")
+now[0] = 70  # Qwen 复核 60 秒
+t.set("deepseek", 40)
+now[0] = 90  # 校对 20 秒
+t.finish("deepseek")
+assert t.busy["deepseek"] == 30, t.busy
+assert abs(t.rates["deepseek"] - (progress.AI_RATE_MAX + (30 - progress.STARTUP["deepseek"]) / 100) / 2) < 1e-9
+# 进度条：AI 只占一成
+cur = {}
+t = progress.Tracker(["qwen", "deepseek"], 600, cur, {}, lambda: 0.0)
+t.finish("qwen", learn=False)
+assert abs(cur["pct"] - 90) < 1e-6, cur["pct"]
+
+# 等粘贴和暂停时计时停住，两个原因叠在一起时最后一个解除才接着走
+import time as _time  # noqa: E402
+q = pipeline.Queue()
+real = _time.time
+fake = [1000.0]
+pipeline.time.time = lambda: fake[0]
+try:
+    c0 = q._clock()
+    q._hold("agent", True)
+    fake[0] += 50
+    q.set_paused(True)
+    fake[0] += 10
+    q._hold("agent", False)
+    fake[0] += 5
+    assert q._clock() == c0
+    q.set_paused(False)
+    fake[0] += 7
+    assert q._clock() == c0 + 7
+finally:
+    pipeline.time.time = real
+
 print("resume_unit: 全部通过")

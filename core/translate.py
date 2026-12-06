@@ -7,7 +7,7 @@
 - tr_st：ok 已翻译、ask 存疑、keep 已经是目标语言不翻、user 用户改过。
 - tr_src：翻译时整句原文的指纹（去掉标点后的文字），原文变了就知道要重翻（stale）。
 - tr_why：存疑的原因。
-任务上记 tr_lang（目标语言 zh / ja）。
+任务上记 tr_lang（目标语言 zh / ja，或 mutual 中日互译：日语句子翻成中文、中文句子翻成日语）。
 
 翻译方式有两类：
 - 校对 AI（接口或复制给 Agent）：沿用大纲、词库和源文件名，按句给出译文，并按原文拆出的条数分段；
@@ -27,6 +27,8 @@ import httpx
 from . import deepseek, subtitles, words
 
 LANG_NAME = {"zh": "中文", "ja": "日语"}
+MUTUAL = "mutual"  # 中日互译：每句翻成另一种语言，所有字幕都是双语
+TARGETS = {MUTUAL: "中日互译", **LANG_NAME}
 KANA = re.compile(r"[぀-ヿ]")
 _KEEP = re.compile(r"[\W_]+")
 ENDS = "。！？!?．…"
@@ -42,9 +44,11 @@ ENGINES = {
     "proof": "校对 AI",
     "google": "谷歌翻译",
     "baidu": "百度翻译",
+    "microsoft": "微软翻译",
     "llm": "免费大模型",
-}
-BY_LABEL = {"ai": "AI", "agent": "Agent", "google": "谷歌翻译", "baidu": "百度翻译", "llm": "免费大模型", "keep": "原样保留", "user": "手动"}
+}  # 旧的翻译方式名；现在也可以是 core/engines.py 的编号（api:<id>、free:<服务商>）
+BY_LABEL = {"ai": "AI", "agent": "Agent", "google": "谷歌翻译", "baidu": "百度翻译", "microsoft": "微软翻译", "llm": "免费大模型",
+            "keep": "原样保留", "user": "手动"}
 # 免费大模型（都是 OpenAI 兼容接口，要注册拿 API 密钥，密钥和校对 AI 同一个服务商的共用）：服务商 -> 默认模型。
 # 免费模型的名字和额度常变，设置页可以从接口拉模型列表改选。2026-11-29 用造的句子实测：GLM-4-9B-0414 和
 # glm-4-flash-250414 译得最好、格式都对；Qwen2.5-7B 把拆成两条的句子原样抄回；Hunyuan-MT-7B 不守 JSON 格式；
@@ -109,8 +113,15 @@ def lang_of(group):
 
 
 def default_target(job):
-    """任务没选过目标语言时的默认值：中文视频翻成日语，日语和混说的翻成中文。"""
-    return job.get("tr_lang") or ("ja" if job.get("lang") == "zh" else "zh")
+    """任务没选过目标语言时的默认值：中日互译。"""
+    return job.get("tr_lang") or MUTUAL
+
+
+def target_of(group, target):
+    """这句实际翻成什么：中日互译时日语翻成中文、其余翻成日语。"""
+    if target != MUTUAL:
+        return target
+    return "zh" if lang_of(group) == "ja" else "ja"
 
 
 def annotate(segs):
@@ -431,6 +442,44 @@ class Google:
         return out
 
 
+class Microsoft:
+    """微软翻译（Azure AI Translator 官方接口）：要在 Azure 建「翻译」资源拿密钥和区域，免费档（F0）每月 200 万字符。
+    不用 Edge 浏览器那个不要密钥的网页接口：它要冒充浏览器才拿得到授权。"""
+    name, by, chunk = "微软翻译", "microsoft", 4000
+    URL = "https://api.cognitive.microsofttranslator.com/translate"
+    CODES = {"zh": "zh-Hans", "ja": "ja", "en": "en", "auto": ""}
+
+    def __init__(self, key, region="", client=None):
+        if not key:
+            raise ValueError("还没有保存微软翻译的密钥，请先在设置里填写")
+        self.key, self.region = key, region
+        self.client = client or httpx.Client(timeout=30)
+
+    def lines(self, texts, src, tgt):
+        """一次翻好几句：每句一个元素，按顺序回来（不靠换行拆，不会错位）。"""
+        params = {"api-version": "3.0", "to": self.CODES[tgt]}
+        if self.CODES.get(src):
+            params["from"] = self.CODES[src]
+        headers = {"Ocp-Apim-Subscription-Key": self.key, "Content-Type": "application/json"}
+        if self.region:
+            headers["Ocp-Apim-Subscription-Region"] = self.region
+        r = self.client.post(self.URL, params=params, headers=headers, json=[{"Text": t} for t in texts])
+        if r.status_code >= 400:
+            msg = {401: "密钥或区域不对", 403: "免费额度用完了或没有权限", 429: "请求太频繁"}.get(r.status_code, "")
+            raise ValueError(f"微软翻译返回 {r.status_code}" + (f"（{msg}）" if msg else ""))
+        return self.parse(r.json())
+
+    @staticmethod
+    def parse(data):
+        try:
+            return [str(x["translations"][0]["text"]) for x in data]
+        except (KeyError, IndexError, TypeError):
+            raise ValueError("微软翻译返回的内容看不懂") from None
+
+    def request(self, text, src, tgt):
+        return self.lines([text], src, tgt)[0]
+
+
 class Baidu:
     """百度翻译开放平台的通用文本翻译：要 APP ID 和密钥，个人认证后每月有免费额度，中国大陆能直接用。"""
     name, by, chunk = "百度翻译", "baidu", 1800
@@ -452,7 +501,7 @@ class Baidu:
         salt = str(salt if salt is not None else random.randint(32768, 65536))
         return {"q": q, "from": self.CODES[src], "to": self.CODES[tgt], "appid": self.appid, "salt": salt, "sign": self.sign(q, salt)}
 
-    ERRORS = {"52003": "APP ID 或密钥不对", "54001": "签名错误，请检查密钥", "54003": "请求太频繁", "54004": "账户余额不足或免费额度用完了",
+    ERRORS = {"52003": "APP ID 不对或没开通通用文本翻译（APP ID 在「开发者信息」页）", "54001": "签名错误，请检查密钥", "54003": "请求太频繁", "54004": "账户余额不足或免费额度用完了",
               "58001": "不支持这个语言方向", "58002": "服务没有开通", "90107": "认证没有通过或者还没生效"}
 
     @classmethod
@@ -744,27 +793,35 @@ def _split_batch(chat, rows, out):
     return got
 
 
-def ai(chat, payload, lines=None, batch=AI_BATCH, on_batch=None):
+def ai(chat, payload, lines=None, batch=AI_BATCH, on_batch=None, check=None):
     """用校对 AI 翻译，返回 {编号: 条目}。走接口时分批并发，交给 Agent 时全文一次给完。
 
     lines 是全文 {编号: 原文}，用来给每批带上前后文。走接口时：一批失败只丢这一批，没拿到的再分小批、
     最后一句一句地翻；拆成几条的句子没给对分段的，再专门要一次分段（小模型常不按条数分）。
-    on_batch(这一批的结果) 每翻完一批调用一次。
+    on_batch(这一批的结果) 每翻完一批调用一次。check() 在每批发出前调用，用户取消时由它抛出异常：
+    还没发的批不再发（不再花钱），已经翻好的批在 on_batch 里存过了。
     """
     rows = payload["rows"]
     lines = lines or {}
     base = {k: v for k, v in payload.items() if k != "rows"}
     size = chat.batch and batch
-    out, _ = _pass(lambda c: _ai_batch(chat, base, c, lines), _cut(rows, size), on_batch)
+
+    def one(c):
+        if check:
+            check()
+        return _ai_batch(chat, base, c, lines)
+    out, _ = _pass(one, _cut(rows, size), on_batch)
     if not size:  # Agent：用户粘贴一次就够了，不再追问
         return out
     for small in (max(1, size // 4), 1):
         left = [r for r in rows if r["id"] not in out]
         if left and small < size:
             try:
-                out.update(_pass(lambda c: _ai_batch(chat, base, c, lines), _cut(left, small), on_batch)[0])
+                out.update(_pass(one, _cut(left, small), on_batch)[0])
             except BATCH_ERRORS:
                 pass
+    if check:
+        check()
     ai_parts(chat, rows, out)
     return out
 
@@ -822,7 +879,7 @@ def pick(segs, target, only="new", ids=None):
         elif only == "stale":
             hit = stale(g)
         else:
-            hit = stale(g) or not has_tr(g) or (g[0].get("tr_st") == "keep" and lang_of(g) != target)
+            hit = stale(g) or not has_tr(g) or (g[0].get("tr_st") == "keep" and lang_of(g) != target_of(g, target))
         if hit and plain(full_text(g)):
             out.append(i)
     return out
@@ -835,7 +892,22 @@ def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, repor
     engine 是 "proof"（chat 是 deepseek.Chat 或 Agent）或免费接口的实例（Google / Baidu）。
     cache 是 (读, 写) 两个函数：读() 返回上次存的 dict（没有时 None），写(dict) 整个存回去。AI 翻译按句沿用上次的结果，
     每翻完一批就存；fresh=True（「全部重新翻译」）时不沿用，照样存。report(已完成, 总数) 报进度。
+    target 是 MUTUAL 时按句子语言分成翻成中文、翻成日语两份，各跑一遍。
     """
+    if target == MUTUAL:
+        gs = groups(job["segments"])
+        stats, off = {"done": 0, "keep": 0, "ask": 0, "failed": 0}, 0
+        for t in ("zh", "ja"):
+            part = [i for i in todo if target_of(gs[i], MUTUAL) == t]
+            if not part:
+                continue
+            rep = (lambda d, n, o=off: report(o + d, len(todo))) if report else None
+            got = run(job, cfg, t, engine, part, chat, cache, check, rep, by, batch, fresh)
+            for k in stats:
+                stats[k] += got[k]
+            off += len(part)
+        job["tr_lang"] = MUTUAL
+        return stats
     job["tr_lang"] = target
     gs = groups(job["segments"])
     keep, send = [], []
@@ -877,18 +949,23 @@ def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, repor
         left = [r for r in payload["rows"] if r["id"] not in got]
         if left and chat is not None:
             on_batch({})
-            nm = store.get("names") or {}
+            slot = "names" if target == "zh" else "names_" + target
+            nm = store.get(slot) or {}
+            if check:
+                check()
             if chat.batch and len(left) > batch:  # 要分好几批时，先统一定好专有名词的译法
                 texts = [t for t in lines.values() if t]
                 nk = fingerprint("tr-names", 1, texts, {k: base.get(k) for k in ("target", "title", "outline", "glossary")},
                                  cfg.get("proof_provider"), cfg.get("proof_model"))
                 if nm.get("key") != nk:
-                    nm = store["names"] = {"key": nk, "target": target, "items": names(chat, base, texts)}
+                    nm = store[slot] = {"key": nk, "target": target, "items": names(chat, base, texts)}
                     save({})
             elif nm.get("target") != target:  # 只翻几句时沿用上次定好的，没有就不定了
                 nm = {}
             more = {"names": nm["items"]} if nm.get("items") else {}
-            got.update(ai(chat, dict(payload, rows=left, **more), lines, batch, on_batch))
+            got.update(ai(chat, dict(payload, rows=left, **more), lines, batch, on_batch, check))
+        if check:
+            check()
         if chat is not None and chat.batch and ai_parts(chat, payload["rows"], got):  # 沿用的结果没分好段的也补上
             save(got)
         for i in send:
