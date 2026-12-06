@@ -68,10 +68,17 @@ def run(out, width, keep):
         s.f.wait_for_selector("#lvgo1")
         page.evaluate("demo.front('app')")
 
-        # 1. 实时页：选好系统声音、日语，往下看 AI 设置（翻译成简体中文、修正字幕、纪要）
+        # 1. 实时页：音源换成系统声音、识别语言选日语，往下打开 AI：翻译成简体中文（即时译文 DeepSeek、定稿 GPT-6 Luna）、修正字幕、纪要
         s.x, s.y = 1200, 700
         s.hold(0.6)
         s.move("#lvloop", 0.8)
+        s.click("#lvloop")
+        s.hold(0.3)
+        s.move("#lvmic", 0.5)
+        s.click("#lvmic")
+        s.hold(0.4)
+        s.move("[data-llang='ja']", 0.6)
+        s.click("[data-llang='ja']")
         s.hold(0.5)
         form = ".m-right .m-form"
         top = s.js(f"() => {{ const f = document.querySelector('{form}'), a = document.querySelector('#lvai'); return a.offsetTop - f.offsetTop - 40; }}")
@@ -81,12 +88,26 @@ def run(out, width, keep):
             s.js(f"(y) => {{ document.querySelector('{form}').scrollTop = y; }}", top * ease(i / n))
             s.snap()
         s.move("#lvaitr", 0.6)
-        s.hold(0.7)
+        s.page.evaluate("([x, y]) => demo.ring(x, y, 0)", [s.x, s.y])
+        s.js("() => { const e = document.querySelector('#lvaitr'); e.value = 'zh'; e.dispatchEvent(new Event('change')); }")
+        s.ring()
+        s.hold(0.5)
+        s.move("#lvaifast", 0.6)
+        s.hold(0.5)
+        s.move("#lvaiacc", 0.5)
+        s.hold(0.5)
+        s.move("#lvaifix", 0.5)
+        s.click("#lvaifix")
+        s.hold(0.4)
         s.move("#lvaisum", 0.6)
-        s.hold(0.6)
+        s.click("#lvaisum")
+        s.hold(0.7)
         s.move("#lvgo1", 0.7)
         s.click("#lvgo1")
         s.running = True
+        s.hold(0.3)
+        s.move("#lvov", 0.6)  # 打开悬浮字幕
+        s.click("#lvov")
         page.evaluate(f"demo.overlay(true, {OV[0]}, {OV[1]})")
         s.hold(0.3)
 

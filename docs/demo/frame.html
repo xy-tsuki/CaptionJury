@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <!-- README 演示动画的外框：模拟的桌面、任务栏和窗口，窗口里用 iframe 装着真界面（server.py 提供的 /t/）。
      壁纸、图标、光标都是自己画的通用图形。record.py 逐帧调用下面的 demo.* 摆好镜头和光标再截图。
+     frame_agent.js 加上模拟的 Gemini 对话窗口（文件转写演示里复制给 Agent 用）。
      网址带 ?live 时是实时转写演示：frame_live.js 加上模拟的直播窗口和悬浮字幕，录制脚本是 record_live.py。 -->
 <html lang="zh-CN">
 <head>
@@ -115,5 +116,6 @@
   };
 </script>
 <script src="frame_live.js"></script>
+<script src="frame_agent.js"></script>
 </body>
 </html>

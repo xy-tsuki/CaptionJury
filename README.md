@@ -6,9 +6,9 @@
 
 拖进视频或音频，导出带时间轴的字幕（SRT / ASS / VTT / TXT），可以直接导入剪映、Premiere、达芬奇、Final Cut。语音识别全部在本机显卡上跑，音视频不出电脑。想要更准，可以再让 AI 对照几份识别结果校对文字：用 DeepSeek 等服务商的 API，或者把提示词复制给你已经订阅的 Claude、ChatGPT。
 
-<a href="docs/images/demo.webp"><img src="docs/images/demo.webp" width="100%" alt="演示动画：把视频拖进窗口，用精准模式转写，在校对页点开一条存疑的字幕、采用 Whisper 的写法，再中日互译，导出双语 SRT"></a>
+<a href="docs/images/demo.webp"><img src="docs/images/demo.webp" width="100%" alt="演示动画：把视频拖进窗口，用精准模式转写，AI 校对时把提示词复制给 Agent（模拟的 Gemini）、把回复粘贴回来，在校对页点开一条存疑的字幕、采用 Whisper 的写法，再中日互译，导出双语 SRT"></a>
 
-<sub>演示动画用的是编的示例视频（Windows 语音合成朗读），各模型的写法和译文是模拟的；桌面和窗口外框是画的，界面是真的。录制脚本在 [docs/demo/](docs/demo/)。</sub>
+<sub>演示动画用的是编的示例视频（Windows 语音合成朗读），各模型的写法、译文和 Gemini 的回复是模拟的；桌面、窗口外框和 Gemini 对话页是画的，界面是真的。录制脚本在 [docs/demo/](docs/demo/)。</sub>
 
 <a href="docs/images/demo-live.webp"><img src="docs/images/demo-live.webp" width="100%" alt="实时转写演示：边看一场日语直播，悬浮字幕窗里逐句出日语原文和中文译文，正在说的那句先出灰色草稿；切回实时页，左边是文字稿，右边是 AI 写的纪要要点和思维导图"></a>
 

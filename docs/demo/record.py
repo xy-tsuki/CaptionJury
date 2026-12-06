@@ -9,7 +9,7 @@
 可选参数：--out 路径、--width 输出宽度（默认 1920）、--keep 保留逐帧截图。
 """
 import argparse
-import math
+import json
 import shutil
 import subprocess
 import tempfile
@@ -17,9 +17,15 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+import script
+
 HERE = Path(__file__).resolve().parent
 FPS = 12
 URL = "http://127.0.0.1:8766/demo/frame.html"
+ASR_END, QWEN2_END = 15 / 22, 19 / 22  # 和 server.py 一样：进度到这里停下等 Agent 的大纲、校对
+# 模拟的 Gemini 回复：说明 + JSON（粘贴回字幕对照组的就是这一整段）
+REPLIES = {"outline": ("好的，我先通读了全文，下面是场景大纲和专有名词：", script.OUTLINE),
+           "proof": ("校对好了，改了 2 处，依据写在 reason 里：", script.PROOF)}
 
 
 def ease(t):
@@ -83,12 +89,67 @@ class Shoot:
     def js(self, code, arg=None):
         return self.f.evaluate(code, arg)
 
+    def stage_click(self, sel, sec=0.6):
+        """点模拟桌面上的东西（任务栏、Gemini 窗口里的按钮）：只放波纹，效果由 demo.* 做。"""
+        self.move(tuple(self.page.evaluate("(sel) => demo.rect(sel)", sel)), sec)
+        self.ring()
+
+    def progress(self, p0, p1, sec):
+        """进度从 p0 走到 p1。"""
+        n = max(1, round(sec * FPS))
+        for i in range(1, n + 1):
+            p_ = p0 + (p1 - p0) * (i / n) ** 1.1
+            self.js("async (p) => { await api().demo_progress(p); S.status = await api().status(); renderProgress(); }", min(p_, 0.999))
+            self.snap()
+
+    def agent(self, step, quick=False):
+        """复制给 Agent 的一轮：复制提示词 → 切到 Gemini 粘贴发送 → 回复写完点复制 → 切回来粘贴、提交。quick 时动作快一些。"""
+        k = 0.6 if quick else 1.0
+        self.js("async (st) => { await api().demo_agent(st); S.status = await api().status(); renderProgress(); }", step)
+        self.f.wait_for_function("() => document.querySelector('#agprompt') && document.querySelector('#agprompt').value.length > 0")
+        prompt = self.js("() => document.querySelector('#agprompt').value")
+        self.js("() => { document.querySelector('#toast').hidden = true; }")
+        self.hold(1.2 * k)
+        self.move("#agcopy", 0.7 * k)
+        self.click("#agcopy")
+        self.hold(0.4 * k)
+        self.stage_click("#tb-browser", 0.8 * k)
+        self.page.evaluate("demo.front('chat')")
+        self.hold(0.3 * k)
+        self.stage_click("#gin", 0.6 * k)
+        self.page.evaluate("(t) => demo.chat.input(t)", prompt[:300])
+        self.hold(0.5 * k)
+        self.stage_click("#gsend", 0.5 * k)
+        self.page.evaluate("(t) => demo.chat.send(t)", prompt)
+        intro, data = REPLIES[step]
+        code = json.dumps(data, ensure_ascii=False, indent=2)
+        self.hold(0.6 * k)
+        n = round(2.4 * k * FPS)
+        for i in range(1, n + 1):
+            self.page.evaluate("([a, c, k]) => demo.chat.reply(a, c, k)", [intro, code, i / n])
+            self.snap()
+        self.hold(0.6 * k)
+        self.stage_click("#gcopy", 0.6 * k)
+        self.page.evaluate("([a, c]) => demo.chat.done(a, c, true)", [intro, code])
+        self.hold(0.4 * k)
+        self.stage_click("#tb-app", 0.8 * k)
+        self.page.evaluate("demo.front('app')")
+        self.move("#agentin", 0.6 * k)
+        self.click("#agentin")
+        self.js("(t) => { document.querySelector('#agentin').value = t; }", intro + "\n```json\n" + code + "\n```")
+        self.hold(0.6 * k)
+        self.move("#agsend", 0.5 * k)
+        self.click("#agsend")
+        self.f.wait_for_function("() => !document.querySelector('#agsend') || document.querySelector('#agerr').hidden")
+        self.hold(0.5 * k)
+
 
 def run(out, width, keep):
     frames = Path(tempfile.mkdtemp(prefix="cj-demo-"))
     with sync_playwright() as p:
         b = p.chromium.launch(channel="msedge")
-        page = b.new_page(viewport={"width": 1920, "height": 1080}, device_scale_factor=1)
+        ctx = b.new_context(viewport={"width": 1920, "height": 1080}, device_scale_factor=1, permissions=["clipboard-read", "clipboard-write"])
+        page = ctx.new_page()
         page.request.post("http://127.0.0.1:8766/rpc/demo_reset", data="[]")  # 演示服务回到初始状态
         page.goto(URL)
         page.frame_locator("#app").locator("#drop").wait_for()
@@ -114,20 +175,23 @@ def run(out, width, keep):
         s.js("async (name) => { const r = await api().probe(['C:/Videos/' + name]); document.querySelector('#drop').classList.remove('over'); addFiles(r); }", "京都咖啡馆探店.mp4")
         s.hold(1.0)
 
-        # 精准模式已选好，直接开始
-        s.move(".mode.on", 0.6)
-        s.hold(0.6)
+        # 选精准模式（多模型对照 + AI 校对），开始
+        s.move(".mode[data-mode='accurate']", 0.7)
+        s.click(".mode[data-mode='accurate']")
+        s.hold(1.0)  # 看清提示：跑到 AI 校对时会暂停，复制给 Agent
         s.move("#go", 0.7)
         s.click("#go")
         s.f.wait_for_selector(".lanes")
 
-        # 2. 进度页：演 6 秒跑完
+        # 2. 进度页：几个模型跑完，停下来等 Agent（模拟的 Gemini）写大纲；Qwen 复核后再等它逐句校对
         s.move((s.x - 120, s.y - 160), 0.5)
-        n = 6 * FPS
-        for i in range(n + 1):
-            p_ = (i / n) ** 1.1
-            s.js("async (p) => { await api().demo_progress(p); S.status = await api().status(); renderProgress(); }", min(p_, 0.999))
-            s.snap()
+        s.progress(0, ASR_END, 3.6)
+        s.agent("outline")
+        s.progress(ASR_END, QWEN2_END, 1.6)
+        page.evaluate("demo.badge('第 2 步：逐句校对，同样复制粘贴')")
+        s.agent("proof", quick=True)
+        page.evaluate("demo.badge(null)")
+        s.progress(QWEN2_END, 1, 1.0)
         s.js("async () => { await api().demo_progress(1); S.status = await api().status(); renderProgress(); }")
         s.f.wait_for_selector(".empty a[href='#review']")
         s.hold(0.6)
@@ -154,7 +218,10 @@ def run(out, width, keep):
         # 4. 翻译：中日互译，跟着校对 AI 翻
         s.move("#trsum", 0.9, (1.0, 960, 540))
         s.click("#trsum")
-        s.hold(1.4)  # 看清「翻成：中日互译」和翻译方式
+        s.hold(0.8)
+        s.move("#trpop [data-trt='mutual']", 0.6)
+        s.click("#trpop [data-trt='mutual']")
+        s.hold(1.2)  # 看清翻译方式（GPT-6 Luna）
         s.move("#trpop [data-tro='new']", 0.6)
         s.click("#trpop [data-tro='new']")
         s.js("() => { document.querySelector('#trm').open = false; }")
@@ -176,6 +243,7 @@ def run(out, width, keep):
         s.click("details[data-exp] summary")
         s.hold(0.4)
         s.move("details[data-exp] [data-xc='both']", 0.6)
+        s.click("details[data-exp] [data-xc='both']")
         s.hold(0.9)
         s.move("details[data-exp] [data-xgo]", 0.6)
         s.click("details[data-exp] [data-xgo]")

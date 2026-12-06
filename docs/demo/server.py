@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 
 import app  # noqa: E402
-from core import store, translate  # noqa: E402
+from core import deepseek, engines, store, translate  # noqa: E402
 import script  # noqa: E402
 import live_script  # noqa: E402
 
@@ -128,6 +128,7 @@ def make_job():
            "light": False, "lang": "mix", "opt": True, "compare": True, "terms": ["小林", "清水寺"],
            "duration": dur, "warnings": [], "speakers": {}, "speaker_tags": False, "no_punct": False,
            "line_max": "wide", "device": "CUDA 13 · NVIDIA GPU", "runtime": "cuda", "outline": "",
+           "tr_target": "zh", "tr_export": "orig",  # 录制时再点成中日互译、导出双语（点的按钮事先不能是选中的）
            "exports": {}, "written": [], "segments": segs}
     d = store.JOBS / JID
     shutil.rmtree(d, ignore_errors=True)
@@ -142,20 +143,58 @@ def make_job():
     return job
 
 
-# 演的进度：各步骤按顺序跑，权重是大致的用时比例
+# 演的进度：各步骤按顺序跑，权重是大致的用时比例。AI 校对走复制给 Agent：备用模型跑完停下等大纲，
+# Qwen 复核跑完停下等校对（录制脚本调 demo_agent(step)），粘贴提交后接着跑
 LANES = [("extract", "提取音频", 1), ("vad", "语音检测", 1), ("qwen", "Qwen3-ASR", 6), ("mimo", "MiMo-V2.5-ASR", 4),
-         ("whisper", "Whisper large-v3", 3), ("qwen2", "Qwen3-ASR 复核", 4), ("deepseek", "AI 校对", 4)]
+         ("whisper", "Whisper large-v3", 3), ("qwen2", "Qwen3-ASR 复核", 4), ("deepseek", "AI 校对", 3)]
+ASR_END = 15 / 22  # 备用模型跑完（停下等大纲）
+QWEN2_END = 19 / 22  # Qwen 复核跑完（停下等校对）
+APIS = [{"id": "a1", "name": "", "provider": "openai", "url": deepseek.PROVIDERS["openai"][1], "model": "gpt-6-luna", "think": "low"},
+        {"id": "a2", "name": "", "provider": "deepseek", "url": deepseek.PROVIDERS["deepseek"][1], "model": "deepseek-flash"}]
+KEYED = {"a1", "a2", "api:a1", "api:a2"}  # 演示里当作已经填好密钥的接口
 FAKE_TOTAL = 96  # 演的总用时（秒）
 
 
 class DemoApi(app.Api):
     p = None  # None 还没开始；0–1 转写中；≥1 转写完
+    agent = None  # 正在等粘贴哪一步的 Agent 回复：outline / proof
 
     def demo_reset(self):
         """录制开始前回到初始状态：任务重写一遍，演的转写、翻译、实时进度都清掉。"""
+        init_config()  # 录制中在实时页打开的开关会存进设置，下次录要重新关上
         make_job()
-        self.p = self.trp = self.L = None
+        self.p = self.trp = self.L = self.agent = None
         return {}
+
+    def demo_agent(self, step):
+        self.agent = step
+        return {}
+
+    def agent_prompt(self):
+        """和流水线一样的提示词（deepseek.prompt_text），数据是示例任务的各份识别结果。"""
+        if not self.agent:
+            return None
+        segs = store.load_job(JID)["segments"]
+        if self.agent == "outline":
+            prompt = deepseek.prompt_text(deepseek.OUTLINE_SYSTEM, {"title": script.TITLE, "glossary": ["小林", "清水寺"],
+                                                                    "transcript": [deepseek._outline_row(s) for s in segs]})
+        else:
+            prompt = deepseek.prompt_text(deepseek.PROOF_SYSTEM, {"title": script.TITLE, "outline": script.OUTLINE["outline"],
+                                                                  "glossary": ["小林", "清水寺"], "segments": [deepseek._row(s) for s in segs]})
+        return {"k": "demo-" + self.agent, "step": self.agent, "prompt": prompt}
+
+    def agent_submit(self, step, text):
+        try:
+            why = deepseek.check_shape(step, deepseek.parse_reply(text))
+        except ValueError as e:
+            why = str(e)
+        if why:
+            return {"error": why}
+        self.agent = None
+        return {}
+
+    def agent_skip(self):
+        self.agent = None
 
     def demo_progress(self, p):
         self.p = p
@@ -163,12 +202,12 @@ class DemoApi(app.Api):
 
     def config(self):
         c = super().config()
-        c.update(has_key=True, proof_mode="api", proof_provider="deepseek", mode="accurate", lang="mix",
+        c.update(has_key=True, mode="fast", lang="mix",
                  formats=["SRT"], diarize=False, backups_active={"zh": ["MiMo"], "ja": ["Whisper"]},
                  backups_keys={"zh": ["mimo"], "ja": ["whisper"]},
                  speed={"extract": 0.01, "vad": 0.01, "qwen": 0.25, "mimo": 0.4, "whisper": 0.3, "qwen2": 0.25, "deepseek": 0.3})
-        for x in c.get("choices", []) + c.get("apis", []):  # 演示里校对 AI 当作已经填好密钥
-            if x.get("id") in ("api:a1", "a1"):
+        for x in c.get("choices", []) + c.get("apis", []):  # 演示里接口当作已经填好密钥
+            if x.get("id") in KEYED:
                 x["ok"] = x["has_key"] = True
         return c
 
@@ -209,7 +248,7 @@ class DemoApi(app.Api):
             return super().translate_status()
         n = len(script.LINES)
         s = {"running": self.trp < 1, "jid": JID, "done": min(n, int(self.trp * n)), "total": n,
-             "engine": "DeepSeek · deepseek-flash", "error": None, "result": None}
+             "engine": engines.label(store.load_config(), "api:a1"), "error": None, "result": None}
         if self.trp >= 1:
             s["result"] = {"done": n, "ask": 0, "keep": 0, "failed": 0}
         return s
@@ -233,7 +272,7 @@ class DemoApi(app.Api):
     def live_ai_get(self):
         r = super().live_ai_get()
         for x in r["choices"]:
-            if x["id"] == "api:a1":
+            if x["id"] in KEYED:
                 x["ok"] = True
         r["engine"], r["qwen"] = "local", True
         return r
@@ -317,22 +356,39 @@ class DemoApi(app.Api):
             s.update(running=False, finished=JID, current=None, error=None)
             return s
         total = sum(w for *_, w in LANES)
-        done, lanes, at = self.p * total, [], None
+        done, lanes = self.p * total, []
         for key, name, w in LANES:
             pct = max(0.0, min(1.0, done / w)) * 100
             done -= w
-            if 0 < pct < 100 and at is None:
-                at = key
-            lanes.append({"key": key, "name": name, "pct": pct, "state": "完成" if pct >= 100 else "等待" if pct <= 0 else f"{int(pct)}%"})
+            state = "完成" if pct >= 100 else "等待" if pct <= 0 else f"{int(pct)}%"
+            if key == "deepseek":  # AI 校对：大纲时 2%，校对时从 40% 起（和流水线一样）
+                if self.agent:
+                    pct, state = (2 if self.agent == "outline" else 40), "等待粘贴结果"
+                elif self.p > ASR_END + 0.001 and pct <= 0:
+                    pct, state = 40, "等待校对"
+                elif pct > 0:
+                    pct = 40 + pct * 0.6
+                    state = "完成" if pct >= 100 else f"{int(pct)}%"
+            lanes.append({"key": key, "name": name, "pct": pct, "state": state})
         segs = job["segments"]
         q = next(x for x in lanes if x["key"] == "qwen")["pct"] / 100
         heard = [x for x in segs if x["b"] <= q * job["duration"] + 0.5][-6:]
         s.update(running=True, finished=None, index=0, total=1, queue_pct=self.p * 100, current={
             "id": JID, "name": script.NAME, "lang": "mix", "opt": True, "compare": True, "diarize": False,
             "pct": self.p * 100, "elapsed": self.p * FAKE_TOTAL, "remaining": (1 - self.p) * FAKE_TOTAL,
+            **({"agent": {"k": "demo-" + self.agent, "step": self.agent}} if self.agent else {}),
             "duration": job["duration"], "device": job["device"], "lanes": lanes,
             "stream": [{"t": x["a"], "text": x["qwen"]} for x in heard], "stream_name": "Qwen3-ASR"})
         return s
+
+
+def init_config():
+    """录制时要点的选项事先都不选：新建页是快速模式（点成精准），实时页只开麦克风、识别中文、AI 都关（点成系统声音、日语、翻译和纪要）。"""
+    store.save_config({"ffmpeg": FFMPEG, "lang": "mix", "mode": "fast", "formats": ["SRT"], "diarize": False,
+                      "apis": APIS, "proof_engine": "agent", "tr_engine": "api:a1",
+                      "live": {"sources": [1], "lang": "zh", "engine": "local", "info": live_script.INFO,
+                               "ai": {"fix": False, "summary": False, "tr": "", "fast": "api:a2", "acc": "api:a1",
+                                      "sum_eng": "", "tone": "cute"}}})
 
 
 SHIM = """<script>
@@ -377,10 +433,7 @@ if __name__ == "__main__":
     if "--fresh" in sys.argv or not VIDEO.exists():
         synth()
         scene()
-    store.save_config({"ffmpeg": FFMPEG, "lang": "mix", "mode": "accurate", "formats": ["SRT"], "diarize": False,
-                       "live": {"sources": [7], "lang": "ja", "engine": "local", "info": live_script.INFO,
-                                "ai": {"fix": True, "summary": True, "tr": "zh", "fast": "api:a1", "acc": "api:a1",
-                                       "sum_eng": "", "tone": "cute"}}})
+    init_config()
     make_job()
     app.TOKEN = "t"
     api = DemoApi()

@@ -8,9 +8,9 @@ Chinese name: 字幕对照组 · Japanese name: 字幕くらべラボ
 
 Drop in a video or audio file and export timed subtitles (SRT / ASS / VTT / TXT) that import straight into CapCut (剪映), Premiere, DaVinci Resolve and Final Cut. All speech recognition runs on your local GPU, so your audio and video never leave your computer. For extra accuracy, an AI can proofread the text by comparing the transcripts — through an API such as DeepSeek, or by copying a prompt into a chat assistant you already subscribe to (Claude, ChatGPT, etc.).
 
-<a href="docs/images/demo.webp"><img src="docs/images/demo.webp" width="100%" alt="Demo: drag a video into the window, transcribe it in Accurate mode, open an uncertain line on the review page, adopt Whisper's version, translate Chinese↔Japanese and export bilingual SRT (UI in Chinese)"></a>
+<a href="docs/images/demo.webp"><img src="docs/images/demo.webp" width="100%" alt="Demo: drag a video into the window, transcribe it in Accurate mode, hand the AI proofreading prompt to an Agent (a mock Gemini) and paste its reply back, open an uncertain line on the review page, adopt Whisper's version, translate Chinese↔Japanese and export bilingual SRT (UI in Chinese)"></a>
 
-<sub>The demo uses a made-up sample video read by Windows text-to-speech, and the model outputs and translations are simulated; the desktop and window frame are drawn, the app UI is real. The recording script is in [docs/demo/](docs/demo/).</sub>
+<sub>The demo uses a made-up sample video read by Windows text-to-speech, and the model outputs, translations and Gemini replies are simulated; the desktop, window frame and Gemini chat page are drawn, the app UI is real. The recording script is in [docs/demo/](docs/demo/).</sub>
 
 <a href="docs/images/demo-live.webp"><img src="docs/images/demo-live.webp" width="100%" alt="Live transcription demo: while a Japanese live stream plays, a floating caption window shows each line in Japanese with a Chinese translation, the sentence still being spoken shown as a grey draft; back in the app, the transcript is on the left and the AI-written summary and mind map on the right (UI in Chinese)"></a>
 

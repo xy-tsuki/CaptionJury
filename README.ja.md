@@ -6,9 +6,9 @@
 
 動画や音声をドラッグするだけで、タイムコード付きの字幕（SRT / ASS / VTT / TXT）を書き出せます。CapCut（剪映）、Premiere、DaVinci Resolve、Final Cut にそのまま読み込めます。音声認識はすべてローカルの GPU で動き、音声・動画が PC の外に出ることはありません。さらに精度を上げたいときは、AI に複数の認識結果を見比べて校正させることもできます。DeepSeek などの API を使うか、契約中の Claude・ChatGPT にプロンプトをコピーして渡すかを選べます。
 
-<a href="docs/images/demo.webp"><img src="docs/images/demo.webp" width="100%" alt="デモ：動画をウィンドウにドラッグし、精度重視モードで書き起こし、校正画面で要確認の行を開いて Whisper の表記を採用し、中日相互翻訳をして二言語の SRT を書き出す（画面は中国語）"></a>
+<a href="docs/images/demo.webp"><img src="docs/images/demo.webp" width="100%" alt="デモ：動画をウィンドウにドラッグし、精度重視モードで書き起こし、AI 校正ではプロンプトを Agent（模擬の Gemini）にコピーして返答を貼り戻し、校正画面で要確認の行を開いて Whisper の表記を採用し、中日相互翻訳をして二言語の SRT を書き出す（画面は中国語）"></a>
 
-<sub>デモは架空のサンプル動画（Windows の音声合成で読み上げ）で、各モデルの表記と訳文は模擬です。デスクトップとウィンドウ枠は描いたもので、アプリの画面は本物です。録画スクリプトは [docs/demo/](docs/demo/) にあります。</sub>
+<sub>デモは架空のサンプル動画（Windows の音声合成で読み上げ）で、各モデルの表記・訳文・Gemini の返答は模擬です。デスクトップ、ウィンドウ枠、Gemini のチャット画面は描いたもので、アプリの画面は本物です。録画スクリプトは [docs/demo/](docs/demo/) にあります。</sub>
 
 <a href="docs/images/demo-live.webp"><img src="docs/images/demo-live.webp" width="100%" alt="リアルタイム書き起こしのデモ：日本語の配信を見ながら、フローティング字幕に日本語の原文と中国語訳が一文ずつ出て、話している途中の文は灰色の下書きで表示される。アプリに戻ると、左に書き起こし、右に AI がまとめた要点とマインドマップ（画面は中国語）"></a>
 

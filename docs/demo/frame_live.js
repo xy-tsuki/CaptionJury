@@ -128,6 +128,6 @@
       sw.style.zIndex = which === 'app' ? 2 : 4;
     },
     overlay(on, x, y) { ov.style.display = on ? '' : 'none'; if (x != null) { ov.style.left = x + 'px'; ov.style.top = y + 'px'; } },
-    badge(text) { ff.style.display = text ? '' : 'none'; ff.textContent = text || ''; },
+    badge(text) { ff.style.display = text ? 'block' : 'none'; ff.textContent = text || ''; },
   });
 })();
