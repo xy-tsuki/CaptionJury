@@ -145,7 +145,16 @@ function bindExportOpts(m) {
 
 function bindExport(root = document) {
   $$('[data-exp]', root).forEach((m) => {
-    m.ontoggle = () => { if (m.open) { $$('[data-exp]').forEach((o) => { if (o !== m) o.open = false; }); bindExportOpts(m); } };
+    m.ontoggle = () => {
+      if (!m.open) return;
+      $$('[data-exp]').forEach((o) => { if (o !== m) o.open = false; });
+      // 菜单是打开校对页时画的，翻译完以后要按现在的任务重画双语选项
+      const old = $('.xtr', m), pop = $('.menu-pop', m);
+      if (old) old.remove();
+      pop.insertAdjacentHTML('afterbegin', exportTr(m.dataset.exp));
+      bindExportTr(m);
+      bindExportOpts(m);
+    };
     $$('[data-xf]', m).forEach((b) => {
       b.onclick = () => {
         const f = S.expFormats || [...S.formats];
