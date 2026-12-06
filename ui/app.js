@@ -306,7 +306,7 @@ function renderNew() {
 function modeWarn() {
   const { opt, compare } = modeFlags(S.mode);
   const out = [];
-  if (S.mode === 'light' && S.cfg && !S.cfg.light_ok) out.push('轻量模式要用 Qwen3-ASR 0.6B（631 MB），<a href="#settings">到设置的「本地模型」里</a>下载。');
+  if (S.mode === 'light' && S.cfg && !S.cfg.light_ok) out.push('轻量模式要用 Qwen3-ASR 0.6B（631 MB，有显卡时用）或 SenseVoiceSmall（240 MB，没有显卡时用，纯 CPU 也很快），<a href="#settings">到设置的「本地模型」里</a>下载。');
   if (S.mode === 'light') out.push('轻量模式不区分说话人。' + (S.formats.every((f) => f === 'TXT') ? '这次只生成 TXT，不做逐字对齐，更快。' : ''));
   if (opt && S.cfg && !agentMode() && !S.cfg.has_key) out.push(`AI 校对需要先设置：<a href="#settings">到设置里</a>填 ${esc(proofName())} 的 API 密钥，或者改用“复制给 Agent”（用你订阅的 AI，不需要密钥）。<button class="gd-help" type="button" data-guide="proof:${proofProv()}">怎么获取密钥？</button>`);
   if (compare && !activeBackups().some(([, ms]) => ms.length)) out.push('没有可用的备用模型，只会用主模型识别。<a href="#settings">到设置里</a>下载并勾选。');

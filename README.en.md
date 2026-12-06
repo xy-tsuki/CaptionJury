@@ -21,7 +21,7 @@ Drop in a video or audio file and export timed subtitles (SRT / ASS / VTT / TXT)
 | **Content with both Chinese and Japanese** (bilingual vlogs, conversations where one person speaks Chinese and the other Japanese) | Set the language to Chinese + Japanese. Speech that switches language between sentences is recognized well; see "About mixed Chinese and Japanese" below. |
 | **Interviews, meetings, lectures** | Turn on speaker separation and export TXT as a transcript, or subtitles with speaker labels. |
 | **Keeping recordings off the internet** | Fast mode is fully offline. AI proofreading sends only the recognized text, and you can leave it off. |
-| **No powerful GPU** | Lite mode uses a small model (about 2 GB of VRAM). Without a usable GPU it still runs on the CPU, just slowly. |
+| **No powerful GPU** | Lite mode uses a small model (about 2 GB of VRAM). With no usable GPU at all, Lite mode switches to SenseVoiceSmall on the CPU: a 10-minute video takes 20–30 seconds, with more errors than the main model. |
 
 ### About mixed Chinese and Japanese
 
@@ -94,7 +94,7 @@ All in all, this is still a project that's being tested and refined, and it's so
 
 - Windows 10 / 11, 64-bit.
 - A dedicated GPU is recommended: NVIDIA cards use a CUDA runtime (CUDA 13 with driver 580+, CUDA 12.6 with 528+); AMD, Intel and integrated graphics use Vulkan; without a usable GPU the CPU runtime works, but much more slowly.
-- Disk: about 4 GB for the required parts; backup and speaker models are extra (MiMo 4.9 GB, Whisper and MOSS about 1.1 GB each, the Lite model 631 MB).
+- Disk: about 4 GB for the required parts; backup and speaker models are extra (MiMo 4.9 GB, Whisper and MOSS about 1.1 GB each, the Lite model 631 MB, and SenseVoiceSmall for CPU-only Lite mode 240 MB).
 - Tested by the author on an RTX 3060 Laptop (12 GB VRAM); it uses about 6 GB of VRAM while running.
 
 ## Installation
