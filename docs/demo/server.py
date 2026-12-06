@@ -424,13 +424,15 @@ class DemoApi(app.Api):
 
 
 def init_config(kind="api"):
-    """每份演示开始时的设置。录制时要点的选项事先都不选（点的按钮本来就选中就没必要点）：
-    api：校对用 GPT-6 Luna（low），翻译跟着校对 AI；agent：同样从 GPT-6 Luna 开始，录制时在设置里切成复制给 Agent；
-    live：实时页已经设好（系统声音、日语、翻成简体中文，即时译文 DeepSeek，定稿和纪要 GPT-6 Luna），录制时只点开始。"""
-    store.save_config({"ffmpeg": FFMPEG, "lang": "mix", "mode": "accurate", "formats": ["SRT"], "diarize": False,
-                      "apis": APIS, "proof_engine": "api:a1", "tr_engine": "proof",
-                      "live": {"sources": [7], "lang": "ja", "engine": "local", "info": live_script.INFO,
-                               "ai": {"fix": True, "summary": True, "tr": "zh", "fast": "api:a2", "acc": "api:a1",
+    """每份演示开始时的设置。录制时要点的选项事先都不选（点的按钮本来就选中就没必要点），不点的事先设好：
+    api：新建页是快速模式（点成精准），校对用 GPT-6 Luna（low），翻译跟着校对 AI；
+    agent：精准模式，同样从 GPT-6 Luna 开始，录制时在设置里切成复制给 Agent；
+    live：实时页只开麦克风、识别中文、AI 都关（点成系统声音、日语、翻成简体中文、修正字幕和纪要），
+    即时译文 DeepSeek、定稿和纪要 GPT-6 Luna 事先选好。"""
+    store.save_config({"ffmpeg": FFMPEG, "lang": "mix", "mode": "fast" if kind == "api" else "accurate", "formats": ["SRT"],
+                      "diarize": False, "apis": APIS, "proof_engine": "api:a1", "tr_engine": "proof",
+                      "live": {"sources": [1], "lang": "zh", "engine": "local", "info": live_script.INFO,
+                               "ai": {"fix": False, "summary": False, "tr": "", "fast": "api:a2", "acc": "api:a1",
                                       "sum_eng": "", "tone": "cute"}}})
 
 

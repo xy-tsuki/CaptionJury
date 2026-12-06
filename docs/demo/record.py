@@ -1,4 +1,4 @@
-"""录 README 的演示动画（文件转写，校对 AI 用填好的接口）：转写跑完 → 校对页采用一个写法 → 中日互译。不到 10 秒。
+"""录 README 的演示动画（文件转写，校对 AI 用填好的接口）：拖入视频、选精准模式 → 转写跑完 → 校对页采用一个写法 → 中日互译 → 导出双语字幕。不到 20 秒。
 
 逐帧截图而不是录屏：每帧耗时不一样也不影响成片的节奏，光标和镜头运动都是匀的，换台电脑录出来一样。
 界面是真的（server.py 提供，任务和转写进度是演的），桌面、窗口外框和光标是 frame.html 画的。
@@ -35,6 +35,7 @@ class Shoot:
         self.zoom = [1.0, 960.0, 540.0]  # 镜头：倍数、焦点
         self.ghost = False
         self.rk = 5  # 点击波纹几帧
+        self.pace = 1.0  # 光标移动和停顿的时长都乘上它（整份调快调慢用）
 
     def snap(self):
         self.page.evaluate("([x, y]) => demo.cursor(x, y)", [self.x, self.y])
@@ -44,7 +45,7 @@ class Shoot:
         self.n += 1
 
     def hold(self, sec):
-        for _ in range(round(sec * FPS)):
+        for _ in range(round(sec * self.pace * FPS)):
             self.snap()
 
     def at(self, sel):
@@ -58,7 +59,7 @@ class Shoot:
         """光标移到 to（舞台坐标或界面选择器）；cam=(倍数, fx, fy) 时镜头同时推拉。"""
         tx, ty = self.at(to) if isinstance(to, str) else to
         x0, y0, z0 = self.x, self.y, list(self.zoom)
-        n = max(1, round(sec * FPS))
+        n = max(1, round(sec * self.pace * FPS))
         for i in range(1, n + 1):
             k = ease(i / n)
             self.x, self.y = x0 + (tx - x0) * k, y0 + (ty - y0) * k
@@ -155,44 +156,69 @@ def main(shoot, default_out):
 
 def shoot(page, frames):
     s = Shoot(page, frames)
+    s.pace = 0.72
     s.open("api", "/demo/frame.html")
 
-    # 1. 进度页：精准模式，几个模型和 AI 校对（GPT-6 Luna）跑完
-    s.js("async () => { await api().start([]); await api().demo_progress(0.62); location.hash = '#progress'; }")
-    s.f.wait_for_selector(".lanes")
-    s.refresh()
-    s.x, s.y = 1200, 620
+    # 1. 新建页：把桌面上的视频拖进窗口
+    s.x, s.y = 1000, 700
+    s.hold(0.4)
+    fx, fy = page.evaluate("demo.rect('#file')")
+    s.move((fx, fy), 0.6)
+    page.evaluate("demo.icon('picked', true)")
     s.hold(0.2)
-    s.progress(0.62, 0.999, 1.5)
+    s.ghost = True
+    page.evaluate("demo.icon('gone', true)")
+    dx, dy = s.at("#drop")
+    s.move((dx * 0.55 + fx * 0.45, dy - 40), 0.4)
+    s.js("() => document.querySelector('#drop').classList.add('over')")
+    s.move((dx, dy), 0.5)
+    s.ghost = False
+    page.evaluate("demo.ghost(false, 0, 0); demo.icon('gone', false); demo.icon('picked', false)")
+    s.js("async (name) => { const r = await api().probe(['C:/Videos/' + name]); document.querySelector('#drop').classList.remove('over'); addFiles(r); }", "京都咖啡馆探店.mp4")
+    s.hold(0.5)
+
+    # 选精准模式（事先是快速：多模型对照 + AI 校对用 GPT-6 Luna），开始
+    s.move(".mode[data-mode='accurate']", 0.5)
+    s.click(".mode[data-mode='accurate']")
+    s.hold(0.6)
+    s.move("#go", 0.5)
+    s.click("#go", late=True)
+    s.f.wait_for_selector(".lanes")
+
+    # 2. 进度页：几个模型、Qwen 复核和 AI 校对一口气跑完（右上角标快进）
+    s.move((s.x - 120, s.y - 160), 0.3)
+    page.evaluate("demo.badge('快进')")
+    s.progress(0, 0.999, 2.6)
+    page.evaluate("demo.badge(null)")
     s.js("async () => { await api().demo_progress(1); S.status = await api().status(); renderProgress(); }")
     s.f.wait_for_selector(".empty a[href='#review']")
-    s.hold(0.2)
+    s.hold(0.3)
     s.move(".empty a[href='#review']", 0.45)
     s.click(".empty a[href='#review']", late=True)
     s.to_review()
-    s.hold(0.3)
+    s.hold(0.4)
 
-    # 2. 校对页：点开一条存疑，几份写法摆在一起，采用 Whisper 的
+    # 3. 校对页：点开一条存疑，几份写法摆在一起，采用 Whisper 的
     row = s.row("バタートースト")
-    rx, ry = s.at(row)
     s.move(row, 0.6)
     s.click(row)
     btn = s.js("() => { const r = [...document.querySelectorAll('.cd')].find((x) => x.querySelector('.who').textContent === 'Whisper'); r.querySelector('button').id = 'pickw'; return '#pickw'; }")
     bx, by = s.at(btn)
-    s.move(btn, 0.55, (1.3, bx - 220, by))
-    s.hold(0.3)
+    s.move(btn, 0.6, (1.3, bx - 220, by))
+    s.hold(0.6)  # 看清几份写法的差别
     s.click(btn)
-    s.hold(0.3)
+    s.hold(0.5)
 
-    # 3. 翻译：点成中日互译（事先是只翻成中文），跟着校对 AI 翻
-    s.move("#trsum", 0.5, (1.0, 960, 540))
+    # 4. 翻译：点成中日互译（事先是只翻成中文），跟着校对 AI 翻
+    s.move("#trsum", 0.6, (1.0, 960, 540))
     s.click("#trsum")
-    s.move("#trpop [data-trt='mutual']", 0.35)
+    s.move("#trpop [data-trt='mutual']", 0.4)
     s.click("#trpop [data-trt='mutual']")
-    s.move("#trpop [data-tro='new']", 0.35)
+    s.hold(0.5)  # 看清翻译方式
+    s.move("#trpop [data-tro='new']", 0.4)
     s.click("#trpop [data-tro='new']")
     s.js("() => { document.querySelector('#trm').open = false; }")
-    n = round(0.4 * FPS)
+    n = round(0.9 * FPS)
     for i in range(n):
         s.js("async (p) => { await api().demo_tr_progress(p); S.trStatus = (await api().status()).translate; drawTrBar(); }", i / n)
         s.snap()
@@ -200,8 +226,18 @@ def shoot(page, frames):
     s.f.wait_for_selector("#list .trl")
     s.js("() => { document.querySelector('#trm').open = false; document.querySelector('#toast').hidden = true; }")
     lx, ly = s.at("#list")
-    s.move((lx + 160, ly - 40), 0.5, (1.3, lx + 120, ly - 60))  # 推近看双语字幕
-    s.hold(0.8)
+    s.move((lx + 160, ly - 40), 0.6, (1.3, lx + 120, ly - 60))  # 推近看双语字幕
+    s.hold(1.2)
+
+    # 5. 导出双语字幕（事先是只导出原文）
+    s.move("details[data-exp] summary", 0.6, (1.0, 960, 540))
+    s.click("details[data-exp] summary")
+    s.move("details[data-exp] [data-xc='both']", 0.4)
+    s.click("details[data-exp] [data-xc='both']")
+    s.hold(0.4)
+    s.move("details[data-exp] [data-xgo]", 0.4)
+    s.click("details[data-exp] [data-xgo]")
+    s.hold(1.4)
     return s.n
 
 
