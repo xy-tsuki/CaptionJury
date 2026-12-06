@@ -6,7 +6,7 @@
 
 拖进视频或音频，导出带时间轴的字幕（SRT / ASS / VTT / TXT），可以直接导入剪映、Premiere、达芬奇、Final Cut。语音识别全部在本机显卡上跑，音视频不出电脑。想要更准，可以再让 AI 对照几份识别结果校对文字：用 DeepSeek 等服务商的 API，或者把提示词复制给你已经订阅的 Claude、ChatGPT。
 
-<a href="docs/images/demo.webp"><img src="docs/images/demo.webp" width="720" alt="演示动画：把视频拖进窗口，用精准模式转写，在校对页点开一条存疑的字幕、采用 Whisper 的写法，最后导出 SRT"></a>
+<a href="docs/images/demo.webp"><img src="docs/images/demo.webp" width="100%" alt="演示动画：把视频拖进窗口，用精准模式转写，在校对页点开一条存疑的字幕、采用 Whisper 的写法，最后导出 SRT"></a>
 
 <sub>演示动画用的是编的示例视频（Windows 语音合成朗读），各模型的写法是模拟的；桌面和窗口外框是画的，界面是真的。录制脚本在 [docs/demo/](docs/demo/)。</sub>
 

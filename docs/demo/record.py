@@ -6,7 +6,7 @@
 用法（先装 playwright：PY -m pip install playwright，用本机的 Edge，不用另外下浏览器）：
     PY docs/demo/server.py            # 另开一个终端，一直开着
     PY docs/demo/record.py            # 输出 docs/images/demo.webp
-可选参数：--out 路径、--width 输出宽度（默认 1200）、--keep 保留逐帧截图。
+可选参数：--out 路径、--width 输出宽度（默认 1920）、--keep 保留逐帧截图。
 """
 import argparse
 import math
@@ -31,8 +31,8 @@ class Shoot:
         self.page, self.dir, self.n = page, frames, 0
         self.app = page.frame_locator("#app")
         self.f = page.frame(url=lambda u: "/t/" in u)
-        self.x, self.y = 720.0, 480.0  # 光标（舞台坐标）
-        self.zoom = [1.0, 720.0, 450.0]  # 镜头：倍数、焦点
+        self.x, self.y = 960.0, 560.0  # 光标（舞台坐标）
+        self.zoom = [1.0, 960.0, 540.0]  # 镜头：倍数、焦点
         self.ghost = False
 
     def snap(self):
@@ -87,14 +87,14 @@ def run(out, width, keep):
     frames = Path(tempfile.mkdtemp(prefix="cj-demo-"))
     with sync_playwright() as p:
         b = p.chromium.launch(channel="msedge")
-        page = b.new_page(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
+        page = b.new_page(viewport={"width": 1920, "height": 1080}, device_scale_factor=1)
         page.goto(URL)
         page.frame_locator("#app").locator("#drop").wait_for()
         s = Shoot(page, frames)
         s.js("() => { document.querySelector('#toast').hidden = true; }")
 
         # 1. 新建页：把桌面上的视频拖进窗口
-        s.x, s.y = 760, 600
+        s.x, s.y = 1000, 700
         s.hold(0.8)
         fx, fy = page.evaluate("demo.rect('#file')")
         s.move((fx, fy), 0.8)
@@ -138,19 +138,19 @@ def run(out, width, keep):
         # 3. 校对页：点开一条存疑，采用 Whisper 的写法
         row = s.js("() => { const r = [...document.querySelectorAll('#list .row')].find((x) => x.textContent.includes('バタートースト')); return '#list .row[data-id=\"' + r.dataset.id + '\"]'; }")
         rx, ry = s.at(row)
-        s.move(row, 0.9, (1.35, rx - 160, ry))
+        s.move(row, 0.9, (1.2, rx - 300, ry))
         s.click(row)
         s.hold(0.5)
         btn = s.js("() => { const r = [...document.querySelectorAll('.cd')].find((x) => x.querySelector('.who').textContent === 'Whisper'); r.querySelector('button').id = 'pickw'; return '#pickw'; }")
         bx, by = s.at(btn)
-        s.move((bx - 260, by), 0.8, (1.6, bx - 40, by - 40))
+        s.move((bx - 260, by), 0.8, (1.35, bx - 80, by + 60))
         s.hold(1.4)  # 看清几份写法的差别
         s.move(btn, 0.6)
         s.click(btn)
         s.hold(1.4)
 
         # 4. 导出
-        s.move("details[data-exp] summary", 0.9, (1.0, 720, 450))
+        s.move("details[data-exp] summary", 0.9, (1.0, 960, 540))
         s.click("details[data-exp] summary")
         s.hold(0.6)
         s.move("details[data-exp] [data-xgo]", 0.6)
@@ -173,7 +173,7 @@ def run(out, width, keep):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=HERE.parent / "images" / "demo.webp")
-    ap.add_argument("--width", type=int, default=1200)
+    ap.add_argument("--width", type=int, default=1920)
     ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()
     run(a.out, a.width, a.keep)
