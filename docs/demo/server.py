@@ -28,6 +28,7 @@ sys.path.insert(0, str(HERE))
 import app  # noqa: E402
 from core import store, translate  # noqa: E402
 import script  # noqa: E402
+import live_script  # noqa: E402
 
 PORT = 8766
 JID = "de0c0ffee001"
@@ -150,6 +151,12 @@ FAKE_TOTAL = 96  # 演的总用时（秒）
 class DemoApi(app.Api):
     p = None  # None 还没开始；0–1 转写中；≥1 转写完
 
+    def demo_reset(self):
+        """录制开始前回到初始状态：任务重写一遍，演的转写、翻译、实时进度都清掉。"""
+        make_job()
+        self.p = self.trp = self.L = None
+        return {}
+
     def demo_progress(self, p):
         self.p = p
         return {}
@@ -212,6 +219,91 @@ class DemoApi(app.Api):
         out = super().export(jid, formats, content)
         return out if isinstance(out, dict) else ["D:\\视频\\" + Path(f).name for f in out]
 
+    # ---------- 实时转写（演的）：录制脚本调 demo_live(L) 设直播进行到第几秒，状态按 live_script 编出来 ----------
+    L = None  # None 还没开始
+
+    def demo_live(self, L):
+        self.L = L
+        return {}
+
+    def live_devices(self):
+        return {"mic": [{"index": 1, "name": "麦克风（示例设备）", "default": True}],
+                "loop": [{"index": 7, "name": "扬声器（示例设备）", "default": True}]}
+
+    def live_ai_get(self):
+        r = super().live_ai_get()
+        for x in r["choices"]:
+            if x["id"] == "api:a1":
+                x["ok"] = True
+        r["engine"], r["qwen"] = "local", True
+        return r
+
+    def live_start(self, sources, lang, terms="", engine="local", info="", dual=False):
+        self.L = 0.0
+        return {}
+
+    def live_stop(self):
+        return None
+
+    def live_overlay(self, on):
+        return bool(on)  # 悬浮窗由 frame.html 用 iframe 画，不开真窗口
+
+    def _live_lines(self):
+        """直播进行到 L 秒时：说完的句子（带不带译文、改没改字）和正在说的草稿。"""
+        L, out, draft = self.L or 0.0, [], None
+        for k, ln in enumerate(live_script.LINES):
+            a, b, text, tr = ln[:4]
+            asr = ln[4] if len(ln) > 4 else None
+            if L < a:
+                break
+            if L < b:
+                n = max(1, int(len(text) * (L - a) / (b - a)))
+                draft = {"a": a, "text": (asr or text)[:n]}
+                break
+            fixed = asr and L >= b + 3.5  # 定稿：下一句出来后 AI 结合前文改字
+            it = {"k": k, "a": a, "b": b, "st": "final" if L >= b + 14 else "tent",
+                  "text": text if fixed or not asr else asr, "tr": tr if L >= b + 1.2 else ""}
+            if fixed:
+                it.update(ai="fix", asr=asr, why="按背景信息和前后文改正同音字")
+            out.append(it)
+        return out, draft
+
+    def _live_summary(self):
+        got = [(i + 1, s) for i, s in enumerate(live_script.SUMMARY) if (self.L or 0) >= s[0]]
+        if not got:
+            return 0, None
+        n, (at, md, mp) = got[-1]
+        return n, {"md": md, "map": mp, "upto": at}
+
+    def live_status(self, since=0, rev=None, srev=None):
+        if self.L is None:
+            return {"phase": "idle", "error": None, "items": [], "total": 0, "rev": 0, "reset": rev != 0, "draft": None,
+                    "elapsed": 0, "device": "", "lag": None, "job": None, "level": 0, "warnings": [], "ai": None,
+                    "srev": 0, "view": "", "summary": None}
+        items, draft = self._live_lines()
+        n, summ = self._live_summary()
+        L = self.L
+        speaking = draft is not None
+        fixed = sum(1 for x in items if x.get("ai") == "fix")
+        return {"phase": "live" if L > 0.3 else "loading", "error": None, "items": items, "total": len(items),
+                "rev": f"{L:.2f}", "reset": True, "draft": draft, "elapsed": L, "device": "CUDA 13 · NVIDIA GPU",
+                "lag": 0.9, "job": None, "level": (22 + 14 * abs(((L * 7) % 2) - 1)) if speaking else 1, "warnings": [],
+                "ai": {"busy": "", "secs": {"tr": 1.2, "fix": 2.6, "sum": 9.4}, "fixed": fixed,
+                       "usage": {"in": int(L * 820), "hit": int(L * 610), "out": int(L * 95), "yuan": L * 0.0011, "unknown": False}},
+                "srev": n, "view": "", "summary": summ if srev != n else None}
+
+    def live_caption(self):
+        items, draft = self._live_lines()
+        return {"items": [{"text": x["text"], "tr": x["tr"], "trp": not x["tr"]} for x in items[-8:]],
+                "open": draft["text"] if draft else "", "phase": "live" if self.L is not None else "idle",
+                "style": {"size": 30, "opacity": 0.6, "lines": 2, "tr": True, "tr_scale": 0.8}}
+
+    def live_overlay_size(self, *a):
+        return None
+
+    def live_overlay_size_done(self):
+        return None
+
     def jobs(self):
         js = super().jobs()
         return js if self.p is None or self.p >= 1 else [j for j in js if j["id"] != JID]
@@ -257,6 +349,10 @@ class Handler(app.Handler):
         if path in ("/t/", "/t"):
             html = (app.UI / "index.html").read_text(encoding="utf-8").replace('<script src="app.js">', SHIM + '<script src="app.js">')
             return self._bytes(html.encode(), "text/html; charset=utf-8")
+        if path == "/t/overlay":  # 悬浮字幕窗：同样换成普通请求，并补发 pywebviewready
+            html = (app.UI / "overlay.html").read_text(encoding="utf-8").replace("<script>", SHIM + "<script>", 1)
+            html = html.replace("</body>", "<script>window.dispatchEvent(new Event('pywebviewready'));</script></body>")
+            return self._bytes(html.encode(), "text/html; charset=utf-8")
         if path.startswith("/demo/") and (HERE / path[6:]).is_file() and "/" not in path[6:]:
             return self._send_file(HERE / path[6:])
         super().do_GET()
@@ -281,7 +377,10 @@ if __name__ == "__main__":
     if "--fresh" in sys.argv or not VIDEO.exists():
         synth()
         scene()
-    store.save_config({"ffmpeg": FFMPEG, "lang": "mix", "mode": "accurate", "formats": ["SRT"], "diarize": False})
+    store.save_config({"ffmpeg": FFMPEG, "lang": "mix", "mode": "accurate", "formats": ["SRT"], "diarize": False,
+                       "live": {"sources": [7], "lang": "ja", "engine": "local", "info": live_script.INFO,
+                                "ai": {"fix": True, "summary": True, "tr": "zh", "fast": "api:a1", "acc": "api:a1",
+                                       "sum_eng": "", "tone": "cute"}}})
     make_job()
     app.TOKEN = "t"
     api = DemoApi()

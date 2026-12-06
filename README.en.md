@@ -12,6 +12,10 @@ Drop in a video or audio file and export timed subtitles (SRT / ASS / VTT / TXT)
 
 <sub>The demo uses a made-up sample video read by Windows text-to-speech, and the model outputs and translations are simulated; the desktop and window frame are drawn, the app UI is real. The recording script is in [docs/demo/](docs/demo/).</sub>
 
+<a href="docs/images/demo-live.webp"><img src="docs/images/demo-live.webp" width="100%" alt="Live transcription demo: while a Japanese live stream plays, a floating caption window shows each line in Japanese with a Chinese translation, the sentence still being spoken shown as a grey draft; back in the app, the transcript is on the left and the AI-written summary and mind map on the right (UI in Chinese)"></a>
+
+<sub>Live transcription: captions and translations while you watch a stream or sit in a meeting, in a floating window that stays on top of anything, plus a running summary and mind map. The stream, character and lines are made up; translations and summary are simulated.</sub>
+
 > This is a 0.x release for Windows only; the interface and features will change.
 
 ## Where it fits

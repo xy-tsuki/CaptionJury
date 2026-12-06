@@ -30,7 +30,7 @@ class Shoot:
     def __init__(self, page, frames):
         self.page, self.dir, self.n = page, frames, 0
         self.app = page.frame_locator("#app")
-        self.f = page.frame(url=lambda u: "/t/" in u)
+        self.f = page.frame(url=lambda u: u.split("#")[0].endswith("/t/"))  # 主界面（不是悬浮窗 /t/overlay）
         self.x, self.y = 960.0, 560.0  # 光标（舞台坐标）
         self.zoom = [1.0, 960.0, 540.0]  # 镜头：倍数、焦点
         self.ghost = False
@@ -89,6 +89,7 @@ def run(out, width, keep):
     with sync_playwright() as p:
         b = p.chromium.launch(channel="msedge")
         page = b.new_page(viewport={"width": 1920, "height": 1080}, device_scale_factor=1)
+        page.request.post("http://127.0.0.1:8766/rpc/demo_reset", data="[]")  # 演示服务回到初始状态
         page.goto(URL)
         page.frame_locator("#app").locator("#drop").wait_for()
         s = Shoot(page, frames)
