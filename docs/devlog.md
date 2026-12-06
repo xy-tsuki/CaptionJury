@@ -6,7 +6,6 @@
 - 修复：v0.3.0 安装包漏了录音库 PyAudioWPatch（只在开发用的 requirements.txt 里，打包用的 `packaging/requirements-build.txt` 没有），安装版点开始实时转写就报错。补上后重新打包，确认 `_portaudiowpatch` 和它的许可证都进了程序目录。
 - 无显卡轻量模式：轻量模式下没有可用显卡、或者没装 Qwen3-ASR 0.6B 时，改用 SenseVoiceSmall（sherpa-onnx 2.0.3 的 int8 版，纯 CPU，`core/sensevoice.py`，`models.light_model` 决定用哪个）。起因是用户朋友的项目 SpeakMore 用它，说纯 CPU 很快。名言集 10 分钟实测（R7 5800H）：SenseVoice 4 线程 26 秒、字错率 18.7%（走完整流程 19.5%）、内存约 450 MB；Qwen 0.6B 用 CPU 要 205 秒、16.9%、1.7 GB，用显卡 29 秒。有显卡时 Qwen 0.6B 更准也够快，所以只在没显卡时换。取舍见 decisions。
 - 过程中：一开始沿用主流程的切块（前面多取 3 秒、最长 38 秒），字错率掉到 25.9%，改成直接用人声检测切出来的段落；输出里的「▁」（词首标记）先被当成符号删掉，词粘在一起，改成先换成空格。Codex 审查发现词表路径里的 `\t` 被生成成了制表符，设置里会下载到错的路径，已改，单元测试检查所有模型路径不含控制字符。
-- 用户装 v0.3.0 后打开是空的（历史和密钥都没了）：不是程序清掉的，以前在 Claude 桌面版里跑的开发版，写 `%LOCALAPPDATA%` 时被 MSIX 重定向到了 `Packages\Claude_*\LocalCache`，安装版读的是真实目录。把数据复制回真实目录（42 个任务、8 个密钥），复制前先备份了目标目录。
 - 没验证的：没有在真没有独立显卡的电脑上试 SenseVoice；v0.3.1 安装包没有在本机试装。
 
 ## 2026-12-03（v0.3.0 发布）
