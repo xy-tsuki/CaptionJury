@@ -44,7 +44,7 @@ class Live(Shoot):
 
 def shoot(page, frames):
     s = Live(page, frames)
-    s.pace = 0.72
+    s.pace = 0.66
     s.open("live", "/demo/frame.html?live")
     page.evaluate("([l, c]) => demo.setLive(l, c)", [[x[:2] for x in live_script.LINES], live_script.CHAT])
     s.js("async (terms) => { LV.terms = terms; await renderLive(); document.querySelector('#toast').hidden = true; }", "\n".join(live_script.TERMS))
@@ -68,10 +68,7 @@ def shoot(page, frames):
     for i in range(1, n + 1):
         s.js(f"(y) => {{ document.querySelector('{form}').scrollTop = y; }}", top * ease(i / n))
         s.snap()
-    s.move("#lvaitr", 0.5)
-    s.page.evaluate("([x, y]) => demo.ring(x, y, 0)", [s.x, s.y])
-    s.js("() => { const e = document.querySelector('#lvaitr'); e.value = 'zh'; e.dispatchEvent(new Event('change')); }")
-    s.ring()
+    s.choose("#lvaitr", "zh")
     s.hold(0.3)
     s.move("#lvaifix", 0.5)
     s.click("#lvaifix")
@@ -88,7 +85,7 @@ def shoot(page, frames):
     s.stage_click(640, 88, 0.45)
     page.evaluate("demo.front('stream')")
     s.move((1100, 860), 0.4)
-    s.live(3.6, speed=1.75)
+    s.live(3.2, speed=2.0)
 
     # 3. 快进到纪要出来（右上角标「快进」）
     page.evaluate("demo.badge('快进 ×12')")
@@ -100,14 +97,14 @@ def shoot(page, frames):
     page.evaluate("demo.front('app')")
     sx, sy = s.at("#lvsum")
     s.move((sx, sy - 120), 0.5)
-    s.live(1.1)
+    s.live(0.9)
     s.move("[data-lvsv='map']", 0.4)
     s.click("[data-lvsv='map']")
     s.live(0.8)
     s.move("#lvsumbig", 0.45)
     s.click("#lvsumbig")
     s.move((1500, 900), 0.4)
-    s.live(1.2)
+    s.live(1.0)
     return s.n
 
 

@@ -89,6 +89,37 @@ class Shoot:
     def js(self, code, arg=None):
         return self.f.evaluate(code, arg)
 
+    def choose(self, sel, value):
+        """在下拉框里选一项。原生下拉菜单截图截不到，所以在界面里画一个模样相近的选项列表：
+        点开 → 光标移到要选的那项（高亮）→ 点下去，列表收起，再真的改值、触发 change。"""
+        self.move(sel, 0.5)
+        self.page.evaluate("([x, y]) => demo.ring(x, y, 0)", [self.x, self.y])
+        self.js("""(sel) => {
+          const el = document.querySelector(sel), r = el.getBoundingClientRect();
+          const box = document.createElement('div');
+          box.id = 'fakedd';
+          const h = 30, n = el.options.length, below = r.bottom + n * h + 8 < innerHeight;
+          box.style.cssText = `position:fixed;z-index:9999;left:${r.left}px;width:${r.width}px;${below ? 'top:' + (r.bottom + 2) : 'top:' + (r.top - n * h - 8)}px;` +
+            'background:#fff;border:1px solid #c8ccd2;border-radius:6px;box-shadow:0 8px 24px rgba(0,0,0,.18);padding:3px 0;font:13px "Microsoft YaHei UI",sans-serif;color:#1f2328';
+          [...el.options].forEach((o, i) => {
+            const d = document.createElement('div');
+            d.id = 'fakedd' + i; d.dataset.v = o.value; d.textContent = o.textContent;
+            d.style.cssText = `height:${h}px;line-height:${h}px;padding:0 12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;` +
+              (o.selected ? 'background:#e8eaed;' : '') + (o.disabled ? 'color:#a0a4aa;' : '');
+            box.append(d);
+          });
+          document.body.append(box);
+        }""", sel)
+        self.ring()
+        self.hold(0.35)
+        i = self.js("([sel, v]) => [...document.querySelector(sel).options].findIndex((o) => o.value === v)", [sel, value])
+        self.move(f"#fakedd{i}", 0.5)
+        self.js("(i) => { const d = document.querySelector('#fakedd' + i); d.style.background = '#0067c0'; d.style.color = '#fff'; }", i)
+        self.hold(0.25)
+        self.page.evaluate("([x, y]) => demo.ring(x, y, 0)", [self.x, self.y])
+        self.js("([sel, v]) => { document.querySelector('#fakedd').remove(); const e = document.querySelector(sel); e.value = v; e.dispatchEvent(new Event('change')); }", [sel, value])
+        self.ring()
+
     def stage_click(self, sel, sec=0.6):
         """点模拟桌面上的东西（任务栏、Gemini 窗口里的按钮）：只放波纹，效果由 demo.* 做。"""
         self.move(tuple(self.page.evaluate("(sel) => demo.rect(sel)", sel)), sec)

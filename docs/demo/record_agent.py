@@ -57,7 +57,7 @@ class Agent(Shoot):
 def shoot(page, frames):
     s = Agent(page, frames)
     s.rk = 3
-    s.pace = 0.7
+    s.pace = 0.65
     s.open("agent", "/demo/frame.html?agent")
 
     # 1. 设置：文件转写的 AI 校对用 GPT-6 Luna，换成复制给 Agent（翻译跟着校对 AI，一起换了）
@@ -66,9 +66,7 @@ def shoot(page, frames):
     s.js("() => { document.querySelector('#toast').hidden = true; document.querySelector('#peng').scrollIntoView({ block: 'center' }); }")
     s.x, s.y = 760, 640
     s.hold(0.4)
-    s.move("#peng", 0.6)
-    s.ring()
-    s.js("() => { const e = document.querySelector('#peng'); e.value = 'agent'; e.dispatchEvent(new Event('change')); }")
+    s.choose("#peng", "agent")
     s.f.wait_for_function("() => document.querySelector('#peng') && document.querySelector('#peng').value === 'agent'")
     s.hold(1.0)  # 看清下面出来的说明
 
