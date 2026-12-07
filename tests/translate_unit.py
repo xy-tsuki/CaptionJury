@@ -552,3 +552,88 @@ except Stop:
     pass
 assert len(cc.asked) < 12, len(cc.asked)
 print("cancel ok")
+
+
+# ---------- 交给 Agent：分批粘贴、按抄回的原文核对编号、漏的再要一次 ----------
+def ctr(t):  # 假译文：中文加原文里的编号
+    return "中文译文第" + "".join(c for c in t if c.isdigit()) + "句"
+
+
+class MergeAgent:
+    """假的 Agent（网页版那种）：每批把第 3、4 句合成一条、编号接着往下数（2026-12-07 实测长任务就是这样错位的），
+    最后一句漏掉；追问时老老实实一句一句给。"""
+    batch, attempts, where = None, 1, ""
+
+    def __init__(self, skip_first=False):
+        self.asked, self.wheres, self.skip_first = [], [], skip_first
+
+    def ask(self, system, payload, history=()):
+        assert system == T.SYSTEM_AGENT and not history
+        rows = payload["segments"]
+        self.asked.append([r["id"] for r in rows])
+        self.wheres.append(self.where)
+        if self.skip_first and len(self.asked) == 1:
+            return {"items": []}, ""
+        if len(self.asked) % 2 == 0 or len(rows) < 5:  # 追问：照实给
+            return {"items": [{"id": r["id"], "src": r["text"], "text": ctr(r["text"])} for r in rows]}, "raw"
+        items, k = [], rows[0]["id"]
+        i = 0
+        while i < len(rows) - 1:  # 最后一句漏掉
+            r = rows[i]
+            if i == 2:  # 第 3、4 句合成一条，src 也抄了两句
+                items.append({"id": k, "src": r["text"] + rows[i + 1]["text"], "text": ctr(r["text"]) + ctr(rows[i + 1]["text"])})
+                i += 2
+            else:
+                items.append({"id": k, "src": r["text"], "text": ctr(r["text"])})
+                i += 1
+            k += 1
+        return {"items": items}, "raw"
+
+
+texts = [f"これは{i}番目の文で、内容が少しずつ違います" for i in range(1, 251)]
+job_a = {"name": "x.mp4", "segments": [seg(i, t, i, i + 1, "ja") for i, t in enumerate(texts, 1)]}
+ag = MergeAgent()
+st = T.run(job_a, {"glossary": "", "proof_mode": "api"}, "zh", "proof", list(range(250)), chat=ag, by="agent")
+segs = job_a["segments"]
+assert all(s.get("tr") == ctr(s["text"]) for s in segs), [(s["id"], s.get("tr")) for s in segs if s.get("tr") != ctr(s["text"])][:5]
+assert st["done"] == 250 and st["failed"] == 0, st
+# 3 批（100、100、50 句），每批一次正式的、一次只给漏掉和合并掉的那几句
+assert [len(a) for a in ag.asked] == [100, 3, 100, 3, 50, 3], [len(a) for a in ag.asked]
+assert ag.asked[1] == [3, 4, 100], ag.asked[1]  # 合并的两句都不要，再要一次；漏掉的最后一句也是
+assert ag.wheres[0] == "第 1 / 3 批，100 句" and ag.wheres[1] == "第 1 / 3 批：补上漏掉或对不上原文的 3 句", ag.wheres
+assert all(s["tr_by"] == "agent" for s in segs)
+
+# 跳过一批（回复里一条也没有）：不追问，这一批算没翻，接着下一批
+ag2 = MergeAgent(skip_first=True)
+job_b = {"name": "x.mp4", "segments": [seg(i, t, i, i + 1, "ja") for i, t in enumerate(texts[:150], 1)]}
+st = T.run(job_b, {"glossary": "", "proof_mode": "api"}, "zh", "proof", list(range(150)), chat=ag2, by="agent")
+assert [len(a) for a in ag2.asked] == [100, 50] and st["failed"] == 100 and st["done"] == 50, (st, [len(a) for a in ag2.asked])
+
+# check_items：抄回的原文对不上编号时改挂到那一句；哪句都对不上、没抄原文（Agent 要求抄）的不要
+want, src = {1: 1, 2: 1, 3: 1}, {1: "今日はいい天気ですね", 2: "散歩に行きましょう", 3: "公園まで歩きます"}
+got, miss = T.check_items({"items": [{"id": 1, "src": "散歩に行きましょう", "text": "去散步吧"},
+                                     {"id": 2, "src": "全然違う文章です", "text": "x"},
+                                     {"id": 3, "text": "走到公园"}]}, want, src, need_src=True)
+assert got == {2: {"text": "去散步吧", "parts": None, "uncertain": False, "reason": ""}} and miss == [1, 3], (got, miss)
+got, _ = T.check_items({"items": [{"id": 3, "text": "走到公园"}]}, want, src)  # 走接口时没要求抄原文
+assert 3 in got
+# 重复的短句（「そうですね。」）分不出是哪句时，按前面错开的句数挑：这里第 2 条抄的是第 3 句，错开 1 句，所以第 3 条的「そうですね。」是第 4 句
+src5 = {1: "最初の文です長めに書きます", 2: "そうですね。", 3: "次の話題に移りたいと思います", 4: "そうですね。", 5: "最後です"}
+got, miss = T.check_items({"items": [{"id": 1, "src": src5[1], "text": "第一句的译文"}, {"id": 2, "src": src5[3], "text": "第三句的译文"},
+                                     {"id": 3, "src": "そうですね", "text": "是啊"}]}, {i: 1 for i in src5}, src5, need_src=True)
+assert sorted(got) == [1, 3, 4] and miss == [2, 5], (sorted(got), miss)
+assert T.same_src("今日は、いい天気ですね！", "今日はいい天気ですね") and not T.same_src("今日はいい天気ですね散歩に行きましょう", "今日はいい天気ですね")
+
+# 粘贴：Agent 分几条消息回复、拼在一起粘贴；最后一段没写完时，写完的条目也要
+two = '前半：\n```json\n{"items":[{"id":1,"text":"a"}]}\n```\n后半：\n```json\n{"items":[{"id":2,"text":"b"},{"id":3,"te'
+assert [x["id"] for x in T.parse_paste(two)["items"]] == [1, 2], T.parse_paste(two)
+assert T.parse_paste('{"items":[{"id":1,"text":"a"}]}')["items"][0]["id"] == 1
+try:
+    T.parse_paste("没有 JSON")
+    raise AssertionError("应该报错")
+except ValueError:
+    pass
+# Agent 粘贴的译文单独一套缓存键：以前一次粘贴全文时存下的（可能挂错了句子）不再沿用
+r0 = {"id": 1, "text": "今日は"}
+assert T.row_key(r0, {}, {}) != T.row_key(r0, {}, {}, agent=True)
+print("agent batches ok")

@@ -126,6 +126,7 @@ class Translator:
     翻完再读一遍最新的任务，只把原文没变的句子的译文写进去，翻译期间用户在校对页的修改不会被盖掉。
     """
     batch, attempts, name = None, 1, "Agent"  # 当 Agent 用时（和 deepseek.Chat 的用法一样）
+    where = ""  # 现在等的是第几批（translate._agent 设），界面上显示
 
     def __init__(self):
         self.state = {"running": False}
@@ -138,7 +139,7 @@ class Translator:
         while not self.box.empty():
             self.box.get_nowait()
         self.prompt = deepseek.prompt_text(system, payload)
-        self.state["agent"] = {"k": secrets.token_hex(4)}
+        self.state["agent"] = {"k": secrets.token_hex(4), "where": self.where, "rows": len(payload.get("segments") or [])}
         try:
             while True:
                 self.check()
@@ -162,13 +163,20 @@ class Translator:
         if not self.state.get("agent"):
             return "现在没有在等翻译结果"
         try:
-            reply = deepseek.parse_reply(text)
+            reply = translate.parse_paste(text)
         except ValueError as e:
             return str(e)
         why = translate.check_shape(reply)
         if why:
             return why
         self.box.put((reply, text))
+        return None
+
+    def skip(self):
+        """这一批不翻了（当作 Agent 什么都没回），接着下一批。"""
+        if not self.state.get("agent"):
+            return "现在没有在等翻译结果"
+        self.box.put(({"items": []}, ""))
         return None
 
     def stop(self):
@@ -565,6 +573,10 @@ class Api:
 
     def translate_submit(self, text):
         why = self._tr.submit(text)
+        return {"error": why} if why else {}
+
+    def translate_skip(self):
+        why = self._tr.skip()
         return {"error": why} if why else {}
 
     def translate_cancel(self):

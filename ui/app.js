@@ -801,12 +801,12 @@ async function drawTrBar() {
     if (!mine) { bar.innerHTML = ''; return; }
     if (st.agent) {
       bar.innerHTML = `<div class="trb-ag">
-        <div class="trb-h"><b>翻译：等你粘贴 Agent 的回复</b><button class="btn sm ghost" type="button" data-trstop>取消翻译</button></div>
-        <p>把提示词复制给你的 Agent，等它回复完，把回复整段粘贴到下面，程序会先检查格式。<span class="faint" id="tragsize"></span></p>
+        <div class="trb-h"><b>翻译：等你粘贴 Agent 的回复${st.agent.where ? `（${esc(st.agent.where)}）` : ''}</b><button class="btn sm ghost" type="button" data-trstop>取消翻译</button></div>
+        <p>把提示词复制给你的 Agent，等它回复完，把回复整段粘贴到下面，程序会先检查格式。长任务分几批，每批开一个新对话最稳；Agent 分几条消息回复时，全部拼在一起粘贴也可以。<span class="faint" id="tragsize"></span></p>
         <div class="ag-bar"><button class="btn sm solid" type="button" id="tragcopy">复制提示词</button><textarea class="field ag-prompt" id="tragprompt" rows="1" readonly aria-label="提示词"></textarea></div>
         <textarea class="field ag-in" id="tragin" placeholder="把 Agent 的回复粘贴到这里" aria-label="Agent 的回复"></textarea>
         <p class="err" id="tragerr" hidden></p>
-        <div class="ag-bar"><button class="btn sm solid" type="button" id="tragsend">提交</button></div></div>`;
+        <div class="ag-bar"><button class="btn sm solid" type="button" id="tragsend">提交</button><button class="btn sm ghost" type="button" id="tragskip">跳过这一批</button></div></div>`;
       const r = await api().translate_prompt();
       if (r && r.k === st.agent.k) {
         $('#tragprompt').value = r.prompt;
@@ -821,6 +821,10 @@ async function drawTrBar() {
         e.target.classList.remove('busy');
         if (res.error) { err.hidden = false; err.textContent = '没能识别：' + res.error; return; }
         toast('已收到译文');
+      };
+      $('#tragskip').onclick = async () => {
+        const res = await api().translate_skip();
+        if (res.error) toast(res.error);
       };
     } else {
       bar.innerHTML = `<div class="trb-run"><span class="trb-t" id="trbt"></span><div class="bar" aria-hidden="true"><i id="trbi"></i></div><button class="btn sm ghost" type="button" data-trstop>取消</button></div>`;

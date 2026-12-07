@@ -34,7 +34,11 @@ _KEEP = re.compile(r"[\W_]+")
 ENDS = "。！？!?．…"
 COMMAS = "，、,；;：:"
 CUT_AFTER = set(ENDS + COMMAS + " 　」』）)")
-AI_BATCH = 40  # 走接口时每次请求翻译多少句；交给 Agent 时全文一次给完
+AI_BATCH = 40  # 走接口时每次请求翻译多少句
+# 交给 Agent 时每次粘贴多少句。2026-12-07 实测：818 句一次给完，网页版 Agent 写到第 784 条就停了，
+# 中途还把相邻两句合成一条、编号接着往下数，第 69 句以后的译文全部错位，到结尾错了 34 句
+AGENT_BATCH = 100
+SRC_SAME = 0.85  # Agent 抄回的原文和这句相同的字要占两边各八成五，才算是这一句（七成时长句后面合进一句「はい。」也算）
 CONTEXT = 3
 CACHE_MAX = 3000  # ai_translate.json 里最多存多少句的译文（至少是任务句数的 3 倍）
 WORKERS = 4
@@ -591,6 +595,12 @@ SYSTEM = """你是中日双语字幕的翻译。输入是一段视频已经校�
 每个 segments 里的句子都要输出，只输出 JSON：
 {"items":[{"id":编号,"text":"整句译文","parts":["第1段","第2段"],"uncertain":false,"reason":""}]}
 没有 parts 的句子不用写 parts。"""
+# 交给 Agent 时多要一个 src（照抄原文），用来核对每条译文是不是这个编号的句子：长列表里 Agent 会合并相邻的句子、
+# 编号却接着往下数，后面的译文就全挂错了句子。照抄原文也让它一句一句对着翻，不容易跟丢
+SYSTEM_AGENT = SYSTEM.replace(
+    '每个 segments 里的句子都要输出，只输出 JSON：\n{"items":[{"id":编号,',
+    '每个 segments 里的句子都要输出，一个 id 一条，按顺序，不要漏掉、跳过或合并句子。每条先把这个 id 的 text 原样抄进 src，再写译文。只输出 JSON：\n{"items":[{"id":编号,"src":"照抄原文",')
+assert SYSTEM_AGENT != SYSTEM
 
 
 def _row(group, sid):
@@ -612,9 +622,28 @@ def ai_payload(job, cfg, todo, all_groups, target):
     }
 
 
-def check_items(reply, want):
-    """AI 回复里的条目：返回 ({编号: 条目}, 缺的编号)。want 是 {编号: 段数}。"""
-    got = {}
+def src_score(echo, text):
+    """Agent 抄回来的原文 echo 和 text 这一句有多像（0～1）：相同的字分别占两边的几成，取小的那个。
+    允许抄错几个字、标点不同；把下一句也抄进来（合并了两句）时，相同的字只占抄回来的一部分，分数就低。"""
+    a, b = plain(echo), plain(text)
+    if not a or not b:
+        return float(a == b)
+    same = sum(m.size for m in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
+    return min(same / len(a), same / len(b))
+
+
+def same_src(echo, text):
+    return src_score(echo, text) >= SRC_SAME
+
+
+def check_items(reply, want, src=None, need_src=False):
+    """AI 回复里的条目：返回 ({编号: 条目}, 缺的编号)。want 是 {编号: 段数}。
+
+    src 是 {编号: 原文} 时核对条目里抄回来的原文（src 字段）：对不上这个编号、但正好是这批里另一句的，改挂到那一句上
+    （Agent 合并了两句、编号却接着数时，后面的条目就是这样错开的）；哪句都对不上的不要，当作没输出。
+    need_src 时没抄原文的条目也不要（交给 Agent 时要求每条都抄）。
+    """
+    got, shift = {}, 0
     for item in reply.get("items") or []:
         if not isinstance(item, dict):
             continue
@@ -623,7 +652,26 @@ def check_items(reply, want):
         except (TypeError, ValueError):
             continue
         text = str(item.get("text") or "").strip()
-        if sid not in want or not text:
+        echo = item.get("src") if src is not None else None
+        has_src = isinstance(echo, str) and bool(echo.strip())
+        if not text or (sid not in want and not has_src):
+            continue
+        if src is not None:
+            if not has_src:
+                if need_src:
+                    continue
+            else:  # 挑这批里最像的那句。编号不在这批里（追问只给几句时，Agent 常自己从头编号）也按原文去找。
+                # 几句一样像（重复的「そうですね。」）时挑离「编号 + 前面错开的句数」最近的：Agent 的错位是一点点累积的
+                score = {i: src_score(echo, src[i]) for i in want if i not in got or i == sid}
+                top = max(score.values(), default=0)
+                if top < SRC_SAME:
+                    continue
+                near = sid + shift
+                best = min((i for i, v in score.items() if v == top), key=lambda i: (abs(i - near), i))
+                if best in got:
+                    continue
+                shift, sid = best - sid, best
+        if sid in got:  # 同一句给了两条：用先给的那条
             continue
         parts = item.get("parts")
         if not (isinstance(parts, list) and len(parts) == want[sid] and all(isinstance(p, str) and p.strip() for p in parts)):
@@ -692,13 +740,15 @@ def _ai_batch(chat, base, rows, lines):
             got.pop(i)
         return bad
 
-    reply, raw = chat.ask(SYSTEM, payload)
-    got, missing = check_items(reply, want)
+    agent = not chat.batch  # 交给 Agent：要求每条抄回原文，按原文核对编号
+    system = SYSTEM_AGENT if agent else SYSTEM
+    reply, raw = chat.ask(system, payload)
+    got, missing = check_items(reply, want, src, need_src=agent)
     bad = screen(got)
     if (missing or bad) and chat.attempts > 1:  # 漏了的、明显不对的再要一次
         why = "；".join([f"id {i} 没有输出或者格式不对" for i in missing] + [f"id {i} {r}" for i, r in bad.items()])
-        reply2, _ = chat.ask(SYSTEM, payload, [(raw, f"{why}。请只重新输出这些句子的译文，格式同前。")])
-        more, _ = check_items(reply2, {i: want[i] for i in [*missing, *bad]})
+        reply2, _ = chat.ask(system, payload, [(raw, f"{why}。请只重新输出这些句子的译文，格式同前。")])
+        more, _ = check_items(reply2, {i: want[i] for i in [*missing, *bad]}, src, need_src=agent)
         screen(more)
         got.update(more)
     return got
@@ -794,7 +844,7 @@ def _split_batch(chat, rows, out):
 
 
 def ai(chat, payload, lines=None, batch=AI_BATCH, on_batch=None, check=None):
-    """用校对 AI 翻译，返回 {编号: 条目}。走接口时分批并发，交给 Agent 时全文一次给完。
+    """用校对 AI 翻译，返回 {编号: 条目}。走接口时分批并发，交给 Agent 时一批一批地等用户粘贴（_agent）。
 
     lines 是全文 {编号: 原文}，用来给每批带上前后文。走接口时：一批失败只丢这一批，没拿到的再分小批、
     最后一句一句地翻；拆成几条的句子没给对分段的，再专门要一次分段（小模型常不按条数分）。
@@ -810,9 +860,9 @@ def ai(chat, payload, lines=None, batch=AI_BATCH, on_batch=None, check=None):
         if check:
             check()
         return _ai_batch(chat, base, c, lines)
+    if not size:
+        return _agent(chat, rows, one, on_batch)
     out, _ = _pass(one, _cut(rows, size), on_batch)
-    if not size:  # Agent：用户粘贴一次就够了，不再追问
-        return out
     for small in (max(1, size // 4), 1):
         left = [r for r in rows if r["id"] not in out]
         if left and small < size:
@@ -823,6 +873,27 @@ def ai(chat, payload, lines=None, batch=AI_BATCH, on_batch=None, check=None):
     if check:
         check()
     ai_parts(chat, rows, out)
+    return out
+
+
+def _agent(chat, rows, one, on_batch=None):
+    """交给 Agent：每批 AGENT_BATCH 句，一批一批地等用户粘贴（同一时间只能等一份回复，不能并发）。
+    每批漏掉的、原文对不上的再要一次，只给这几句；还没有就算没翻（用户也可以跳过）。
+    chat.where 告诉界面现在是第几批，用户粘贴前看得到。"""
+    out = {}
+    chunks = _cut(rows, AGENT_BATCH)
+    for n, c in enumerate(chunks, 1):
+        tag = f"第 {n} / {len(chunks)} 批" if len(chunks) > 1 else ""
+        chat.where = f"{tag}，{len(c)} 句" if tag else f"{len(c)} 句"
+        got = one(c)
+        left = [r for r in c if r["id"] not in got]
+        if left and got:  # 一条都没有是用户跳过了这一批，不追问
+            chat.where = (tag + "：" if tag else "") + f"补上漏掉或对不上原文的 {len(left)} 句"
+            got.update(one(left))
+        out.update(got)
+        if on_batch and got:
+            on_batch(got)
+    chat.where = ""
     return out
 
 
@@ -842,12 +913,38 @@ def ai_parts(chat, rows, out):
 
 
 
+def parse_paste(text):
+    """解析用户粘贴的 Agent 回复：里面能读出来的 {"items": [...]} 都拼起来（Agent 分几条消息回复、用户拼在一起粘贴），
+    最后一段没写完时，写完的条目也要。一个都读不出来时按 deepseek.parse_reply 报错。
+    （parse_reply 遇到两个 ```json 代码块只取第一块，后面的不报错就丢了，所以不先用它。）"""
+    t = re.sub(r"<think>.*?</think>", "", str(text or ""), flags=re.S)
+    dec, items, found, i = json.JSONDecoder(), [], False, 0
+    while (a := t.find("{", i)) >= 0:
+        try:
+            obj, end = dec.raw_decode(t, a)
+        except ValueError:
+            i = a + 1
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("items"), list):
+            items += obj["items"]
+            found = True
+        elif isinstance(obj, dict) and "id" in obj and "text" in obj:
+            items.append(obj)
+            found = True
+        i = end
+    if found:
+        return {"items": items}
+    return deepseek.parse_reply(text)
+
+
 def check_shape(reply):
     """粘贴回来的结果是不是翻译这一步的格式。"""
     if not isinstance(reply.get("items"), list):
         return "缺少 items 列表。请确认粘贴的是翻译这一步的回复"
     if reply["items"] and not any(isinstance(x, dict) and "id" in x and "text" in x for x in reply["items"]):
         return "items 里的条目要有 id 和 text"
+    if reply["items"] and not any(isinstance(x, dict) and x.get("src") for x in reply["items"]):
+        return "条目里没有抄原文（src），没法核对译文对的是哪一句。请让 Agent 按提示词的格式重新输出"
     return None
 
 
@@ -855,12 +952,16 @@ def fingerprint(*parts):
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:24]
 
 
-def row_key(row, base, cfg):
+def row_key(row, base, cfg, agent=False):
     """一句的缓存键：原文、分段、说话人，加上目标语言、源文件名、大纲、词库和用的哪家模型。不含编号和前后文，
-    所以只翻一句、或者前后的句子改了，没变的句子照样沿用。"""
+    所以只翻一句、或者前后的句子改了，没变的句子照样沿用。
+
+    Agent 粘贴的单独一套键（agent=True）：2026-12-07 以前 Agent 一次粘贴全文，长任务的译文会挂错句子，
+    那时存下的不再沿用；也不和走接口翻的混在一起。"""
     return fingerprint("tr-row", 3, {k: row[k] for k in ("text", "parts", "speaker") if k in row},
                        base.get("target"), base.get("title"), base.get("outline"), base.get("glossary"),
-                       cfg.get("proof_mode"), cfg.get("proof_provider"), cfg.get("proof_model"))
+                       cfg.get("proof_mode"), cfg.get("proof_provider"), cfg.get("proof_model"),
+                       *(["agent", 2] if agent else []))
 
 
 # ---------- 整个任务 ----------
@@ -926,7 +1027,7 @@ def run(job, cfg, target, engine, todo, chat=None, cache=None, check=None, repor
         base = {k: v for k, v in payload.items() if k != "rows"}
         store = (cache[0]() if cache else None) or {}
         rows_c = store.setdefault("rows", {})
-        keys = {r["id"]: row_key(r, base, cfg) for r in payload["rows"]}
+        keys = {r["id"]: row_key(r, base, cfg, by == "agent") for r in payload["rows"]}
         got = {} if fresh else {sid: rows_c[k] for sid, k in keys.items() if k in rows_c}
         lines = {i + 1: full_text(g).strip() for i, g in enumerate(gs)}
         finished = set(got)

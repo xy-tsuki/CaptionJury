@@ -125,7 +125,8 @@ for _ in range(100):
 assert p and "こんにちは。" in p["prompt"] and '"target": "中文"' in p["prompt"]
 assert api.translate_submit("不是 JSON").get("error")
 assert "items" in api.translate_submit('{"x": 1}')["error"]
-assert api.translate_submit('```json\n{"items":[{"id":1,"text":"你好。"},{"id":2,"text":"谢谢。","uncertain":true,"reason":"拿不准"}]}\n```') == {}
+assert "src" in api.translate_submit('{"items":[{"id":1,"text":"你好。"}]}')["error"]  # 没抄原文：没法核对编号
+assert api.translate_submit('```json\n{"items":[{"id":1,"src":"こんにちは。","text":"你好。"},{"id":2,"src":"ありがとう","text":"谢谢。","uncertain":true,"reason":"拿不准"}]}\n```') == {}
 st = wait(api)
 assert st["error"] is None, st
 segs = api.job(jid2)["segments"]
