@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<!-- 示例视频的画面（1280×720），server.py 截图后配上合成语音做成 mp4。图形都是自己画的。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; width: 1280px; height: 720px; overflow: hidden; }
+  body { background: linear-gradient(180deg, #f6e7d3 0%, #efd3b5 55%, #c99e78 100%);
+         font-family: "Microsoft YaHei UI", "Yu Gothic UI", sans-serif; position: relative; }
+  svg { position: absolute; inset: 0; }
+  .tag { position: absolute; left: 48px; top: 40px; padding: 8px 18px; border-radius: 999px;
+         background: rgba(60, 38, 24, .78); color: #fbeedd; font-size: 22px; letter-spacing: 2px; }
+  .title { position: absolute; left: 48px; top: 96px; color: #3c2618; font-size: 64px; font-weight: 700; letter-spacing: 4px; }
+  .sub { position: absolute; left: 52px; top: 186px; color: #6b4a33; font-size: 26px; letter-spacing: 6px; }
+</style>
+</head>
+<body>
+<svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+  <!-- 远处的山 -->
+  <path d="M0 470 Q 200 380 380 450 T 760 430 T 1280 420 V720 H0Z" fill="#d9b48f" opacity=".7"/>
+  <!-- 店面 -->
+  <g transform="translate(700 250)">
+    <rect x="0" y="40" width="460" height="330" fill="#5b3a27"/>
+    <path d="M-30 50 L230 -40 L490 50Z" fill="#3c2618"/>
+    <rect x="40" y="110" width="170" height="150" fill="#f8d9a0" opacity=".9"/>
+    <rect x="250" y="110" width="170" height="260" fill="#2e1d13"/>
+    <g fill="#e9e1d4">
+      <rect x="250" y="110" width="52" height="96"/><rect x="309" y="110" width="52" height="96"/><rect x="368" y="110" width="52" height="96"/>
+    </g>
+    <circle cx="125" cy="300" r="24" fill="#7a9a5a"/><rect x="113" y="318" width="24" height="40" fill="#8a6a4a"/>
+  </g>
+  <!-- 杯子 -->
+  <g transform="translate(150 420)">
+    <ellipse cx="150" cy="210" rx="190" ry="26" fill="#a87b55" opacity=".5"/>
+    <path d="M40 40 H260 Q 255 200 150 205 Q 45 200 40 40Z" fill="#fffaf2"/>
+    <path d="M258 70 Q 330 75 315 130 Q 300 170 245 160" fill="none" stroke="#fffaf2" stroke-width="22"/>
+    <ellipse cx="150" cy="42" rx="110" ry="22" fill="#8fae6a"/>
+    <path d="M150 30 q -24 10 0 22 q 24 -12 0 -22" fill="#f4f1e6"/>
+    <path d="M110 -10 q 10 -20 0 -40 M150 -14 q 12 -22 0 -46 M190 -10 q 10 -20 0 -40" stroke="#fff" stroke-width="6" fill="none" opacity=".6" stroke-linecap="round"/>
+  </g>
+</svg>
+<div class="tag">示例视频 · SAMPLE</div>
+<div class="title">京都咖啡馆探店</div>
+<div class="sub">CAFÉ VLOG · 中日混说</div>
+</body>
+</html>

@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<!-- README 演示动画的外框：模拟的桌面、任务栏和窗口，窗口里用 iframe 装着真界面（server.py 提供的 /t/）。
+     壁纸、图标、光标都是自己画的通用图形。record.py 逐帧调用下面的 demo.* 摆好镜头和光标再截图。
+     网址带 ?agent 时是复制给 Agent 的演示：frame_agent.js 把窗口放左边、右边并排模拟的 Gemini 对话页，录制脚本是 record_agent.py。
+     网址带 ?live 时是实时转写演示：frame_live.js 加上模拟的直播窗口和悬浮字幕，录制脚本是 record_live.py。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #000; }
+  body { font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; }
+  #stage { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; overflow: hidden;
+           background: linear-gradient(180deg, #cfe3f7 0%, #e6f0fa 55%, #f4f7fb 100%); }
+  .hills { position: absolute; left: 0; bottom: 44px; width: 100%; height: 300px; }
+  .icons { position: absolute; left: 22px; top: 20px; display: flex; flex-direction: column; gap: 18px; }
+  .icon { width: 92px; display: flex; flex-direction: column; align-items: center; gap: 6px; color: #20324a; font-size: 13px;
+          text-align: center; line-height: 1.3; padding: 6px 2px; border-radius: 4px; }
+  .icon svg { width: 52px; height: 52px; filter: drop-shadow(0 1px 2px rgba(0,0,0,.18)); }
+  .icon.picked { background: rgba(80, 140, 220, .22); outline: 1px solid rgba(80, 140, 220, .45); }
+  .icon.gone { opacity: .35; }
+  .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 44px; background: rgba(236, 241, 247, .92);
+         border-top: 1px solid rgba(0,0,0,.08); display: flex; align-items: center; padding: 0 12px; gap: 6px; backdrop-filter: blur(12px); }
+  .bar .b { width: 40px; height: 36px; display: grid; place-items: center; border-radius: 4px; position: relative; }
+  .bar .b svg { width: 22px; height: 22px; }
+  .bar .b.on { background: rgba(255,255,255,.75); }
+  .bar .b.on::after { content: ""; position: absolute; bottom: 1px; left: 13px; right: 13px; height: 3px; border-radius: 2px; background: #3b78d8; }
+  .bar .search { width: 220px; height: 30px; border-radius: 4px; background: #fff; border: 1px solid rgba(0,0,0,.08);
+                 color: #7a8696; font-size: 12px; display: flex; align-items: center; padding: 0 10px; gap: 8px; margin: 0 8px 0 4px; }
+  .bar .tray { margin-left: auto; color: #2b3a4d; font-size: 12px; text-align: right; line-height: 1.35; padding-right: 6px; }
+  .app-ico { width: 22px; height: 22px; border-radius: 4px; background: #1f2328; color: #fff; font-size: 13px; font-weight: 700;
+             display: grid; place-items: center; }
+  .win { position: absolute; left: 258px; top: 26px; width: 1636px; height: 994px; background: #fff; border-radius: 8px; overflow: hidden;
+         box-shadow: 0 18px 50px rgba(20, 40, 70, .28), 0 0 0 1px rgba(0,0,0,.12); }
+  .title { height: 34px; display: flex; align-items: center; gap: 8px; padding-left: 10px; font-size: 13px; color: #1f2328; background: #fff; }
+  .title .app-ico { width: 18px; height: 18px; font-size: 11px; }
+  .title .ctl { margin-left: auto; display: flex; height: 100%; }
+  .title .ctl span { width: 46px; display: grid; place-items: center; }
+  .title .ctl svg { width: 10px; height: 10px; stroke: #333; fill: none; stroke-width: 1; }
+  iframe { display: block; width: 1636px; height: 960px; border: 0; }
+  #ghost { position: absolute; display: none; width: 92px; flex-direction: column; align-items: center; gap: 4px; opacity: .85;
+           pointer-events: none; font-size: 12px; color: #20324a; }
+  #ghost svg { width: 52px; height: 52px; }
+  #ghost .plus { position: absolute; right: 12px; top: 34px; background: #fff; border-radius: 3px; padding: 0 4px; font-size: 11px;
+                 border: 1px solid #9bb; color: #246; }
+  #ring { position: absolute; width: 40px; height: 40px; margin: -20px 0 0 -20px; border-radius: 50%; border: 3px solid rgba(59, 120, 216, .9);
+          pointer-events: none; opacity: 0; }
+  #ff { position: absolute; right: 40px; top: 30px; z-index: 40; background: rgba(20, 24, 30, .78); color: #fff; font-size: 22px; font-weight: 700;
+        padding: 10px 18px; border-radius: 8px; display: none; letter-spacing: 2px; }
+  #cursor { position: absolute; width: 26px; height: 26px; pointer-events: none; filter: drop-shadow(0 2px 2px rgba(0,0,0,.3)); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <svg class="hills" viewBox="0 0 1440 300" preserveAspectRatio="none">
+    <circle cx="1180" cy="70" r="38" fill="#fff4d6"/>
+    <path d="M0 160 L140 120 L270 150 L430 90 L560 140 L720 100 L860 150 L1020 80 L1170 135 L1300 110 L1440 140 V300 H0Z" fill="#a9c3e3"/>
+    <path d="M0 205 L180 165 L360 200 L500 155 L670 195 L840 165 L1010 205 L1170 165 L1320 190 L1440 175 V300 H0Z" fill="#86a7d2"/>
+    <path d="M0 250 L210 218 L400 244 L600 212 L820 246 L1030 216 L1220 244 L1440 222 V300 H0Z" fill="#6b8fc0"/>
+  </svg>
+
+  <svg width="0" height="0" style="position:absolute">
+    <symbol id="i-video" viewBox="0 0 48 56"><path d="M4 2h28l12 12v38a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" fill="#fff" stroke="#9aa7b6"/><path d="M32 2v10a2 2 0 0 0 2 2h10" fill="#e6ebf1" stroke="#9aa7b6"/><rect x="9" y="22" width="30" height="22" rx="3" fill="#e0703c"/><path d="M20 28v10l9-5z" fill="#fff"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z" fill="#f4c542"/><path d="M2 9h20v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z" fill="#ffd866"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M6 7h12l-1 14H7z" fill="#cfd8e3" stroke="#8796a8"/><path d="M4 7h16M9 7V4h6v3" stroke="#8796a8" stroke-width="1.5" fill="none"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#3d8bfd"/><path d="M2 12h20M12 2c3 3 3 17 0 20M12 2c-3 3-3 17 0 20" stroke="#fff" stroke-width="1.4" fill="none"/></symbol>
+    <symbol id="i-music" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="10" fill="#ff5c7a"/><path d="M10 16V8l6-1.5v8" stroke="#fff" stroke-width="1.8" fill="none"/><circle cx="9" cy="16" r="2" fill="#fff"/><circle cx="15" cy="14.5" r="2" fill="#fff"/></symbol>
+    <symbol id="i-start" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#3b78d8"/><circle cx="12" cy="12" r="4" fill="#fff"/></symbol>
+  </svg>
+
+  <div class="icons">
+    <div class="icon"><svg><use href="#i-trash"/></svg>回收站</div>
+    <div class="icon"><svg><use href="#i-folder"/></svg>素材</div>
+    <div class="icon" id="file"><svg viewBox="0 0 48 56"><use href="#i-video"/></svg>京都咖啡馆探店.mp4</div>
+  </div>
+
+  <div class="win">
+    <div class="title"><span class="app-ico">对</span>字幕对照组
+      <span class="ctl"><span><svg viewBox="0 0 10 10"><path d="M0 5h10"/></svg></span><span><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9"/></svg></span><span><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></span></span>
+    </div>
+    <iframe id="app" src="/t/"></iframe>
+  </div>
+
+  <div class="bar">
+    <span class="b"><svg><use href="#i-start"/></svg></span>
+    <span class="search"><svg width="12" height="12" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7" stroke="#7a8696" stroke-width="2.5" fill="none"/><path d="M15 15l6 6" stroke="#7a8696" stroke-width="2.5"/></svg>搜索</span>
+    <span class="b"><svg><use href="#i-folder"/></svg></span>
+    <span class="b"><svg><use href="#i-globe"/></svg></span>
+    <span class="b"><svg><use href="#i-music"/></svg></span>
+    <span class="b on"><span class="app-ico">对</span></span>
+    <span class="tray">14:30<br>2026/12/06</span>
+  </div>
+
+  <div id="ghost"><svg viewBox="0 0 48 56"><use href="#i-video"/></svg><span class="plus">+ 复制</span></div>
+  <div id="ring"></div>
+  <div id="ff"></div>
+  <svg id="cursor" viewBox="0 0 26 26"><path d="M3 2 L3 21 L8 16.5 L11.5 24 L14.5 22.6 L11 15.4 L18 15.4 Z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round"/></svg>
+</div>
+<script>
+  // 窗口里 iframe 左上角在舞台上的位置：录制脚本用它把界面元素的坐标换成舞台坐标
+  const W = 1920, H = 1080;
+  const stage = document.getElementById('stage');
+  window.demo = {
+    origin() { const r = document.getElementById('app').getBoundingClientRect(), s = stage.getBoundingClientRect(); const k = s.width / W; return [(r.left - s.left) / k, (r.top - s.top) / k]; },
+    rect(sel) { const r = document.querySelector(sel).getBoundingClientRect(), s = stage.getBoundingClientRect(); const k = s.width / W; return [(r.left - s.left) / k + r.width / k / 2, (r.top - s.top) / k + r.height / k / 2]; },
+    // 镜头：放大 s 倍，让舞台上的 (fx, fy) 尽量在画面中间，但不露出舞台外面
+    cam(s, fx, fy) {
+      const tx = Math.min(0, Math.max(W - W * s, W / 2 - fx * s));
+      const ty = Math.min(0, Math.max(H - H * s, H / 2 - fy * s));
+      stage.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
+    },
+    cursor(x, y) { const c = document.getElementById('cursor'); c.style.left = (x - 3) + 'px'; c.style.top = (y - 2) + 'px'; },
+    ring(x, y, k) {  // 点击时的波纹，k 从 0 到 1
+      const r = document.getElementById('ring');
+      r.style.left = x + 'px'; r.style.top = y + 'px';
+      r.style.opacity = k >= 1 ? 0 : 1 - k; r.style.transform = `scale(${0.4 + k * 0.9})`;
+    },
+    ghost(show, x, y) { const g = document.getElementById('ghost'); g.style.display = show ? 'flex' : 'none'; g.style.left = (x - 30) + 'px'; g.style.top = (y - 22) + 'px'; },
+    icon(cls, on) { document.getElementById('file').classList.toggle(cls, on); },
+    badge(text) { const b = document.getElementById('ff'); b.style.display = text ? 'block' : 'none'; b.textContent = text || ''; },  // 右上角的说明（快进、跳过的步骤）
+  };
+</script>
+<script src="frame_live.js"></script>
+<script src="frame_agent.js"></script>
+</body>
+</html>
