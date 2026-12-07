@@ -2,6 +2,26 @@
 
 新的在上面。
 
+## 2026-12-07 Windows 0.3 版本收尾，准备 Mac 版
+
+做了什么
+- docs：补写 11-13 晚到 12-06 的开发日志（PR #16、#17）。Release 说明一直链接开发日志，但 11-13 之后没跑过收尾，日志停了三周。
+- docs：v0.3.0 的 Release 说明最上面加了警告，提示实时转写打不开录音，请改装 v0.3.1；v0.3.1 的标题改成和前几版一致的「字幕对照组 CaptionJury v0.3.1」。
+- docs：盘点所有只能在 Windows 上用的代码，写成 `docs/mac-port.md`（每处现在怎么做、Mac 上换成什么、动手前要先确认的事），AGENTS.md 和路线图指向它。AGENTS.md 里「暂未发布」改成已开源、已发版。
+
+为什么这样做
+- v0.3.0 不撤包：撤掉以后已经装了的人找不到说明，链接也会失效；在说明里加警告，既留了记录，也把人引到 v0.3.1。
+- Mac 版先盘点、不动代码：用户之后要开新对话做 Mac 版，先把要改的地方列全，下一个对话可以直接按清单拆任务。建议把平台差异收进一个模块，其他代码不再自己判断系统。
+- 以后开 release PR 前先确认开发日志写到了当天。
+
+试过但放弃的
+- 无。
+
+没做完 / 已知问题
+- Mac 版：CrispASR 有没有 macOS arm64 版本、各模型在苹果芯片上的速度、系统声音怎么录、透明置顶窗口能不能用，都还没确认（见 `docs/mac-port.md` 最后一节）。
+- v0.3.1 安装包没有在本机试装；SenseVoice 没有在真正没有独立显卡的电脑上试过。
+- 已经合并的功能分支（`feat/sensevoice-cpu`、`fix/build-pyaudio`、`docs/devlog-backfill` 和几个 `claude/*`）还留在远端，没删。
+
 ## 2026-12-06（v0.3.1）
 - 修复：v0.3.0 安装包漏了录音库 PyAudioWPatch（只在开发用的 requirements.txt 里，打包用的 `packaging/requirements-build.txt` 没有），安装版点开始实时转写就报错。补上后重新打包，确认 `_portaudiowpatch` 和它的许可证都进了程序目录。
 - 无显卡轻量模式：轻量模式下没有可用显卡、或者没装 Qwen3-ASR 0.6B 时，改用 SenseVoiceSmall（sherpa-onnx 2.0.3 的 int8 版，纯 CPU，`core/sensevoice.py`，`models.light_model` 决定用哪个）。起因是用户朋友的项目 SpeakMore 用它，说纯 CPU 很快。名言集 10 分钟实测（R7 5800H）：SenseVoice 4 线程 26 秒、字错率 18.7%（走完整流程 19.5%）、内存约 450 MB；Qwen 0.6B 用 CPU 要 205 秒、16.9%、1.7 GB，用显卡 29 秒。有显卡时 Qwen 0.6B 更准也够快，所以只在没显卡时换。取舍见 decisions。

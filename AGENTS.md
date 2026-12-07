@@ -3,7 +3,7 @@
 原名「听写 / Tingxie」，2026-11-13 改名。数据目录从 `%LOCALAPPDATA%\Tingxie` 搬到 `%LOCALAPPDATA%\CaptionJury`，程序启动时自动迁移（`store.migrate`，设置里写死的旧路径一起改），代码里只有这一处还认旧名；对外文档（README、界面、安装包）不再提旧名。安装包的 `AppId`（一串 GUID）没变，按升级处理。本地开发目录 `E:\Documents\Tingxie` 暂未改名。
 
 ## 项目是什么
-Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字幕（SRT / ASS / VTT / TXT）。在本机 GPU 上跑语音识别，再由大语言模型对照几份识别结果校对（默认 DeepSeek，也可以换别家接口，或者复制给用户订阅的 Agent）。用户自己用，暂未发布。
+Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字幕（SRT / ASS / VTT / TXT）。在本机 GPU 上跑语音识别，再由大语言模型对照几份识别结果校对（默认 DeepSeek，也可以换别家接口，或者复制给用户订阅的 Agent）。以 GPL-3.0 开源，GitHub Release 发 Windows 安装包（最新 v0.3.1，2026-12-06）；Mac 版在准备，要改的地方见 `docs/mac-port.md`。
 目标用户和分阶段计划见 `docs/roadmap.md`：视频创作者优先，其次是字幕组、会议和课程记录。
 
 ## 技术栈
@@ -131,7 +131,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - CrispASR 运行库只有官方 GitHub 一个来源，中国大陆网络可能下得很慢；以后可以考虑放进本项目的备份（要确认 NVIDIA CUDA 运行库的再分发条款）。
 - 安装包没有代码签名，Windows SmartScreen 会提示"未知发布者"。
 - 备用模型的文字按句切分靠文字对齐，没有标点的模型（Whisper）在句子边界偶尔会错位。
-- 只支持 Windows（DPAPI、WebView2、crispasr.exe）。
+- 只支持 Windows（DPAPI、WebView2、crispasr.exe、WASAPI 录音、Win32 摆放悬浮窗）。Mac 版要改的地方逐项列在 `docs/mac-port.md`。
 - 重叠说话、小声说话识别不出来，是目前字错率的主要来源。
 - 只有一段视频有参考稿，评测样本太少，相差一两个百分点不能说明问题。
 - `core/pipeline.py` 已有 500 多行，以后继续加功能要考虑拆分。
