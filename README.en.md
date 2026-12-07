@@ -6,21 +6,15 @@ Chinese name: 字幕对照组 · Japanese name: 字幕くらべラボ
 
 **A Chinese and Japanese subtitle tool that runs on your own computer. Several speech recognition models each transcribe the audio, the results are compared line by line, and anything uncertain is flagged — you make the final call.**
 
-Drop in a video or audio file and export timed subtitles (SRT / ASS / VTT / TXT) that import straight into CapCut (剪映), Premiere, DaVinci Resolve and Final Cut. All speech recognition runs on your local GPU, so your audio and video never leave your computer. For extra accuracy, an AI can proofread the text by comparing the transcripts — through an API such as DeepSeek, or by copying a prompt into a chat assistant you already subscribe to (Claude, ChatGPT, etc.).
+Drop in a video or audio file and export timed subtitles (SRT / ASS / VTT / TXT) that import straight into CapCut (剪映), Premiere, DaVinci Resolve and Final Cut. Speech recognition runs on your local GPU by default, so your audio and video never leave your computer. For extra accuracy, an AI can proofread the text by comparing the transcripts — through an API such as DeepSeek, or by copying a prompt into a chat assistant you already subscribe to (Claude, ChatGPT, Gemini). Proofread subtitles can be translated between Chinese and Japanese and exported as bilingual subtitles, and live captions with translation work for streams and meetings too.
 
 <a href="docs/images/demo.webp"><img src="docs/images/demo.webp" width="100%" alt="Demo: drag a video into the window and transcribe it in Accurate mode (AI proofreading through a GPT-6 Luna API), open an uncertain line on the review page and adopt Whisper's version, translate Chinese↔Japanese and export bilingual SRT (UI in Chinese)"></a>
 
-<sub>File transcription: several models transcribe side by side and an AI proofreads; for uncertain lines the versions sit next to each other and one click adopts one; then translate Chinese↔Japanese and export bilingual subtitles.</sub>
+<sub>File transcription: several models transcribe side by side and an AI proofreads; for an uncertain line the versions sit next to each other and one click adopts one; then translate Chinese↔Japanese and export bilingual subtitles.</sub>
 
-<a href="docs/images/demo-agent.webp"><img src="docs/images/demo-agent.webp" width="100%" alt="Copy-to-Agent demo: switch AI proofreading to Copy to Agent in Settings; on the progress page the proofreading prompt is copied into a mock Gemini on the right and its reply pasted back; once transcription is done, translation on the review page works the same way (UI in Chinese)"></a>
+More demos: [Live transcription](#live-transcription) (floating captions, instant translation, summary and mind map) · [Copy to agent](#choosing-how-ai-proofreading-works) (proofread and translate with the Claude, ChatGPT or Gemini you subscribe to, no API needed)
 
-<sub>No extra API needed: switch AI proofreading to "Copy to Agent" in Settings, paste the prompt into the Claude, ChatGPT or Gemini you already subscribe to, and paste the reply back. Translation works the same way.</sub>
-
-<sub>The demos use a made-up sample video read by Windows text-to-speech, and the model outputs, translations and Gemini replies are simulated; the desktop, window frame and Gemini chat page are drawn, the app UI is real. The recording scripts are in [docs/demo/](docs/demo/).</sub>
-
-<a href="docs/images/demo-live.webp"><img src="docs/images/demo-live.webp" width="100%" alt="Live transcription demo: pick system audio, Japanese, translation into Chinese, subtitle correction and summary on the live page; while a Japanese live stream plays, a floating caption window shows each line in Japanese with a Chinese translation, the sentence still being spoken shown as a grey draft; back in the app, the transcript is on the left and the AI-written summary and mind map on the right, then the mind map enlarged (UI in Chinese)"></a>
-
-<sub>Live transcription: captions and translations while you watch a stream or sit in a meeting, in a floating window that stays on top of anything, plus a running summary and mind map. The stream, character and lines are made up; translations and summary are simulated.</sub>
+<sub>The videos, stream and lines in the demos are made up (the sample video is read by Windows text-to-speech); model outputs, translations, summaries and Gemini replies are simulated. The desktop, window frames, stream page and Gemini chat page are drawn; the CaptionJury UI is real. The recording scripts are in [docs/demo/](docs/demo/).</sub>
 
 > This is a 0.x release for Windows only; the interface and features will change.
 
@@ -31,13 +25,15 @@ Drop in a video or audio file and export timed subtitles (SRT / ASS / VTT / TXT)
 | **Subtitling an edited video** (vlogs, talking-head videos, tutorials) | Drop in the finished video or its audio and pick Accurate or Fast. On export, lines are split for landscape (≤18 characters) or portrait (≤12 characters) video, and the SRT imports directly into CapCut (剪映), Premiere, DaVinci Resolve and Final Cut. |
 | **Japanese videos and stream clips** | Set the language to Japanese. Comparing several models helps catch easily misheard words such as names and titles; you can import a glossary or have the AI generate one. |
 | **Content with both Chinese and Japanese** (bilingual vlogs, conversations where one person speaks Chinese and the other Japanese) | Set the language to Chinese + Japanese. Speech that switches language between sentences is recognized well; see "About mixed Chinese and Japanese" below. |
+| **Bilingual subtitles** (Chinese for a Japanese video, or Japanese for a Chinese one) | After proofreading, click 翻译 (Translate) and pick Chinese→Japanese, Japanese→Chinese or both ways; on export choose bilingual or translation only. |
+| **Watching Japanese streams, online meetings** | On the 实时 (Live) page pick system audio or a microphone; a floating window shows the original and its translation as people speak. Afterwards it is saved as a job you can proofread and export. |
 | **Interviews, meetings, lectures** | Turn on speaker separation and export TXT as a transcript, or subtitles with speaker labels. |
 | **Keeping recordings off the internet** | Fast mode is fully offline. AI proofreading sends only the recognized text, and you can leave it off. |
 | **No powerful GPU** | Lite mode uses a small model (about 2 GB of VRAM). With no usable GPU at all, Lite mode switches to SenseVoiceSmall on the CPU: a 10-minute video takes 20–30 seconds, with more errors than the main model. |
 
 ### About mixed Chinese and Japanese
 
-- **Works well**: Chinese and Japanese alternate within the same video, but each sentence is mostly in one language — like the screenshot above, where a few Chinese lines appear in the middle of a Japanese stream, or a conversation where one person speaks Chinese and the other Japanese.
+- **Works well**: Chinese and Japanese alternate within the same video, but each sentence is mostly in one language — like a few Chinese lines in the middle of a Japanese stream, or a conversation where one person speaks Chinese and the other Japanese.
 - **Not yet**: Chinese and Japanese mixed inside a single sentence ("这个店の雰囲気すごく好き"). Error rates are still high for this; it is being worked on.
 
 ## How it works
@@ -65,6 +61,28 @@ The New page estimates how long each mode will take based on your computer's pas
 
 <a href="docs/images/new.webp"><img src="docs/images/new.webp" width="420" alt="New page: pick the language and mode; the steps — extract audio, recognize, compare models, AI refinement, write subtitles — are listed at the bottom (UI in Chinese)"></a>
 
+## Translation and bilingual subtitles
+
+After proofreading, click 翻译 (Translate): Chinese→Japanese, Japanese→Chinese, or both ways (Japanese sentences into Chinese, Chinese sentences into Japanese). It translates the proofread text; AI translation also gets the outline, glossary and video title, so names and titles are rendered consistently throughout. Translations are split to match the original subtitle lines, one translated line per original line.
+
+- **Translation engine**: the same AI as proofreading, another API, a free LLM, copy to agent, or Google, Microsoft or Baidu Translate.
+- **Edited the original?** The line shows 原文改了 · 更新译文 (original changed · update translation); one click re-translates just that sentence.
+- **Export**: original, bilingual or translation only, with the translation on top if you like; ASS lets you set the translation's font size and color separately.
+
+## Live transcription
+
+<a href="docs/images/demo-live.webp"><img src="docs/images/demo-live.webp" width="100%" alt="Live transcription demo: pick system audio, Japanese, translation into Chinese, subtitle correction and summary on the live page; while a Japanese live stream plays, a floating caption window shows each line in Japanese with a Chinese translation, the sentence still being spoken shown as a grey draft; back in the app, the transcript is on the left and the AI-written summary and mind map on the right, then the mind map enlarged (UI in Chinese)"></a>
+
+<sub>Watching a Japanese stream: the floating window shows the Japanese original with a Chinese translation, while a summary and mind map build up. The stream, character and lines are made up.</sub>
+
+Captions while you listen to a stream, a meeting or an online class:
+
+- **Audio source**: system audio (whatever the computer is playing), a microphone, or both at once.
+- **Recognition**: local Qwen3-ASR, or cloud ElevenLabs Scribe, Alibaba Cloud Model Studio (百炼) or xAI Grok (no GPU needed, billed by duration). With a cloud engine, local Qwen can listen at the same time for comparison.
+- **Floating caption window**: always on top and transparent, so it can sit over a player or meeting window; drag and resize it freely. Settled sentences stop changing, and the sentence still being spoken shows as a grey draft.
+- **AI** (all optional): an instant translation follows the captions (Google Translate by default, or an AI); a finalizing AI uses context to fix homophones and names and swaps in a better translation; the summary refreshes key points and a mind map every minute and exports as Markdown or an image. The page shows each AI's token usage and rough cost.
+- **Afterwards**: the recording and transcript are saved as a normal job you can edit and export on the review page, or run through the full pipeline for accurate timings.
+
 ## Features
 
 <a href="docs/images/review.webp"><img src="docs/images/review.webp" width="560" alt="Review page: subtitles on the right are split exactly as they will be exported and color-coded as agreed, corrected or uncertain; the timeline at the bottom lets you drag block edges to adjust in and out points"></a>
@@ -72,11 +90,12 @@ The New page estimates how long each mode will take based on your computer's pas
 - **Review page**: lines are shown exactly as they will be exported, color-coded by status (agreed / confirmed / corrected / uncertain / draft), with a filter for uncertain lines. Edit text, adopt a model's version, play a line, find and replace, delete (with undo). On the timeline at the bottom, drag the left or right edge of a block to adjust in and out points against the waveform.
 - **Editor-friendly lines**: long sentences are split at punctuation, pauses and word boundaries using per-character timing; punctuation can be removed. The export menu tells you where to import in each editor.
 - **Glossary**: enter names and terms from this video before transcribing; import from txt or have the AI generate it.
+- **Cloud transcription** (optional): ElevenLabs Scribe, Alibaba Cloud Model Studio (百炼), Google Gemini and xAI Grok can join the comparison as backup models — just add a key, no GPU needed.
 - **Speaker separation** (optional): MOSS-Transcribe-Diarize labels each line with a speaker.
 - **Automatic GPU and runtime selection**: picks a working runtime among CUDA 13 / CUDA 12.6 / Vulkan / CPU based on your GPU and driver, and falls back to the next one if it fails. A benchmark in Settings can pick the fastest. The progress page shows the device actually in use.
 - **Resume**: after a cancel, an error or closing the app, "Continue" in History skips steps that already finished — and AI proofreading isn't paid for twice.
 - **Download manager**: models come from Hugging Face, the hf-mirror mirror and this project's GitHub backup; runtimes from the official release or mirrors for mainland China. Sources switch automatically on failure; downloads can be paused, resumed or cancelled, and are verified with SHA-256.
-- **History**: past results are kept so you can review them again, export another format, or re-transcribe with the same settings.
+- **History**: past results are kept so you can review them again, export another format, or re-transcribe with the same settings; each job records the AI tokens used and the estimated cost.
 
 ## Why I built it
 
@@ -100,7 +119,7 @@ Of course, not everything I tried during development worked. I tried loudness no
 
 There are still plenty of unsolved problems. Switching back and forth between Chinese and Japanese within a single sentence, several people talking at once, and quiet speech are all still not recognized well enough. There's also very little hand-proofread data for evaluation so far; I need more kinds of audio to verify how well it really works, so I don't end up optimizing for just a few test samples.
 
-Going forward, my focus remains on recognition accuracy — narrowing the gap between automatically generated subtitles and hand-proofread ones as much as possible. I also plan to gradually add translation, bilingual subtitles, English recognition and real-time captions, and if circumstances allow, a macOS version.
+Going forward, my focus remains on recognition accuracy — narrowing the gap between automatically generated subtitles and hand-proofread ones as much as possible. Translation, bilingual subtitles and real-time captions have since been added; next I plan to add English recognition, and if circumstances allow, a macOS version.
 
 All in all, this is still a project that's being tested and refined, and it's some way from what I ultimately have in mind. But at least it has grown from me looking for a good subtitle tool into me solving the problems I actually ran into myself. I hope to keep improving it until it becomes a free subtitle tool that's genuinely convenient for me and for everyone else.
 
@@ -109,6 +128,7 @@ All in all, this is still a project that's being tested and refined, and it's so
 - Windows 10 / 11, 64-bit.
 - A dedicated GPU is recommended: NVIDIA cards use a CUDA runtime (CUDA 13 with driver 580+, CUDA 12.6 with 528+); AMD, Intel and integrated graphics use Vulkan; without a usable GPU the CPU runtime works, but much more slowly.
 - Disk: about 4 GB for the required parts; backup and speaker models are extra (MiMo 4.9 GB, Whisper and MOSS about 1.1 GB each, the Lite model 631 MB, and SenseVoiceSmall for CPU-only Lite mode 240 MB).
+- Live transcription with a cloud engine needs no GPU; local recognition uses the GPU like file transcription, so the two can't run at the same time.
 - Tested by the author on an RTX 3060 Laptop (12 GB VRAM); it uses about 6 GB of VRAM while running.
 
 ## Installation
@@ -121,18 +141,26 @@ All in all, this is still a project that's being tested and refined, and it's so
 
 ## Usage
 
-1. **New**: drop in a file, pick the language (Chinese / Japanese / Chinese + Japanese) and a mode, optionally turn on speaker separation or add a glossary, choose subtitle formats and start. Subtitles are written next to the source file by default.
+1. **New**: drop in a file, pick the language (Chinese / Japanese / Chinese + Japanese) and a mode, optionally turn on speaker separation or add a glossary, and start. Subtitles are written next to the source file by default, in the formats you last exported.
 2. **Progress**: a progress bar per step, with estimated time remaining and the device in use. You can pause or cancel.
-3. **Review**: preview and model comparison on the left, subtitle list on the right. Choose the line length, then click "Export subtitles" when done.
+3. **Review**: preview and model comparison on the left, subtitle list on the right. Choose the line length, then click "Translate" if you like, and "Export subtitles" when done.
 4. **History**: open past results, export, continue, re-transcribe, or delete records (only the app's saved results; source files and exported subtitles are untouched).
-5. **Downloads**: watch model and runtime downloads and pause, resume or cancel them.
+5. **Live**: pick the audio source, language and which AI features to use, and start; captions appear in the floating window, and the session is saved to History when you stop.
+6. **Downloads**: watch model and runtime downloads and pause, resume or cancel them.
 
-Choose how AI refinement works under Settings → API 接口 (API endpoints):
+### Choosing how AI proofreading works
+
+Pick one under Settings → API 接口 (API endpoints):
 
 - **Provider API**: presets for DeepSeek, OpenAI, Qwen (Tongyi Qianwen), Kimi, Zhipu, SiliconFlow, OpenRouter, Gemini and Claude, or any OpenAI-compatible endpoint. API keys are encrypted with Windows DPAPI and can only be decrypted by the current Windows account.
-- **Copy to agent**: for when you have no API key but subscribe to Claude, ChatGPT, Gemini, etc. Transcription pauses at this step; copy the prompt from the progress page to your assistant and paste its whole reply back.
+- **Free LLMs**: SiliconFlow and Zhipu offer free small models — sign up for an API key and they work. They don't know names like games or shops well, so they suit large volumes where accuracy matters less.
+- **Copy to agent**: for when you have no API key but subscribe to Claude, ChatGPT, Gemini, etc. Transcription pauses at this step; copy the prompt from the progress page to your assistant and paste its whole reply back. Translation can be done the same way.
 
-Either way, only the recognized text is sent — never the audio or video. Fast mode is completely free; AI proofreading through an API is billed at the provider's rates.
+<a href="docs/images/demo-agent.webp"><img src="docs/images/demo-agent.webp" width="100%" alt="Copy-to-Agent demo: switch AI proofreading to Copy to Agent in Settings; on the progress page the proofreading prompt is copied into a mock Gemini on the right and its reply pasted back; once transcription is done, translation on the review page works the same way (UI in Chinese)"></a>
+
+<sub>Switch to "Copy to agent" in Settings: paste the progress page's prompt into Gemini on the right and paste the reply back; translation after transcription works the same way. The Gemini chat page is drawn and its replies were written for the demo.</sub>
+
+Whichever you choose, only the recognized text is sent — never the audio or video. Fast mode is completely free; AI proofreading through an API is billed at the provider's rates.
 
 ## Where data is stored
 
