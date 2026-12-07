@@ -561,7 +561,7 @@ def ctr(t):  # 假译文：中文加原文里的编号
 
 class MergeAgent:
     """假的 Agent（网页版那种）：每批把第 3、4 句合成一条、编号接着往下数（2026-12-07 实测长任务就是这样错位的），
-    最后一句漏掉；追问时老老实实一句一句给。"""
+    最后一句漏掉；最后的追问老老实实一句一句给。"""
     batch, attempts, where = None, 1, ""
 
     def __init__(self, skip_first=False):
@@ -574,7 +574,7 @@ class MergeAgent:
         self.wheres.append(self.where)
         if self.skip_first and len(self.asked) == 1:
             return {"items": []}, ""
-        if len(self.asked) % 2 == 0 or len(rows) < 5:  # 追问：照实给
+        if "补上" in self.where or len(rows) < 5:  # 追问：照实给
             return {"items": [{"id": r["id"], "src": r["text"], "text": ctr(r["text"])} for r in rows]}, "raw"
         items, k = [], rows[0]["id"]
         i = 0
@@ -592,22 +592,27 @@ class MergeAgent:
 
 texts = [f"これは{i}番目の文で、内容が少しずつ違います" for i in range(1, 251)]
 job_a = {"name": "x.mp4", "segments": [seg(i, t, i, i + 1, "ja") for i, t in enumerate(texts, 1)]}
+T.AGENT_BATCH, batch_was = 100, T.AGENT_BATCH  # 250 句按每批最多 100 句：平分成 84、84、82
 ag = MergeAgent()
 st = T.run(job_a, {"glossary": "", "proof_mode": "api"}, "zh", "proof", list(range(250)), chat=ag, by="agent")
 segs = job_a["segments"]
 assert all(s.get("tr") == ctr(s["text"]) for s in segs), [(s["id"], s.get("tr")) for s in segs if s.get("tr") != ctr(s["text"])][:5]
 assert st["done"] == 250 and st["failed"] == 0, st
-# 3 批（100、100、50 句），每批一次正式的、一次只给漏掉和合并掉的那几句
-assert [len(a) for a in ag.asked] == [100, 3, 100, 3, 50, 3], [len(a) for a in ag.asked]
-assert ag.asked[1] == [3, 4, 100], ag.asked[1]  # 合并的两句都不要，再要一次；漏掉的最后一句也是
-assert ag.wheres[0] == "第 1 / 3 批，100 句" and ag.wheres[1] == "第 1 / 3 批：补上漏掉或对不上原文的 3 句", ag.wheres
+# 3 批，每批漏掉和合并掉的并进下一批，最后只追问一次
+assert [len(a) for a in ag.asked] == [84, 87, 85, 3], [len(a) for a in ag.asked]
+assert ag.asked[1][:4] == [3, 4, 84, 85], ag.asked[1][:4]  # 合并的两句都不要，并进下一批；漏掉的最后一句也是
+assert ag.asked[3] == [168, 169, 250], ag.asked[3]
+assert ag.wheres[:2] == ["第 1 / 3 批，84 句", "第 2 / 3 批，87 句（含上一批漏掉的 3 句）"], ag.wheres
+assert ag.wheres[3] == "补上漏掉或对不上原文的 3 句", ag.wheres
 assert all(s["tr_by"] == "agent" for s in segs)
 
 # 跳过一批（回复里一条也没有）：不追问，这一批算没翻，接着下一批
 ag2 = MergeAgent(skip_first=True)
 job_b = {"name": "x.mp4", "segments": [seg(i, t, i, i + 1, "ja") for i, t in enumerate(texts[:150], 1)]}
 st = T.run(job_b, {"glossary": "", "proof_mode": "api"}, "zh", "proof", list(range(150)), chat=ag2, by="agent")
-assert [len(a) for a in ag2.asked] == [100, 50] and st["failed"] == 100 and st["done"] == 50, (st, [len(a) for a in ag2.asked])
+assert [len(a) for a in ag2.asked] == [75, 75, 3] and st["failed"] == 75 and st["done"] == 75, (st, [len(a) for a in ag2.asked])
+T.AGENT_BATCH = batch_was
+assert -(-818 // T.AGENT_BATCH) == 3  # 浅井-杂志会那样的 818 句：3 批
 
 # check_items：抄回的原文对不上编号时改挂到那一句；哪句都对不上、没抄原文（Agent 要求抄）的不要
 want, src = {1: 1, 2: 1, 3: 1}, {1: "今日はいい天気ですね", 2: "散歩に行きましょう", 3: "公園まで歩きます"}

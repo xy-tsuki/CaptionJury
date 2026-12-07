@@ -36,8 +36,10 @@ COMMAS = "，、,；;：:"
 CUT_AFTER = set(ENDS + COMMAS + " 　」』）)")
 AI_BATCH = 40  # 走接口时每次请求翻译多少句
 # 交给 Agent 时每次粘贴多少句。2026-12-07 实测：818 句一次给完，网页版 Agent 写到第 784 条就停了，
-# 中途还把相邻两句合成一条、编号接着往下数，第 69 句以后的译文全部错位，到结尾错了 34 句
-AGENT_BATCH = 100
+# 中途还把相邻两句合成一条、编号接着往下数，第 69 句以后的译文全部错位，到结尾错了 34 句。
+# 每批 100 句又要粘贴太多次（818 句 18 次，用户粘贴 4 次就嫌累），现在每批最多 300 句、几批平分，
+# 漏掉的并进下一批，最后只追问一次：818 句粘贴 4 次。错位靠抄回的原文（src）纠正，不靠批小
+AGENT_BATCH = 300
 SRC_SAME = 0.85  # Agent 抄回的原文和这句相同的字要占两边各八成五，才算是这一句（七成时长句后面合进一句「はい。」也算）
 CONTEXT = 3
 CACHE_MAX = 3000  # ai_translate.json 里最多存多少句的译文（至少是任务句数的 3 倍）
@@ -877,19 +879,25 @@ def ai(chat, payload, lines=None, batch=AI_BATCH, on_batch=None, check=None):
 
 
 def _agent(chat, rows, one, on_batch=None):
-    """交给 Agent：每批 AGENT_BATCH 句，一批一批地等用户粘贴（同一时间只能等一份回复，不能并发）。
-    每批漏掉的、原文对不上的再要一次，只给这几句；还没有就算没翻（用户也可以跳过）。
-    chat.where 告诉界面现在是第几批，用户粘贴前看得到。"""
-    out = {}
-    chunks = _cut(rows, AGENT_BATCH)
+    """交给 Agent：最多 AGENT_BATCH 句一批、几批平分，一批一批地等用户粘贴（同一时间只能等一份回复，不能并发）。
+    每批漏掉的、原文对不上的并进下一批，最后一批之后还有的再要一次、只给这几句；还没有就算没翻。
+    用户跳过一批（回复里一条也没有）时，这一批连同并进来的都算没翻。chat.where 告诉界面现在是第几批。"""
+    out, carry = {}, []
+    n_all = -(-len(rows) // AGENT_BATCH) or 1
+    size = -(-len(rows) // n_all)
+    chunks = _cut(rows, size)
     for n, c in enumerate(chunks, 1):
-        tag = f"第 {n} / {len(chunks)} 批" if len(chunks) > 1 else ""
-        chat.where = f"{tag}，{len(c)} 句" if tag else f"{len(c)} 句"
-        got = one(c)
-        left = [r for r in c if r["id"] not in got]
-        if left and got:  # 一条都没有是用户跳过了这一批，不追问
-            chat.where = (tag + "：" if tag else "") + f"补上漏掉或对不上原文的 {len(left)} 句"
-            got.update(one(left))
+        ask = carry + c
+        tag = f"第 {n} / {len(chunks)} 批，" if len(chunks) > 1 else ""
+        chat.where = tag + f"{len(ask)} 句" + (f"（含上一批漏掉的 {len(carry)} 句）" if carry else "")
+        got = one(ask)
+        carry = [r for r in ask if r["id"] not in got] if got else []
+        out.update(got)
+        if on_batch and got:
+            on_batch(got)
+    if carry:
+        chat.where = f"补上漏掉或对不上原文的 {len(carry)} 句"
+        got = one(carry)
         out.update(got)
         if on_batch and got:
             on_batch(got)
