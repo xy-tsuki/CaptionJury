@@ -227,4 +227,3 @@ This project is released under the [GNU General Public License v3.0](LICENSE): y
 - Speech recognition runtime: [CrispASR](https://github.com/CrispStrobe/CrispASR).
 - Models: Qwen3-ASR, Qwen3-ForcedAligner, MiMo-V2.5-ASR, Whisper large-v3 and MOSS-Transcribe-Diarize, all under Apache-2.0 or MIT; sources are listed in [docs/model-licenses.md](docs/model-licenses.md). The models are not part of this project and are not covered by the GPL.
 - The installer bundles FFmpeg (GPL); third-party licenses are installed in the `licenses` folder.
-- The stream footage shown in the screenshots belongs to its respective owners and is included only to demonstrate the software.

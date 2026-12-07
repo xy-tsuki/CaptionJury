@@ -225,4 +225,3 @@ python -m venv $env:LOCALAPPDATA\CaptionJury\venv
 - 音声認識ランタイム：[CrispASR](https://github.com/CrispStrobe/CrispASR)。
 - モデル：Qwen3-ASR、Qwen3-ForcedAligner、MiMo-V2.5-ASR、Whisper large-v3、MOSS-Transcribe-Diarize。いずれも Apache-2.0 または MIT ライセンスで、入手元は [docs/model-licenses.md](docs/model-licenses.md) を参照してください。モデルは本プロジェクトの一部ではなく、GPL の対象ではありません。
 - インストーラーには FFmpeg（GPL）を同梱しています。サードパーティのライセンスはインストール先の `licenses` フォルダーにあります。
-- スクリーンショットに写っている配信映像の著作権は各権利者に帰属し、ソフトウェアの動作例として掲載しています。

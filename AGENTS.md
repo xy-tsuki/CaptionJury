@@ -46,7 +46,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - `ui/`：前端页面（`ui/vendor/` 是导图用的第三方库 markmap-view 和 d3，带许可证；首次运行引导、新建、进度、校对和逐句对照各模型结果、历史记录、设置）。左侧导航，没有构建步骤；颜色变量都在 `app.css` 开头，字幕状态（一致 / 已确认 / 已修正 / 存疑 / 初稿）在列表、筛选和时间轴上用同一套颜色。
 - `ui/guide.js`：「怎么获取密钥？」教程弹层。`GUIDES` 是每家服务商的推荐语、价格和分步教程（注册 → 实名或充值 → 创建密钥 → 复制 → 粘贴到哪一栏），`GUIDE_PICK` 是按地区（中国大陆 / 以外）和用途（`proof` 服务商接口、`free` 免费大模型、`cloud` 云端转写、`mt` 设置 → 翻译里的微软和百度）推荐哪几家。任何带 `data-guide="用途[:服务商]"` 的按钮都打开它；带 `data-ext` 的链接经 `Api.open_url` 用系统浏览器打开（`app.open_ok` 只放行 https）。链接和价格是 2026-12-02 按官方页面核实的，官方改版时改这里。
 - `tests/`：单元测试和各种手动检查脚本，见下面"常用命令"。
-- `docs/demo/`：README 演示动画（三份，每份不到 20 秒，`Shoot.pace` 统一调节奏）的素材和录制脚本。`server.py` 用 Windows 语音合成读 `script.py` 里编的中日对话，做成示例视频和一个假任务（各模型写法是编的，转写进度是演的），数据在临时目录；`demo_reset(kind)` 按这份演示重写设置（`init_config`：动画里要点的按钮事先都不选，不点的事先设好）。`frame.html` 画桌面和窗口外框，iframe 里装真界面；`record.py` 用 Playwright（本机 Edge）逐帧摆光标、镜头、截图，ffmpeg 拼成 animated WebP，`Shoot` 和入口 `main` 三份共用。文件转写（`record.py` → `docs/images/demo.webp`）：校对 AI 用填好的接口，拖入视频、选精准模式 → 转写跑完 → 校对页采用一个写法 → 中日互译 → 导出双语字幕。复制给 Agent（`record_agent.py` → `docs/images/demo-agent.webp`，`frame.html?agent`）：`frame_agent.js` 把窗口放左边、右边并排模拟的 Gemini 对话页；设置里切成复制给 Agent → 进度页逐句校对复制粘贴（大纲那轮跳过）→ 校对页点翻译、同样复制粘贴，提示词是程序真生成的，回复在 `script.py` 的 `PROOF` 和译文。实时转写（`record_live.py` → `docs/images/demo-live.webp`，`frame.html?live`）：`live_script.py` 是编的 VTuber 直播台词、译文、纪要和导图，`frame_live.js` 画直播窗口并把真的悬浮窗页面叠上去；录制时点成系统声音、日语、翻成中文、修正字幕和纪要，悬浮窗由程序在开始时自己打开（脚本不要点「显示置顶悬浮窗」，点了反而关掉）。界面改了就重录一遍。
+- `docs/demo/`：README 演示动画（三份，每份不到 20 秒，`Shoot.pace` 统一调节奏）的素材和录制脚本。`server.py` 用 Windows 语音合成读 `script.py` 里编的中日对话，做成示例视频和一个假任务（各模型写法是编的，转写进度是演的），数据在临时目录；`demo_reset(kind)` 按这份演示重写设置（`init_config`：动画里要点的按钮事先都不选，不点的事先设好）。`frame.html` 画桌面和窗口外框，iframe 里装真界面；`record.py` 用 Playwright（本机 Edge）逐帧摆光标、镜头、截图，ffmpeg 拼成 animated WebP，`Shoot` 和入口 `main` 三份共用。文件转写（`record.py` → `docs/images/demo.webp`）：校对 AI 用填好的接口，拖入视频、选精准模式 → 转写跑完 → 校对页采用一个写法 → 中日互译 → 导出双语字幕。复制给 Agent（`record_agent.py` → `docs/images/demo-agent.webp`，`frame.html?agent`）：`frame_agent.js` 把窗口放左边、右边并排模拟的 Gemini 对话页；设置里切成复制给 Agent → 进度页逐句校对复制粘贴（大纲那轮跳过）→ 校对页点翻译、同样复制粘贴，提示词是程序真生成的，回复在 `script.py` 的 `PROOF` 和译文。实时转写（`record_live.py` → `docs/images/demo-live.webp`，`frame.html?live`）：`live_script.py` 是编的 VTuber 直播台词、译文、纪要和导图，`frame_live.js` 画直播窗口并把真的悬浮窗页面叠上去；录制时点成系统声音、日语、翻成中文、修正字幕和纪要，悬浮窗由程序在开始时自己打开（脚本不要点「显示置顶悬浮窗」，点了反而关掉）。README 的三张静态截图（`new.webp`、`review.webp`、`review-compare.webp`）用 `shots.py` 从同一个演示服务拍（新建页、中日互译后的校对页、点开一条存疑的对照）。界面改了就重录、重拍一遍。
 - `参考稿_*.txt`：测试视频的人工校对稿，用来算字错率。内容是私人录音，只放在本机，不进仓库（已写进 .gitignore）。
 
 ## 常用命令
@@ -64,7 +64,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
   - `PY tests/live_check.py 音频 [zh|ja|mix] [倍速]`：把文件当成录音按实时速度喂给实时转写，打印每段延迟，最后存成任务；`PY tests/overlay_check.py`：用假数据打开悬浮字幕窗（要图形界面，不要模型）；
   - `PY tests/speaker_run.py`、`tests/pause_check.py`、`tests/window_check.py`、`tests/ui_server.py`。
 - 会把数据发给设置里的校对接口的脚本（每次先问用户）：`tests/real_deepseek.py`、`tests/proof_only.py`。
-- 重录 README 演示动画：先 `PY -m pip install playwright`（不进 requirements.txt），一个终端开着 `PY docs/demo/server.py`（第一次会合成语音，加 `--fresh` 重新合成），另一个跑 `PY docs/demo/record.py`、`record_agent.py`、`record_live.py`（分别输出 `docs/images/demo.webp`、`demo-agent.webp`、`demo-live.webp`），录制前会自动把演示服务重置回这份演示的初始状态（任务和设置都重写）。
+- 重录 README 演示动画：先 `PY -m pip install playwright`（不进 requirements.txt），一个终端开着 `PY docs/demo/server.py`（第一次会合成语音，加 `--fresh` 重新合成），另一个跑 `PY docs/demo/record.py`、`record_agent.py`、`record_live.py`（分别输出 `docs/images/demo.webp`、`demo-agent.webp`、`demo-live.webp`），静态截图跑 `PY docs/demo/shots.py`，录制前会自动把演示服务重置回这份演示的初始状态（任务和设置都重写）。
 - lint：目前没有配置。
 
 ## 架构要点

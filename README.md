@@ -223,4 +223,3 @@ python -m venv $env:LOCALAPPDATA\CaptionJury\venv
 - 语音识别运行库：[CrispASR](https://github.com/CrispStrobe/CrispASR)。
 - 模型：Qwen3-ASR、Qwen3-ForcedAligner、MiMo-V2.5-ASR、Whisper large-v3、MOSS-Transcribe-Diarize，均为 Apache-2.0 或 MIT 许可，来源见 [docs/model-licenses.md](docs/model-licenses.md)。模型不属于本项目，不受 GPL 约束。
 - 安装包自带 FFmpeg（GPL），第三方许可证随安装包放在 `licenses` 目录。
-- 截图里的直播画面版权归原作者所有，仅用于展示软件效果。
