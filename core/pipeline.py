@@ -264,7 +264,9 @@ class Queue:
         cfg = store.load_config()
         if light:
             opt = compare = diarize = False
-        self.main = "qwen06" if light else "qwen"
+        # 设置里主模型选了 SenseVoice（统一内存小的 Mac）：哪种模式都用它，对照和 AI 校对照做，只是没有 Qwen 复核
+        sv_main = models.sensevoice_main(cfg)
+        self.main = "sensevoice" if sv_main else "qwen06" if light else "qwen"
         # 只要纯文本时不用逐字时间；轻量模式下省掉对齐模型（字幕格式要时间轴，照常对齐）
         self.align = not (light and set(formats) <= {"TXT"})
         # 新建页的词库只对这次转写生效：并进设置里的术语表，Qwen 提示和校对都用它
@@ -294,14 +296,16 @@ class Queue:
         if compare:
             keys += [name for name in models.BACKUPS if name in serves]
         if opt:
-            keys.append("qwen2")
+            if not sv_main:  # Qwen 复核要用 Qwen 再听一遍，SenseVoice 当主模型时没有
+                keys.append("qwen2")
             keys.append("deepseek")
         self.job = job
         # AI 用量：接着跑时接着上次的记（沿用的步骤不发请求，不会重复算）
         self.meter = usage.Meter(store.load_job(resume).get("usage") if resume else None, cfg.get("prices"))
         store.save_job(job)  # 先存一份：程序中途被关掉，历史页也能看到它、接着跑
+        # SenseVoice 当主模型时也要运行库：人声检测用 crispasr 自带的 webrtc（不加载模型，所以不用下载 Qwen）
         self._pick_runtime(cfg, job)
-        if light:  # 用不上显卡时换成 SenseVoiceSmall（纯 CPU 快近十倍）
+        if light and not sv_main:  # 用不上显卡时换成 SenseVoiceSmall（纯 CPU 快近十倍）
             self.main = models.light_model(cfg, self.rt["gpu"]) or "qwen06"
         sv = self.main == "sensevoice"
         if sv:
@@ -312,7 +316,7 @@ class Queue:
         self.extras = []  # Qwen 没识别出、其他模型听到的段落；开了 AI 校对时校对前插进去交给 AI，否则最后插成存疑字幕
         for lane in self.state["current"]["lanes"]:
             lane["name"] = NAMES[lane["key"]]
-            if light and lane["key"] == "qwen":
+            if (light or sv) and lane["key"] == "qwen":
                 lane["name"] = "SenseVoiceSmall" if sv else "Qwen3-ASR 0.6B"
 
         self._extract(cfg, src, d, job)
@@ -393,7 +397,8 @@ class Queue:
         if opt:
             # 大纲参考全部备用结果，找出的专有名词作为提示交给 Qwen 复核
             terms = self._outline(cfg, job)
-            self._second_pass(cfg, d, asr_lang, segs, terms)
+            if not sv_main:
+                self._second_pass(cfg, d, asr_lang, segs, terms)
         store.save_job(job)
         if opt and job.get("outline") is not None:
             # 时间和 Qwen 对不齐、重复了前后句的补插段，并进对应的句子里，校对时作为它的另一份写法

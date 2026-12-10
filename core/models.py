@@ -94,7 +94,21 @@ MODELS = {
 }
 
 BACKUPS = tuple(k for k, m in MODELS.items() if m["role"] == "backup")
-DEFAULT_BACKUPS = {"zh": ["mimo"], "ja": ["whisper"]}
+# 本机主模型（设置 asr_main）：qwen 是 Qwen3-ASR 1.7B 加对齐模型，sensevoice 是 SenseVoiceSmall（纯 CPU，不用运行库）。
+# 统一内存小于 MAIN_MIN_GB 的 Mac 推荐 SenseVoice：8 GB 的 MacBook Neo 上 Qwen 0.6B 加对齐在 Metal 上就显存不足，
+# 1.7B 更不用说（2026-12-10 实测，见 decisions）；多模型对照改用云端模型，不再在本机跑第二个大模型。
+MAIN_MIN_GB = 16
+
+
+def recommend_main(mem_gb=None, is_mac=None):
+    mem = platform.memory_gb() if mem_gb is None else mem_gb
+    mac = platform.IS_MAC if is_mac is None else is_mac
+    return "sensevoice" if mac and mem and mem < MAIN_MIN_GB else "qwen"
+
+
+LOW_MEMORY = recommend_main() == "sensevoice"
+# 小内存的 Mac 默认用云端的 Gemini 做对照（中日都行，一个密钥），本机只跑 SenseVoice
+DEFAULT_BACKUPS = {"zh": ["gemini"], "ja": ["gemini"]} if LOW_MEMORY else {"zh": ["mimo"], "ja": ["whisper"]}
 
 
 SOURCES = {
@@ -186,6 +200,12 @@ def light_model(cfg, gpu):
     if sv and (not gpu or not q):
         return "sensevoice"
     return "qwen06" if q else None
+
+
+def sensevoice_main(cfg):
+    """设置里本机主模型选了 SenseVoice，并且已经装好、能用。"""
+    from . import sensevoice
+    return cfg.get("asr_main") == "sensevoice" and installed(cfg, "sensevoice") and sensevoice.available()
 
 
 def size(name):

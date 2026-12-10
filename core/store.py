@@ -30,6 +30,7 @@ DEFAULTS = {
     "ffmpeg": platform.default_ffmpeg(),
     **models.default_paths(MODELS_DIR),
     "backups": models.DEFAULT_BACKUPS,
+    "asr_main": models.recommend_main(),  # 本机主模型：qwen 或 sensevoice（models.recommend_main，引导页可以改）
     # 校对：api 走服务商接口（OpenAI 兼容格式）；agent 把提示词交给用户，复制给订阅制 Agent 再粘贴回来
     "proof_mode": "api",
     "proof_provider": "deepseek",

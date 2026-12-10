@@ -42,4 +42,4 @@ class Test(app.Handler):
 
 api = app.Api()
 print("http://127.0.0.1:8765/t/", flush=True)
-http.server.ThreadingHTTPServer(("127.0.0.1", 8765), Test).serve_forever()
+app.Server(("127.0.0.1", 8765), Test).serve_forever()

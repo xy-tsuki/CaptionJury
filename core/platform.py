@@ -34,6 +34,17 @@ def old_home():
     return Path(os.environ["LOCALAPPDATA"]) / "Tingxie" if IS_WIN and os.environ.get("LOCALAPPDATA") else None
 
 
+def memory_gb():
+    """本机内存（苹果芯片是 CPU 和 GPU 共用的统一内存），单位 GB；查不到时返回 None。只在 Mac 上查。"""
+    if not IS_MAC:
+        return None
+    try:
+        r = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=5)
+        return round(int(r.stdout.strip()) / 1024 ** 3)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
 def bundled_ffmpeg():
     """安装版自带的 ffmpeg：Windows 在 exe 旁边的 ffmpeg 文件夹，Mac 在 .app 的 Contents/MacOS/ffmpeg 文件夹。"""
     return Path(sys.executable).parent / "ffmpeg" / ("ffmpeg.exe" if IS_WIN else "ffmpeg")

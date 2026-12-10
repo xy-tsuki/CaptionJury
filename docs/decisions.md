@@ -201,3 +201,18 @@
 - 代价：多一个依赖 sherpa-onnx（Apache-2.0，带 onnxruntime，安装包多约 30 MB；它的源码只在示例注释里写了 numpy，不用装）；模型许可证是 FunASR Model Open Source License（见 model-licenses.md）。
 - 什么时候重新考虑：CrispASR 支持 SenseVoice；或者 Qwen 0.6B 在 CPU 上快起来。
 
+
+## Mac 版按统一内存选本机主模型：16 GB 以下用 SenseVoiceSmall，对照交给云端（2026-12-10）
+- 背景：开发机是 MacBook Neo（Apple A18 Pro，8 GB 统一内存，2 个性能核），CrispASR 0.8.50 有官方 macOS arm64 包（Metal）。测试素材是名言集（10 分钟，日语）。
+- 实测：
+  - SenseVoiceSmall：完整流程 15.7 秒（Windows 上 4 线程光识别就 26 秒），内存峰值约 0.9 GB，字错率（新口径）19.62%，和 Windows 的 18.68% 差不多。
+  - Qwen3-ASR 0.6B + 对齐，Metal：第 2 段起 GPU 报 `kIOGPUCommandBufferCallbackErrorOutOfMemory`，crispasr 不退出、退出码 0，后面每段都是空的或乱码，20 段只出了 2 段，用了 435 秒。CPU 版 crispasr 占约 3 GB，同时开着日常软件时交换区 5.5 GB，CPU 占用接近 0，一直在等换页，没跑完。1.7B 没测（模型加对齐约 3.5 GB，更跑不动）。
+  - 人声检测（crispasr 自带 webrtc）不加载模型：`-m` 给一个不存在的路径，切出来的段完全一样，0.1 秒。
+- 结论：
+  - 本机主模型改成设置 `asr_main`（`qwen` / `sensevoice`）。第一次打开时按 `hw.memsize` 推荐（`models.recommend_main`，门限 `MAIN_MIN_GB` = 16 GB），Mac 的引导页多一节「本机识别模型」可以改。Windows 一律 `qwen`，行为不变。
+  - 选了 SenseVoice 时哪种模式都用它当主模型；没有 Qwen 复核（`qwen2`），多模型对照和 AI 校对照做。必装模型只有 SenseVoice，运行库照样要装（18 MB，人声检测用）。
+  - 小内存 Mac 的默认备用模型是云端 Gemini（中日都行，一个密钥），不在本机跑第二个大模型。
+  - Qwen 的功能都留着，16 GB 以上的 Mac（比如 M5 Pro 的 MacBook Pro）照常推荐 Qwen 1.7B。
+  - 显存不足时 crispasr 不退出的问题：stderr 里出现 `kIOGPUCommandBufferCallbackErrorOutOfMemory` 或 `backend is in error state` 就杀掉进程、按“显存不足”处理（`runtime.FATAL`），不再把乱码当结果。
+- 另外发现：Qwen3-ASR 0.6B 的上游仓库 2026-12-08 重新量化了 q4_k（现在 669367968 字节），和程序里记的大小、SHA-256 对不上，从程序里下载会失败（Windows 的 v0.3.1 也一样）。这次是按旧提交 `58bd3202` 的地址手动下载的，还没修。
+- 什么时候重新考虑：拿到 16 GB 的 Mac 实测 Qwen 1.7B 的速度和内存；或者 CrispASR 的 Metal 版内存占用明显下降。

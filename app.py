@@ -1247,9 +1247,15 @@ class Api:
             gpu["cuda12"] = runtime.driver_major(gpu) >= models.RUNTIMES["cuda12"]["min_driver"]
         runtimes = [{"key": k, "label": r["label"], "desc": r["desc"], "size": r["file"]["size"],
                      "installed": runtime.installed(cfg, k)} for k, r in models.RUNTIMES.items()]
-        need = [m for m in models.MODELS if models.MODELS[m]["role"] == "main"]
+        # 必装模型跟着本机主模型走：SenseVoice 只要它自己（运行库照样要，人声检测用它）
+        main = cfg.get("asr_main", "qwen")
+        need = ["sensevoice"] if main == "sensevoice" else [m for m in models.MODELS if models.MODELS[m]["role"] == "main"]
         return {"gpu": gpu, "avx2": avx2, "recommend": runtime.recommend(gpu, avx2), "backend": cfg["gpu_backend"],
                 "runtimes": runtimes,
+                # Mac 上让用户选本机主模型，按统一内存推荐（models.recommend_main）
+                "is_mac": platform.IS_MAC, "mem_gb": platform.memory_gb(), "main": main,
+                "recommend_main": models.recommend_main(), "main_min_gb": models.MAIN_MIN_GB,
+                "data_dir": str(store.HOME), "ffmpeg_name": "ffmpeg.exe" if platform.IS_WIN else "ffmpeg",
                 "models": [{"name": m, "label": models.MODELS[m]["label"], "size": models.size(m),
                             "installed": models.installed(cfg, m)} for m in need],
                 "ffmpeg": bool(shutil.which(cfg["ffmpeg"]) or Path(cfg["ffmpeg"]).is_file())}
