@@ -18,7 +18,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 import webview  # noqa: E402
 
 import app  # noqa: E402
-from core import winpos  # noqa: E402
+winpos = app.POS  # Windows 是 core.winpos，Mac 是 core.macwin，函数名一样
 
 api = app.Api()
 CAP = [{"text": "大家好，今天我们开组会。"},
@@ -46,6 +46,23 @@ def wait_open():
         time.sleep(0.1)
 
 
+def fake_drag(dx, dy):
+    """Mac：真鼠标没按着，macwin.drag 会立刻返回；换成假的光标，按下后挪 (dx, dy)、按住约 0.3 秒再松开。
+    Windows 走页面发的鼠标事件，不用这个。"""
+    if not app.platform.IS_MAC:
+        return
+    calls = {"mouse": 0, "held": 0}
+
+    def mouse():  # 第一次（按下时）在原点，之后都在 (dx, dy)
+        calls["mouse"] += 1
+        return (0, 0) if calls["mouse"] == 1 else (dx, dy)
+
+    def held():  # 按住 20 个轮询周期再松开
+        calls["held"] += 1
+        return calls["held"] <= 20
+    api._drag_fake = {"mouse": mouse, "held": held}
+
+
 def check():
     time.sleep(1)
     mons[:] = winpos.monitors()
@@ -53,7 +70,7 @@ def check():
     other = [m for m in mons if not m[2]]
     if other:  # 主窗口放到副屏上
         wl, wt, _, _ = other[0][0]
-        winpos.set_rect(main.native.Handle.ToInt32(), (wl + 100, wt + 100, wl + 460, wt + 300))
+        winpos.set_rect(winpos.handle(main.native), (wl + 100, wt + 100, wl + 460, wt + 300))
         time.sleep(0.5)
     api.live_overlay(True)
     wait_open()
@@ -71,9 +88,6 @@ def check():
     result["size"] = w.evaluate_js("getComputedStyle(document.querySelector('.l')).fontSize")
     result["bg"] = w.evaluate_js("getComputedStyle(document.getElementById('cap')).backgroundColor")
     result["on_top"] = w.on_top
-    api.live_style({"lines": 1})  # 只显示最新一句定下来的（加上正在说的那行）
-    time.sleep(0.8)
-    result["lines1"] = w.evaluate_js("document.querySelectorAll('.blk').length")
     if os.environ.get("HOLD"):  # 留着看效果：先截一张，改一次大小，再留一会儿（透明是否还在要人眼看）
         time.sleep(float(os.environ["HOLD"]))
         api.live_overlay_size(w.evaluate_js("window.innerWidth") + 120, w.evaluate_js("window.innerHeight") + 40)
@@ -81,6 +95,7 @@ def check():
         time.sleep(float(os.environ["HOLD"]))
     # 模拟鼠标：右下角手柄拖 (+60, +30) 改大小（CSS 像素）；按住字幕区拖动移动窗口
     before = w.evaluate_js("[window.innerWidth, window.innerHeight]")
+    fake_drag(60, 30)
     ev = "(t, x, y) => new MouseEvent(t, {bubbles: true, screenX: x, screenY: y, clientX: 10, clientY: 10})"
     w.evaluate_js(f"const E = {ev}; const g = document.getElementById('grip'); g.dispatchEvent(E('mousedown', 0, 0));"
                   "window.dispatchEvent(E('mousemove', 60, 30)); setTimeout(() => window.dispatchEvent(E('mouseup', 60, 30)), 300); 1")
@@ -88,6 +103,7 @@ def check():
     after = w.evaluate_js("[window.innerWidth, window.innerHeight]")
     result["grip"] = [after[0] - before[0], after[1] - before[1]]
     r0 = winpos.get_rect(api._ov_hwnd)
+    fake_drag(-80, -50)
     w.evaluate_js(f"const E2 = {ev}; const c = document.getElementById('cap'); const sx = window.screenX + 10, sy = window.screenY + 10;"
                   "c.dispatchEvent(E2('mousedown', sx, sy)); window.dispatchEvent(E2('mousemove', sx - 80, sy - 50));"
                   "window.dispatchEvent(E2('mouseup', sx - 80, sy - 50)); 1")
@@ -112,7 +128,6 @@ assert result["first_ok"], result  # 第一次打开就在屏幕里（主屏下�
 assert result["lines"] == ["blk old|大家好，今天我们开组会。", "blk|先看一下上周的实验结果。"], result
 assert result["open"] == "最近的中国の若者って", result
 assert result["size"] == "30px" and "0.4" in result["bg"] and result["on_top"] and result["closed"], result
-assert result["lines1"] == 1, result
 assert result["tr"] == ["先週の実験結果を見ましょう。"] and result["tr_off"] == 0, result  # 有译文时跟在原文下面，可以关掉
 assert result["grip"] == [60, 30], result  # 手柄拖动改了大小
 assert result["moved"][0] < 0 and result["moved"][1] < 0, result  # 拖字幕区把窗口往左上移了

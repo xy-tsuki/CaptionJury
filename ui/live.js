@@ -51,13 +51,13 @@ async function renderLive() {
         <div class="m-sec"><span class="lbl">识别语言</span><div class="seg" role="group" aria-label="识别语言">${langs}</div></div>
         <div class="m-sec"><span class="lbl">识别引擎</span><div class="seg" role="group" aria-label="识别引擎">${LV.ai.asr.map((e) => `<button type="button" class="${LV.engine === e.id ? 'on' : ''}" aria-pressed="${LV.engine === e.id}" data-leng="${e.id}" ${e.ready ? '' : 'data-nokey="1"'}>${esc(e.label)}</button>`).join('')}</div>
           <span class="faint small" id="lvengnote"></span>
-          <label class="check" id="lvdualrow"><input type="checkbox" id="lvdual" ${LV.dual ? 'checked' : ''} ${LV.ai.qwen ? '' : 'disabled'}>同时用本机 Qwen 对照</label>
+          <label class="check" id="lvdualrow"><input type="checkbox" id="lvdual" ${LV.dual ? 'checked' : ''} ${LV.ai.qwen ? '' : 'disabled'}>同时用${esc(LV.ai.local || '本机 Qwen')}对照</label>
           <span class="faint small" id="lvdualnote"></span></div>
         <div class="m-sec"><label class="lbl" for="lvinfo">背景信息</label>
           <textarea class="field terms" id="lvinfo" rows="2" placeholder="谁的直播 / 会议、标题、会出现的人、想要的语气……&#10;交给实时 AI（译文、定稿、纪要）当前提：专有名词更准，译文按场合定语气（讲座严肃、直播贴合人设）。转写中也能改。">${esc(LV.info)}</textarea>
         </div>
         <div class="m-sec"><label class="lbl" for="lvterms">词库</label>
-          <textarea class="field terms" id="lvterms" rows="3" placeholder="每行一个词：人名、项目名、术语……&#10;开始前定好，作为识别的提示（本机 Qwen 和云端都用）；设置里的术语表照常使用。">${esc(LV.terms)}</textarea>
+          <textarea class="field terms" id="lvterms" rows="3" placeholder="每行一个词：人名、项目名、术语……&#10;开始前定好，作为识别的提示（本机 Qwen 和云端都用；SenseVoice 不认提示）；设置里的术语表照常使用。">${esc(LV.terms)}</textarea>
           <div class="t-bar"><button class="btn sm" type="button" id="lvimp">导入词库</button><button class="btn sm" type="button" id="lvcopy">用新建页的词库</button><button class="btn sm" type="button" id="lvexpterms">导出词库</button><button class="btn sm" type="button" id="lvgen">按背景信息让 AI 生成</button></div>
         </div>
         <div class="m-sec" id="lvai"></div>
@@ -79,23 +79,26 @@ async function renderLive() {
   pollLive();
 }
 
+/* 下拉框的值换回设备原来的编号：Windows 是整数，Mac 是设备 UID（字符串） */
+function devIndex(list, v) { const d = list.find((x) => String(x.index) === v); return d ? d.index : v; }
+
 function liveSources() {
   const out = [];
-  if ($('#lvmic').checked && $('#lvmicdev').value !== '') out.push(Number($('#lvmicdev').value));
-  if ($('#lvloop').checked && $('#lvloopdev').value !== '') out.push(Number($('#lvloopdev').value));
+  if ($('#lvmic').checked && $('#lvmicdev').value !== '') out.push(devIndex(LV.devs.mic, $('#lvmicdev').value));
+  if ($('#lvloop').checked && $('#lvloopdev').value !== '') out.push(devIndex(LV.devs.loop, $('#lvloopdev').value));
   return out;
 }
 
 function engNote() {
   const e = LV.ai.asr.find((x) => x.id === LV.engine) || LV.ai.asr[0];
   const el = $('#lvengnote');
-  if (el) el.textContent = e.id === 'local' ? '本机 Qwen：免费、不联网，占显卡，和文件转写不能同时跑。'
+  if (el) el.textContent = e.id === 'local' ? (LV.ai.sv ? '本机 SenseVoice：免费、不联网，在 CPU 上跑，比云端错字多；和文件转写不能同时跑。' : '本机 Qwen：免费、不联网，占显卡，和文件转写不能同时跑。')
     : `${e.label}：${e.note}，录音会上传到服务商；${LV.dual ? '' : '不占显卡，'}延迟更低、更准${LV.dual ? '' : '，可以和文件转写同时跑'}。`;
   const row = $('#lvdualrow'), note = $('#lvdualnote');
   if (!row) return;
   row.hidden = note.hidden = e.id === 'local';
   note.textContent = !LV.ai.qwen ? '要先装好本机的 Qwen3-ASR 1.7B 模型。'
-    : '云端每说完一句，本机 Qwen 把同一段再识别一遍，两份写法一起交给定稿的 AI 对照，同音字、专有名词更准。要开「定稿」才有用；定稿的输入多大约一半，要占显卡（和文件转写不能同时跑）。';
+    : `云端每说完一句，${LV.ai.local || '本机 Qwen'}把同一段再识别一遍，两份写法一起交给定稿的 AI 对照，同音字、专有名词更准。要开「定稿」才有用；定稿的输入多大约一半，要占显卡（和文件转写不能同时跑）。`;
 }
 
 function bindLive() {
@@ -112,7 +115,7 @@ function bindLive() {
   $$('[data-llang]').forEach((b) => { b.onclick = () => { LV.lang = b.dataset.llang; $$('[data-llang]').forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); }); }; });
   // 转写中也能改音源：改完马上切换；切换失败（比如两个都取消了）就把界面改回去
   const sync = () => {
-    LV.src = { mic: Number($('#lvmicdev').value), loop: Number($('#lvloopdev').value), useMic: $('#lvmic').checked, useLoop: $('#lvloop').checked };
+    LV.src = { mic: devIndex(LV.devs.mic, $('#lvmicdev').value), loop: devIndex(LV.devs.loop, $('#lvloopdev').value), useMic: $('#lvmic').checked, useLoop: $('#lvloop').checked };
   };
   const change = async (el) => {
     const prev = { ...LV.src };

@@ -41,7 +41,8 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - `core/lines.py`：校对页按每条字数把长句拆成一条条，换字数时拼回再拆（译文跟着拼回、重新分段）；校对页手动合并两条（`join`）、把一条拆成两条（`cut`）。
 - `core/translate.py`：翻译（中译日、日译中）。哪些句子要翻（`pick`）、需要重翻的判断（`stale`）、译文分段（`split_parts` / `place`）、免费接口（`Google`、`Baidu`）和术语占位符（`protect` / `restore`）、校对 AI 翻译的提示词和校验（`SYSTEM`、`ai`、`check_items`），以及翻一个任务的 `run`。后台线程和 Agent 粘贴在 `app.Translator`。
 - `core/live.py`：实时转写（issue #8）。`AsrServer` 起 `crispasr --server` 常驻进程；`Session` 管录音 → 切段 → 识别 → 显示，结束后 `to_job` 存成普通任务。`core/live_audio.py`：按音量的人声检测和切段（`Segmenter`，不依赖录音库）、音源列表和多音源录音混音（`Capture`）。`core/live_ai.py`：实时的 AI 层（`LiveAI`：即时译文、定稿（修正 + 翻译）、纪要）。`core/live_cloud.py`：实时的云端识别（`Stream`：一条流式连接，推录音、收草稿和定稿、断线重连）。`core/ws.py`：只用标准库的最小 WebSocket 客户端。
-- `core/winpos.py`：悬浮窗按物理像素摆放（混合缩放的多屏下不经过 pywebview 的坐标换算），`place` 是可单测的纯函数。
+- `core/winpos.py`：悬浮窗按物理像素摆放（混合缩放的多屏下不经过 pywebview 的坐标换算），`place` 是可单测的纯函数。`core/macwin.py` 是 Mac 上的同名函数（Cocoa，坐标换成左上角原点后共用 `place` / `dragged`），`app.POS` 按系统二选一。
+- `native/mac/audiocap.swift`：Mac 实时转写的录音辅助程序（麦克风用 Core Audio IOProc，系统声音用 macOS 14.2 起的 Process Tap，不用装虚拟声卡），`live_audio.Capture` 每个音源起一个、读 stdout。开发版第一次用时由 `platform.audiocap` 用 swiftc 编译到数据目录的 `bin/`（按源码指纹命名）。Info.plist 嵌进程序，启动时用 `responsibility_spawnattrs_setdisclaim` 把自己重新拉起：否则权限记在启动它的终端或 Python 名下，那边没写录系统声音的用途，系统不弹窗、只送静音。
 - `core/store.py`：配置、加密密钥和任务文件，全部在 `%LOCALAPPDATA%\CaptionJury`（可用环境变量 `CAPTIONJURY_HOME` 改位置；设了它就不做旧目录迁移）。
 - `ui/`：前端页面（`ui/vendor/` 是导图用的第三方库 markmap-view 和 d3，带许可证；首次运行引导、新建、进度、校对和逐句对照各模型结果、历史记录、设置）。左侧导航，没有构建步骤；颜色变量都在 `app.css` 开头，字幕状态（一致 / 已确认 / 已修正 / 存疑 / 初稿）在列表、筛选和时间轴上用同一套颜色。
 - `ui/guide.js`：「怎么获取密钥？」教程弹层。`GUIDES` 是每家服务商的推荐语、价格和分步教程（注册 → 实名或充值 → 创建密钥 → 复制 → 粘贴到哪一栏），`GUIDE_PICK` 是按地区（中国大陆 / 以外）和用途（`proof` 服务商接口、`free` 免费大模型、`cloud` 云端转写、`mt` 设置 → 翻译里的微软和百度）推荐哪几家。任何带 `data-guide="用途[:服务商]"` 的按钮都打开它；带 `data-ext` 的链接经 `Api.open_url` 用系统浏览器打开（`app.open_ok` 只放行 https）。链接和价格是 2026-12-02 按官方页面核实的，官方改版时改这里。
@@ -133,7 +134,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - CrispASR 运行库只有官方 GitHub 一个来源，中国大陆网络可能下得很慢；以后可以考虑放进本项目的备份（要确认 NVIDIA CUDA 运行库的再分发条款）。
 - 安装包没有代码签名，Windows SmartScreen 会提示"未知发布者"。
 - 备用模型的文字按句切分靠文字对齐，没有标点的模型（Whisper）在句子边界偶尔会错位。
-- 只支持 Windows（DPAPI、WebView2、crispasr.exe、WASAPI 录音、Win32 摆放悬浮窗）。Mac 版要改的地方逐项列在 `docs/mac-port.md`。
+- Mac 版（苹果芯片）还只有开发版 `python app.py`，没有打包；系统差异集中在 `core/platform.py`，进度和剩下要改的地方见 `docs/mac-port.md`。
 - 重叠说话、小声说话识别不出来，是目前字错率的主要来源。
 - 只有一段视频有参考稿，评测样本太少，相差一两个百分点不能说明问题。
 - `core/pipeline.py` 已有 500 多行，以后继续加功能要考虑拆分。

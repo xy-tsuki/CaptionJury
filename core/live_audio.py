@@ -1,13 +1,18 @@
-"""实时转写的音频部分：录麦克风和系统声音（WASAPI loopback），按停顿切段。
+"""实时转写的音频部分：录麦克风和系统声音，按停顿切段。
 
 切段（Segmenter）只处理 16 kHz 单声道 16 位 PCM，不依赖录音库，单元测试直接喂数据。
-录音（Capture）用 PyAudioWPatch（带 WASAPI loopback 的 PyAudio 分支），只在开始实时转写时才导入。
+录音（Capture）：Windows 用 PyAudioWPatch（带 WASAPI loopback 的 PyAudio 分支），只在开始实时转写时才导入；
+Mac 每个音源起一个 audiocap 子进程（native/mac/audiocap.swift，麦克风和 Process Tap 录系统声音），读它的 stdout。
 """
 import array
 import audioop  # Python 3.11 还有（3.13 才去掉），重采样和混音用它比纯 Python 快得多
+import json
 import math
+import subprocess
 import threading
 import time
+
+from . import platform
 
 RATE = 16000
 FRAME = 480  # 30 毫秒一帧，按帧判断有没有人声
@@ -142,7 +147,14 @@ class Segmenter:
 
 
 def devices():
-    """可选的音源：麦克风和系统声音（各输出设备的 loopback），默认设备排第一。"""
+    """可选的音源：麦克风和系统声音（各输出设备的 loopback），默认设备排第一。
+
+    index 在 Windows 上是 PyAudio 的设备编号（整数），Mac 上是设备 UID（字符串，系统声音是 "system"）。"""
+    if platform.IS_MAC:
+        r = subprocess.run([str(platform.audiocap()), "list"], capture_output=True, text=True, timeout=30)
+        if r.returncode:
+            raise RuntimeError(r.stderr.strip().removeprefix("error ") or "列出音源失败")
+        return json.loads(r.stdout)
     import pyaudiowpatch as pa
     p = pa.PyAudio()
     try:
@@ -187,9 +199,12 @@ class Capture:
         self.stop_flag = threading.Event()
         self.pa = None
         self.streams = []
+        self.procs = []  # Mac：各音源的 audiocap 子进程
         self.thread = None
 
     def start(self):
+        if platform.IS_MAC:
+            return self._start_mac()
         import pyaudiowpatch as pa
         self.pa = pa.PyAudio()
         try:
@@ -205,6 +220,37 @@ class Capture:
             raise
         self.thread = threading.Thread(target=self._mix, daemon=True)
         self.thread.start()
+
+    def _start_mac(self):
+        """每个音源一个 audiocap 子进程：stderr 第一行报采样率，之后 stdout 是单声道 16 位 PCM。"""
+        exe = str(platform.audiocap())
+        try:
+            for k, idx in enumerate(self.indexes):
+                args = ["system"] if idx == "system" else ["mic", str(idx)]
+                p = subprocess.Popen([exe] + args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self.procs.append(p)
+                line = p.stderr.readline().decode("utf-8", "replace").strip()  # 等授权框时会停在这里
+                if not line.startswith("rate "):
+                    p.wait(5)
+                    raise RuntimeError(line.removeprefix("error ") or f"录音程序退出（{p.returncode}）")
+                rate = int(line.split()[1])
+                cb = self._callback(k, 1, rate, None)
+                threading.Thread(target=self._read_mac, args=(p, cb), daemon=True).start()
+        except Exception:
+            self.close()
+            raise
+        self.thread = threading.Thread(target=self._mix, daemon=True)
+        self.thread.start()
+
+    def _read_mac(self, p, cb):
+        while True:
+            data = p.stdout.read1(4096) if hasattr(p.stdout, "read1") else p.stdout.read(4096)
+            if not data:
+                break
+            cb(data[:len(data) // 2 * 2], 0, None, 0)
+        if not self.stop_flag.is_set() and self.on_error:  # 录音程序自己退出了（设备拔掉之类）
+            err = p.stderr.read().decode("utf-8", "replace").strip().removeprefix("error ")
+            self.on_error(RuntimeError(err or f"录音程序退出（{p.poll()}）"))
 
     def _callback(self, k, ch, rate, cont):
         state = [None]
@@ -259,6 +305,13 @@ class Capture:
             except OSError:
                 pass
         self.streams = []
+        for p in self.procs:
+            try:
+                p.stdin.close()  # audiocap 读到 stdin 结尾就清理退出（删掉建的聚合设备）
+                p.wait(3)
+            except (OSError, subprocess.TimeoutExpired):
+                p.kill()
+        self.procs = []
         if self.pa:
             self.pa.terminate()
             self.pa = None

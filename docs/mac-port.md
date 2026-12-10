@@ -6,7 +6,8 @@
 
 ## 建议的做法
 - 加一个 `core/platform.py`（或按功能拆几个小模块），把下面这些差异收进去：子进程参数、数据目录、密钥加密、打开文件夹和链接、可执行文件名、暂停进程。其他模块只调它，不再自己判断 `sys.platform`。
-- 先让开发版 `python app.py` 在 Mac 上跑通文件转写（不含实时和悬浮窗），再做实时录音，最后做打包。
+- 先让开发版 `python app.py` 在 Mac 上跑通文件转写（不含实时和悬浮窗），再做实时录音，最后做打包。文件转写（2026-12-10）和实时转写（2026-12-11）已经能用，剩打包。
+- 统一内存小于 16 GB 的 Mac 本机识别用 SenseVoiceSmall（文件转写和实时都是，`models.sensevoice_main`），见 decisions。
 - CI 加一个 `macos-latest`（arm64）跑单元测试；现在两个工作流都是 `windows-latest`。
 
 ## 必须改的地方
@@ -25,9 +26,9 @@
 | `app.py` 打开所在文件夹（`explorer /select,`） | 资源管理器选中文件 | `open -R <路径>` |
 | `app.py` `open_url`（`os.startfile`） | 系统浏览器打开 https 链接 | `open <链接>`（`webbrowser.open` 两边都能用） |
 | `app.py` 查显存（`nvidia-smi`） | 设置页显示显存占用 | 苹果芯片是统一内存，改显示内存，或者不显示 |
-| `core/live_audio.py` 录音（PyAudioWPatch） | WASAPI loopback 录系统声音 + 麦克风 | 麦克风用标准 PyAudio 或 sounddevice。系统声音 macOS 没有 loopback：14.2 以后可以用 Core Audio Process Tap，或者 ScreenCaptureKit 的音频，都要原生代码（pyobjc）和录屏 / 录音权限；也可以先只支持麦克风加 BlackHole 这类虚拟声卡 |
+| `core/live_audio.py` 录音（PyAudioWPatch） | WASAPI loopback 录系统声音 + 麦克风 | **已做（2026-12-11）**：`native/mac/audiocap.swift`，麦克风用 Core Audio IOProc，系统声音用 Process Tap（14.2 以上），各一个子进程；第一次用时弹麦克风、系统录音的授权框 |
 | `core/live_audio.py` 重采样和混音（`audioop`） | Python 3.11 自带 | 两边都能用，但 3.13 会去掉；升级 Python 时一起换掉（numpy 或 `audioop-lts`） |
-| `core/winpos.py` 整个文件 | 悬浮窗按物理像素摆放、程序跟着光标拖动、预览框，全是 Win32 API | Mac 上 pywebview 用的是 Cocoa，没有混合缩放的问题，拖动和改大小可以先试 pywebview 自带的（`easy_drag`）；`winpos` 只在 Windows 上导入 |
+| `core/winpos.py` 整个文件 | 悬浮窗按物理像素摆放、程序跟着光标拖动、预览框，全是 Win32 API | **已做（2026-12-11）**：`core/macwin.py`，同名函数用 Cocoa；拖动时边拖边改（Mac 的透明窗口改大小不会变灰），所有桌面和全屏应用上都显示 |
 | `app.py` 悬浮窗（`transparent=True`、`on_top=True`、`frameless=True`） | WebView2 的透明窗口，改大小后要 `reshow` 才恢复透明 | Cocoa 下透明和置顶要实测；全屏应用上方能不能显示要单独处理（窗口层级） |
 | `packaging/` | PyInstaller + Inno Setup 出 exe 安装包 | PyInstaller 出 .app，再做 dmg；第一版不签名，README 写怎么绕过 Gatekeeper |
 | `.github/workflows/release.yml` | Windows 上构建安装包、上传到 Release | 加一个 macOS 的 job，上传 dmg；Release 说明模板要写两种安装方式 |

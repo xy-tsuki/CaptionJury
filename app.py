@@ -19,7 +19,7 @@ from webview.dom import DOMEventHandler
 
 import queue
 
-from core import bench, cloud_asr, deepseek, download, engines, lines, live, live_ai, live_cloud, models, pipeline, platform, runtime, store, subtitles, translate, usage, winpos, words
+from core import bench, cloud_asr, deepseek, download, engines, lines, live, live_ai, live_cloud, macwin, models, pipeline, platform, runtime, store, subtitles, translate, usage, winpos, words
 from core.version import VERSION
 
 # 打包成 exe 后，界面文件在 PyInstaller 解出的目录（sys._MEIPASS）里
@@ -1059,8 +1059,6 @@ class Api:
 
     # ---------- 实时转写（core/live.py） ----------
     def live_devices(self):
-        if not platform.IS_WIN:
-            return {"mic": [], "loop": [], "error": "Mac 版暂时还不支持实时转写"}
         try:
             return live.devices()
         except Exception as e:  # 没装录音库、或者音频服务出错
@@ -1068,8 +1066,6 @@ class Api:
 
     def live_start(self, sources, lang, terms="", engine="local", info="", dual=False):
         """engine 是识别引擎：local（本机 Qwen，占显卡）或云端（live_cloud.ENGINES，不占显卡，可以和文件转写同时跑）。"""
-        if not platform.IS_WIN:
-            return {"error": "Mac 版暂时还不支持实时转写（录音和悬浮字幕在做），请先用文件转写"}
         gpu = engine == "local" or dual  # 云端加本机对照也要用显卡
         if gpu and self._queue.state["running"]:
             return {"error": "有任务正在转写，结束后再开始实时转写（两边会抢显卡）；也可以改用云端识别" + ("、关掉本机对照" if dual else "")}
@@ -1077,7 +1073,7 @@ class Api:
             return {"error": "正在测速，结束后再开始实时转写"}
         store.save_config({"live": store.load_config().get("live", {}) | {"sources": sources, "lang": lang, "engine": engine, "info": info or "", "dual": bool(dual)}})
         try:
-            self._live.start([int(x) for x in sources], lang, deepseek.clean_terms(terms), engine=engine, info=info or "", dual=bool(dual))
+            self._live.start([_source(x) for x in sources], lang, deepseek.clean_terms(terms), engine=engine, info=info or "", dual=bool(dual))
         except RuntimeError as e:
             return {"error": str(e)}
         return {}
@@ -1116,7 +1112,7 @@ class Api:
     def live_sources(self, sources):
         """转写中换音源（勾选麦克风 / 系统声音、换设备）。"""
         try:
-            self._live.set_sources([int(x) for x in sources])
+            self._live.set_sources([_source(x) for x in sources])
         except RuntimeError as e:
             return {"error": str(e)}
         store.save_config({"live": store.load_config().get("live", {}) | {"sources": sources}})
@@ -1139,11 +1135,13 @@ class Api:
     def live_ai_get(self):
         """实时 AI 的设置，以及能选哪些服务（设置里加的接口、免费大模型、免费翻译接口）、密钥齐不齐。"""
         cfg = store.load_config()
-        asr = [{"id": "local", "label": "本机 Qwen", "note": "免费，不联网", "ready": True}] + [
+        sv = models.sensevoice_main(cfg)  # 小内存 Mac：本机识别用 SenseVoice（见 live.make_server）
+        local = "本机 SenseVoice" if sv else "本机 Qwen"
+        asr = [{"id": "local", "label": local, "note": "免费，不联网", "ready": True}] + [
             {"id": k, "label": e["short"], "note": "云端，" + e["price"], "ready": live_cloud.ready(k)}
             for k, e in live_cloud.ENGINES.items()]
         return {"conf": live_ai.conf(cfg), "choices": engines.choices(cfg, mt=True), "langs": live_ai.TR_LANGS,
-                "asr": asr, "engine": (cfg.get("live") or {}).get("engine", "local"), "qwen": models.installed(cfg, "qwen"),
+                "asr": asr, "engine": (cfg.get("live") or {}).get("engine", "local"), "qwen": sv or models.installed(cfg, "qwen"), "local": local, "sv": sv,
                 "tones": {k: v[0] for k, v in live_ai.TONES.items()}}
 
     def live_ai_set(self, changes):
@@ -1170,22 +1168,21 @@ class Api:
             return False
         if self._overlay:
             return True
-        if not platform.IS_WIN:  # 悬浮窗的摆放和拖动用的是 Win32 API（core/winpos.py），Mac 版还没做
-            return False
         # 窗口一出现就按物理像素摆到该放的地方（core/winpos.py：混合缩放的多屏下 pywebview 的坐标换算会把窗口放到屏幕外）。
         # 不能用 hidden=True 建：pywebview 的透明窗口靠“先显示再隐藏、开始加载时再显示”这套流程，隐藏着建会丢掉透明，
         # 变成一整块灰底、圆角外露白边。
         # easy_drag 关掉：拖动和改大小都由页面在按下鼠标时调 live_overlay_grab，由 core/winpos.drag 跟着光标挪窗口
         self._ov_hwnd = None
-        self._overlay = webview.create_window("实时字幕", self._url + "overlay.html", js_api=self, width=winpos.SIZE[0],
-                                              height=winpos.SIZE[1], on_top=True, frameless=True, easy_drag=False,
+        self._overlay = webview.create_window("实时字幕", self._url + "overlay.html", js_api=self, width=POS.SIZE[0],
+                                              height=POS.SIZE[1], on_top=True, frameless=True, easy_drag=False,
                                               transparent=True, background_color="#000000", min_size=OVERLAY_MIN)
         ev = self._overlay.events
         ev.shown += self._overlay_loaded
         ev.loaded += self._overlay_loaded
         ev.moved += self._overlay_track
         ev.resized += self._overlay_track
-        ev.closed += self._overlay_closed
+        win = self._overlay
+        ev.closed += lambda: self._overlay_closed(win)  # 带上是哪个窗口：Mac 上关窗是异步的，旧窗口的事件可能在重开之后才到
         return True
 
     def _overlay_loaded(self):
@@ -1193,35 +1190,41 @@ class Api:
         w = self._overlay
         if not w or self._ov_hwnd or not w.native:
             return
-        self._ov_hwnd = w.native.Handle.ToInt32()
+        self._ov_hwnd = POS.handle(w.native)
         saved = (store.load_config().get("live") or {}).get("overlay_rect")
-        self._ov_rect = winpos.place(saved, winpos.monitors())
-        winpos.set_rect(self._ov_hwnd, self._ov_rect)
+        self._ov_rect = POS.place(saved, POS.monitors())
+        if platform.IS_MAC:
+            macwin.setup(self._ov_hwnd)  # 所有桌面、全屏应用上面都显示
+        POS.set_rect(self._ov_hwnd, self._ov_rect)
 
     def _overlay_track(self, *_):
         """移动或改大小后记下窗口的物理像素矩形，关掉时存进设置。"""
         if self._ov_hwnd:
-            self._ov_rect = winpos.get_rect(self._ov_hwnd)
+            self._ov_rect = POS.get_rect(self._ov_hwnd)
 
     def _save_geom(self):
         if self._ov_hwnd and self._ov_rect:
             store.save_config({"live": store.load_config().get("live", {}) | {"overlay_rect": list(self._ov_rect)}})
 
-    def _overlay_closed(self):
-        if self._overlay:  # 用户在悬浮窗上点了 ×
+    def _overlay_closed(self, win=None):
+        if self._overlay and (win is None or win is self._overlay):  # 用户在悬浮窗上点了 ×
             self._overlay = None
             self._save_geom()
 
-    _drag_user32 = None  # 检查脚本换成假的光标和按键
+    _drag_user32 = None  # 检查脚本换成假的光标和按键（Windows）
+    _drag_fake = None  # 同上（Mac）：{"mouse": 返回光标位置的函数, "held": 返回左键是否按着的函数}
 
     def live_overlay_grab(self, kind="move"):
         """悬浮窗上按下鼠标时调（move：字幕区，size：右下角手柄）：由 winpos.drag 跟着鼠标挪或改大小，松手后才返回。
         改完大小重新变透明（winpos.reshow）。"""
-        if not (self._overlay and self._ov_hwnd) or kind not in winpos.HT:
+        if not (self._overlay and self._ov_hwnd) or kind not in POS.HT:
             return False
-        moved, crossed = winpos.drag(self._ov_hwnd, kind, OVERLAY_MIN, user32=self._drag_user32)
+        if platform.IS_MAC:
+            moved, crossed = macwin.drag(self._ov_hwnd, kind, OVERLAY_MIN, **(self._drag_fake or {}))
+        else:
+            moved, crossed = winpos.drag(self._ov_hwnd, kind, OVERLAY_MIN, user32=self._drag_user32)
         if moved and (kind == "size" or crossed):  # 改过大小、跨过显示器（缩放变了要重画）后透明窗口会变灰，重新显示一次
-            winpos.reshow(self._ov_hwnd)
+            POS.reshow(self._ov_hwnd)
         self._overlay_track()
         return True
 
@@ -1233,7 +1236,7 @@ class Api:
     def live_overlay_size_done(self):
         """悬浮窗改完大小（手柄松开、自动拉高之后）调：重新变透明（winpos.reshow）。"""
         if self._overlay and self._ov_hwnd:
-            winpos.reshow(self._ov_hwnd)
+            POS.reshow(self._ov_hwnd)
             self._overlay_track()
         return True
 
@@ -1259,6 +1262,15 @@ class Api:
                 "models": [{"name": m, "label": models.MODELS[m]["label"], "size": models.size(m),
                             "installed": models.installed(cfg, m)} for m in need],
                 "ffmpeg": bool(shutil.which(cfg["ffmpeg"]) or Path(cfg["ffmpeg"]).is_file())}
+
+
+# 悬浮窗的摆放和拖动：Windows 按物理像素用 Win32（core/winpos.py），Mac 用 Cocoa（core/macwin.py）
+POS = macwin if platform.IS_MAC else winpos
+
+
+def _source(x):
+    """前端传回的音源编号：Windows 是 PyAudio 的设备编号（整数），Mac 是设备 UID（字符串）。"""
+    return str(x) if platform.IS_MAC else int(x)
 
 
 class Server(http.server.ThreadingHTTPServer):

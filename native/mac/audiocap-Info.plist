@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.xy-tsuki.captionjury.audiocap</string>
+	<key>CFBundleName</key>
+	<string>CaptionJury 录音</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>实时转写要录麦克风的声音。</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>实时转写要录电脑正在播放的声音（直播、会议、视频）。</string>
+</dict>
+</plist>

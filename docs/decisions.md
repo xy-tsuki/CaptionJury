@@ -216,3 +216,11 @@
   - 显存不足时 crispasr 不退出的问题：stderr 里出现 `kIOGPUCommandBufferCallbackErrorOutOfMemory` 或 `backend is in error state` 就杀掉进程、按“显存不足”处理（`runtime.FATAL`），不再把乱码当结果。
 - 另外发现：Qwen3-ASR 0.6B 的上游仓库 2026-12-08 重新量化了 q4_k（现在 669367968 字节），和程序里记的大小、SHA-256 对不上，从程序里下载会失败（Windows 的 v0.3.1 也一样）。已修：`models._f` 加了 `rev`，0.6B 的下载地址固定到旧提交 `58bd3202`（Hugging Face 和 hf-mirror 都验证过返回旧文件）。
 - 什么时候重新考虑：拿到 16 GB 的 Mac 实测 Qwen 1.7B 的速度和内存；或者 CrispASR 的 Metal 版内存占用明显下降。
+
+## Mac 实时转写：录音用自己写的 Swift 辅助程序，系统声音用 Process Tap（2026-12-11）
+- 背景：Windows 用 PyAudioWPatch 的 WASAPI loopback 录系统声音，macOS 没有 loopback。
+- 比较过：BlackHole 这类虚拟声卡（要用户另装、还要改系统的输出设备）；ScreenCaptureKit 的音频（要「录屏」权限，用户看了会担心）；Core Audio Process Tap（macOS 14.2 起，只要「系统录音」权限）；Python 的 sounddevice / PyAudio（只能录麦克风）。
+- 结论：写一个 Swift 小程序 `native/mac/audiocap.swift`，麦克风和系统声音都用它（Core Audio IOProc 读 Float32，混成单声道 16 位交给 Python，重采样沿用 `audioop.ratecv`），每个音源一个子进程。不加 Python 依赖。
+- 踩过的坑：命令行程序录系统声音时，权限算在启动它的程序（终端、Claude、Python）名下；那个程序的 Info.plist 没写 `NSAudioCaptureUsageDescription` 时，系统不弹授权框，Process Tap 只送静音（权限状态一直是“没决定过”，`TCCAccessRequest` 立刻返回拒绝）。解决：Info.plist 嵌进 audiocap，启动时用 `responsibility_spawnattrs_setdisclaim` 把自己重新拉起，以自己的名义要权限。
+- 本机识别：小内存的 Mac 实时也用 SenseVoiceSmall（`live.SenseVoiceServer`，在本进程里跑，没有词库提示），名言集按实时速度喂进去每段延迟 0.1–0.3 秒。
+- 什么时候重新考虑：打包成 .app 时 audiocap 放进 App 里，权限改由 App 的 Info.plist 申请；Apple 要求签名后可能要改。

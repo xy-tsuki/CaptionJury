@@ -45,6 +45,40 @@ def memory_gb():
         return None
 
 
+AUDIOCAP_SRC = Path(__file__).resolve().parent.parent / "native" / "mac"
+
+
+def audiocap():
+    """Mac 实时转写的录音辅助程序（native/mac/audiocap.swift）。
+
+    打包后在 .app 里（和 ffmpeg 一样放在程序旁边）；开发时第一次用到时用 swiftc 编译到数据目录的 bin\，
+    源码改了（按内容算指纹）就重新编译。没有 swiftc（没装 Xcode 命令行工具）时报错说明。
+    """
+    exe = Path(sys.executable).parent / "audiocap"
+    if getattr(sys, "frozen", False) and exe.is_file():
+        return exe
+    import hashlib
+    src, plist = AUDIOCAP_SRC / "audiocap.swift", AUDIOCAP_SRC / "audiocap-Info.plist"
+    tag = hashlib.sha256(src.read_bytes() + plist.read_bytes()).hexdigest()[:12]
+    out = data_home(real=True) / "bin" / f"audiocap-{tag}"  # 测试用的临时数据目录也用这一份：换了程序要重新授权
+    if out.is_file():
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    for old in out.parent.glob("audiocap-*"):  # 旧版本删掉：每次编译出的程序都要重新授权，留着没用
+        old.unlink(missing_ok=True)
+    tmp = out.with_suffix(".tmp")
+    try:
+        # Info.plist 嵌进程序：系统按它弹麦克风和系统录音的授权框
+        r = subprocess.run(["swiftc", "-O", str(src), "-o", str(tmp), "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
+                            "-Xlinker", "__info_plist", "-Xlinker", str(plist)], capture_output=True, text=True, timeout=600)
+    except FileNotFoundError:
+        raise RuntimeError("开发版录音要先编译 audiocap，找不到 swiftc：请先运行 xcode-select --install 装命令行工具") from None
+    if r.returncode:
+        raise RuntimeError("编译录音辅助程序失败：" + (r.stderr or r.stdout)[-300:])
+    tmp.replace(out)
+    return out
+
+
 def bundled_ffmpeg():
     """安装版自带的 ffmpeg：Windows 在 exe 旁边的 ffmpeg 文件夹，Mac 在 .app 的 Contents/MacOS/ffmpeg 文件夹。"""
     return Path(sys.executable).parent / "ffmpeg" / ("ffmpeg.exe" if IS_WIN else "ffmpeg")

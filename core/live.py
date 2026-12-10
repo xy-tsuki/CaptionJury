@@ -17,11 +17,12 @@ import subprocess
 import threading
 import time
 import wave
+from array import array
 from pathlib import Path
 
 import httpx
 
-from . import deepseek, lines, live_ai, live_cloud, models, platform, runtime, sentences, store, subtitles, translate
+from . import deepseek, lines, live_ai, live_cloud, models, platform, runtime, sensevoice, sentences, store, subtitles, translate
 from .live_audio import RATE, Capture, Segmenter, devices  # noqa: F401  devices 给 app.live_devices 用
 from .pipeline import _echoes, _hint
 
@@ -151,6 +152,45 @@ class AsrServer:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
         self.proc = None
+
+
+class SenseVoiceServer:
+    """设置里本机主模型是 SenseVoice（统一内存小的 Mac）时的本机识别：在本进程里跑，接口和 AsrServer 一样。
+
+    没有词库提示（SenseVoice 不认）；逐词时间是它自己给的，和 CrispASR 的 words 同一格式。
+    """
+
+    def __init__(self, cfg, lang):
+        self.cfg, self.lang = cfg, lang  # lang 用 zh / ja / mix：mix 时让它自己判断语言
+        self.rec = None
+        self.rt = None
+        self.align = False
+        self.lock = threading.Lock()
+
+    def start(self, stopped=lambda: False):
+        self.rec = sensevoice.Recognizer(self.cfg["sensevoice_model"], self.cfg["sensevoice_tokens"], runtime.threads(), self.lang)
+
+    def transcribe(self, pcm, offset=0.0):
+        if len(pcm) < RATE // 5 or self.rec is None:
+            return "", []
+        data = array("h")
+        data.frombytes(pcm[:len(pcm) // 2 * 2])
+        with self.lock:  # 正式段和草稿可能从两个线程来
+            return self.rec.transcribe([x / 32768 for x in data], offset, offset + len(data) / RATE)
+
+    def stop(self):
+        self.rec = None
+
+
+def make_server(cfg, lang, asr_lang, context="", align=False):
+    """本机识别服务：设置里主模型是 SenseVoice 就用它，否则起 crispasr --server 跑 Qwen 1.7B。"""
+    if models.sensevoice_main(cfg):
+        return SenseVoiceServer(cfg, lang)
+    return AsrServer(cfg, "qwen", asr_lang, context, align)
+
+
+def describe(srv):
+    return "CPU · SenseVoiceSmall" if isinstance(srv, SenseVoiceServer) else runtime.describe(srv.rt)
 
 
 def to_job(items, lang, duration, source, terms=(), device="", line_max="wide"):
@@ -430,12 +470,13 @@ class Session:
         cfg = store.load_config()
         if engine not in live_cloud.ENGINES:
             engine = "local"
-        if engine == "local" and not models.installed(cfg, "qwen"):
+        sv = models.sensevoice_main(cfg)  # 小内存 Mac：本机识别和本机对照都用 SenseVoice
+        if engine == "local" and not sv and not models.installed(cfg, "qwen"):
             raise RuntimeError("找不到 Qwen3-ASR 1.7B 模型，请在设置里检查路径")
         if engine != "local" and not live_cloud.ready(engine):
             raise RuntimeError(f"没有保存 {live_cloud.ENGINES[engine]['short']} 的密钥，请先在 设置 → API 接口 → 云端转写 里填好")
         self.dual = engine != "local" and bool(dual)
-        if self.dual and not models.installed(cfg, "qwen"):
+        if self.dual and not sv and not models.installed(cfg, "qwen"):
             raise RuntimeError("本机对照要用 Qwen3-ASR 1.7B，找不到模型，请在设置里检查路径，或者关掉「本机 Qwen 对照」")
         self.engine = engine
         self.stream = None
@@ -470,20 +511,20 @@ class Session:
     def _boot(self):
         try:
             if self.engine == "local":
-                srv = AsrServer(self.cfg, "qwen", self.asr_lang, self.context, self.align)
+                srv = make_server(self.cfg, self.lang, self.asr_lang, self.context, self.align)
                 self.servers["qwen"] = srv
                 srv.start(self.stopping.is_set)
-                self.state["device"] = runtime.describe(srv.rt)
+                self.state["device"] = describe(srv)
             else:
                 if self.dual:  # 先把本机模型加载好再连云端，不然加载的这几秒里云端的句子没人对照
-                    srv = AsrServer(self.cfg, "qwen", self.asr_lang, self.context)
+                    srv = make_server(self.cfg, self.lang, self.asr_lang, self.context)
                     self.servers["qwen"] = srv
                     srv.start(self.stopping.is_set)
                 self.stream = live_cloud.Stream(self.cfg, self.engine, self.lang, self.terms,
                                                 self._on_partial, self._on_final, self._on_cloud_error)
                 self.stream.start()
                 self.state["device"] = live_cloud.describe(self.engine) + (
-                    f" + 本机 Qwen 对照（{runtime.describe(self.servers['qwen'].rt)}）" if self.dual else "")
+                    f" + 本机对照（{describe(self.servers['qwen'])}）" if self.dual else "")
             if self.stopping.is_set():
                 raise RuntimeError("已取消")
             REC_DIR.mkdir(parents=True, exist_ok=True)

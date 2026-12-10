@@ -55,6 +55,11 @@ def monitors():
     return out
 
 
+def handle(native):
+    """pywebview 窗口的 native（WinForms 的 Form）换成 Win32 窗口句柄。"""
+    return native.Handle.ToInt32()
+
+
 def get_rect(hwnd):
     r = wintypes.RECT()
     ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(r))
