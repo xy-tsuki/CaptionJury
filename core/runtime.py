@@ -20,7 +20,10 @@ DEVICE = re.compile(r"^\s*\[\d+\]\s+gpu\s+name=(\S+)\s+desc=(.*?)\s+mem=(\d+)/(\
 # 跑任务时 stderr 里出现这些，说明是运行库或显卡的问题，自动模式下换下一个运行库重跑
 GPU_FAIL = re.compile(
     r"failed to initialize|out of memory|cudaMalloc|ErrorOutOfDeviceMemory|ErrorDeviceLost|ErrorInitializationFailed"
-    r"|CUDA error|ggml_vulkan: Device|no CUDA devices|unable to allocate|failed to allocate", re.I)
+    r"|CUDA error|ggml_vulkan: Device|no CUDA devices|unable to allocate|failed to allocate"
+    r"|kIOGPUCommandBufferCallbackErrorOutOfMemory|backend is in error state", re.I)
+# 进程没退出、但后面的结果已经不能用的错误：Metal 显存不够时 crispasr 不退出，每段都输出空的或乱码，退出码还是 0
+FATAL = re.compile(r"kIOGPUCommandBufferCallbackErrorOutOfMemory|backend is in error state")
 # 程序本身起不来的退出码：缺 DLL（0xC0000135）、CPU 不支持的指令（0xC000001D）、入口点找不到（0xC0000139）
 CRASH_CODES = {0xC0000135: "缺少运行库文件", 0xC000001D: "CPU 不支持这个版本的指令集", 0xC0000139: "运行库文件版本不对"}
 PF_AVX2 = 40  # IsProcessorFeaturePresent 的 PF_AVX2_INSTRUCTIONS_AVAILABLE
@@ -130,7 +133,8 @@ def failure(code, tail):
     if reason:
         return reason
     text = "\n".join(tail)
-    if re.search(r"out of memory|ErrorOutOfDeviceMemory|cudaMalloc|unable to allocate|failed to allocate", text, re.I):
+    if re.search(r"out of memory|ErrorOutOfDeviceMemory|cudaMalloc|unable to allocate|failed to allocate"
+                 r"|Insufficient Memory|ErrorOutOfMemory", text, re.I):
         return "显存不足"
     if GPU_FAIL.search(text):
         return "初始化失败"

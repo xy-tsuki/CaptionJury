@@ -523,13 +523,16 @@ class Queue:
         self._check()
         p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **platform.SUBPROCESS_KW)
         self.proc = p
-        tail = []
+        tail, fatal = [], []
 
         def err():
             for raw in iter(p.stderr.readline, b""):
                 line = raw.decode("utf-8", "replace").rstrip()
                 tail.append(line)
                 del tail[:-40]
+                if not fatal and runtime.FATAL.search(line):  # 显卡已经出错，后面的结果不能用：马上停掉，按失败处理
+                    fatal.append(line)
+                    p.kill()
                 if on_err:
                     on_err(line)
 
@@ -542,6 +545,8 @@ class Queue:
         t.join()
         self.proc = None
         self._check()
+        if fatal:
+            raise ProcFailed(f"{what}：{fatal[0][:300]}", p.returncode or -1, list(tail))
         if p.returncode:
             raise ProcFailed(f"{what}（{p.returncode}）：" + " / ".join(x for x in tail[-3:] if x)[:400], p.returncode, list(tail))
 

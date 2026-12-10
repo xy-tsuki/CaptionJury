@@ -26,6 +26,12 @@ assert runtime.order(None, True) == ["vulkan", "cpu", "cpu_legacy"]
 assert runtime.order(None, False) == ["vulkan", "cpu_legacy"]
 assert runtime.recommend({"name": "x", "driver": "坏的"}, True) == "vulkan"
 
+# ---------- Metal 显存不足：进程不退出，只在 stderr 里报（2026-12-10 MacBook Neo 8 GB 实测）----------
+OOM = "error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)"
+assert runtime.FATAL.search(OOM) and runtime.FATAL.search("ggml_metal_graph_compute: backend is in error state from a previous command buffer failure")
+assert runtime.failure(-9, ["ggml_metal_synchronize: error: command buffer 0 failed with status 5", OOM]) == "显存不足"
+assert not runtime.FATAL.search("crispasr: progress =  15% (3/20 slices)")
+
 # ---------- 诊断输出里的设备行 ----------
 DIAG = """=== ggml backends + devices ===
 ggml_cuda_init: found 1 CUDA devices (Total VRAM: 12287 MiB):
