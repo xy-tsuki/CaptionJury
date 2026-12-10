@@ -13,9 +13,8 @@ import threading
 import time
 from pathlib import Path
 
-from . import models, runtime, store
+from . import models, platform, runtime, store
 
-NO_WINDOW = 0x08000000
 CLIP = 30  # 测速音频的秒数
 RUNS = 3
 
@@ -55,7 +54,7 @@ def _clip(cfg, src, dest):
         total = w.getnframes() / w.getframerate()
     start = max(0.0, min(total - CLIP, total / 2 - CLIP / 2))
     subprocess.run([cfg["ffmpeg"], "-v", "error", "-y", "-ss", f"{start:.2f}", "-t", str(CLIP), "-i", str(src),
-                    "-ac", "1", "-ar", "16000", str(dest)], check=True, capture_output=True, creationflags=NO_WINDOW)
+                    "-ac", "1", "-ar", "16000", str(dest)], check=True, capture_output=True, **platform.SUBPROCESS_KW)
 
 
 class Bench:
@@ -109,7 +108,7 @@ class Bench:
                 self.state["note"] = f"{got['label']}：第 {i + 1}/{RUNS} 次"
                 t0 = time.time()
                 p = subprocess.run(command(cfg, got, model, clip, tmp / f"out_{k}"), capture_output=True, cwd=tmp,
-                                   creationflags=NO_WINDOW)
+                                   **platform.SUBPROCESS_KW)
                 if p.returncode:
                     tail = p.stderr.decode("utf-8", "replace").splitlines()[-40:]
                     results[k] = {"error": runtime.failure(p.returncode, tail) or f"退出（{p.returncode}）"}

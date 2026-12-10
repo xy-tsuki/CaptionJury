@@ -1819,25 +1819,38 @@ async function renderSetup() {
     : '没有检测到 NVIDIA 显卡。AMD、Intel 显卡和核显用 Vulkan，没有显卡的电脑用 CPU' + (info.avx2 ? '' : '（这台电脑不支持 AVX2，用 CPU Legacy）') + '。')
     + '运行时会自动检查选中的运行库能不能用上显卡，用不了时自动换另一个已安装的运行库。';
   const rt = info.runtimes.map((r) => `<label class="rt check mcard"><input type="radio" name="rt" value="${r.key}" ${S.pick === r.key ? 'checked' : ''}><b>${esc(r.label)}${r.key === info.recommend ? '（推荐）' : ''}　<span class="faint mono small">${r.installed ? '已安装' : bytes(r.size)}</span></b><p>${esc(r.desc)}</p></label>`).join('');
+  // Mac：本机主模型按统一内存推荐（小内存只跑 SenseVoice，对照交给云端模型）
+  const MAINS = [
+    ['sensevoice', 'SenseVoiceSmall', '约 240 MB，在 CPU 上跑，10 分钟视频十几秒，8 GB 内存也够用。日语字错率约 20%，比 Qwen 高；开「多模型对照」时同时跑一个云端模型（默认 Gemini），再交给 AI 校对补回来。'],
+    ['qwen', 'Qwen3-ASR 1.7B + 对齐模型', `约 3.5 GB，用 GPU（Metal）跑，更准（日语字错率约 10%），带逐字时间。需要 ${info.main_min_gb} GB 以上统一内存，内存不够时会报显存不足。`],
+  ];
+  const mainSec = info.is_mac ? `
+    <section class="sec">
+      <div><h2>本机识别模型</h2><p class="desc">${info.mem_gb ? `这台 Mac 有 ${info.mem_gb} GB 统一内存，` : ''}推荐 ${info.recommend_main === 'sensevoice' ? 'SenseVoiceSmall' : 'Qwen3-ASR'}。以后可以回到这一页改。</p></div>
+      <div class="stack">${MAINS.map(([k, label, desc]) => `<label class="rt check mcard"><input type="radio" name="main" value="${k}" ${info.main === k ? 'checked' : ''}><b>${esc(label)}${k === info.recommend_main ? '（推荐）' : ''}</b><p>${esc(desc)}</p></label>`).join('')}</div>
+    </section>` : '';
+  let no = 0;
+  const num = () => `${++no}. `;
   const mods = info.models.map((m) => `<div class="mrow" style="grid-template-columns:minmax(0,1fr) 90px"><span>${esc(m.label)}</span><span class="faint mono small" style="text-align:right">${m.installed ? '已安装' : bytes(m.size)}</span></div>`).join('');
   view.innerHTML = `
-  <header class="pagehead"><h1>第一次使用</h1><span class="faint small">识别在本机显卡上运行，需要先下载语音识别运行库和两个必装模型，文件放在 %LOCALAPPDATA%\\CaptionJury。</span></header>
+  <header class="pagehead"><h1>第一次使用</h1><span class="faint small">识别在本机运行，需要先下载语音识别运行库和必装模型，文件放在 ${esc(info.data_dir)}。</span></header>
   <div class="s-main" style="flex:1">
+    ${mainSec}
     <section class="sec">
-      <div><h2>1. 运行库</h2><p class="desc">${gpuText}</p></div>
+      <div><h2>${num()}运行库</h2><p class="desc">${info.is_mac ? '苹果芯片用 Metal 版，在 GPU 上跑。' : gpuText}</p></div>
       <div class="stack">${rt}
         <label class="lab"><span>运行库下载来源（失败时自动换下一个；镜像下载的文件同样校验 SHA-256）</span><select class="field" id="rsrc" style="width:auto;min-width:260px">${rsrcs.map((s) => `<option value="${s.key}" ${s.key === S.rsrc ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></label>
       </div>
     </section>
     <section class="sec">
-      <div><h2>2. 必装模型</h2><p class="desc">备用模型和说话人模型以后可以在设置里再下。</p></div>
+      <div><h2>${num()}必装模型</h2><p class="desc">备用模型和说话人模型以后可以在设置里再下。</p></div>
       <div class="stack"><div>${mods}</div>
         <label class="lab"><span>模型下载来源（失败时自动换下一个）</span><select class="field" id="msrc" style="width:auto;min-width:260px">${srcs.map((s) => `<option value="${s.key}" ${s.key === (S.src || 'hf') ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></label>
       </div>
     </section>
-    ${info.ffmpeg ? '' : '<section class="sec"><div><h2>FFmpeg</h2></div><p class="err">找不到 FFmpeg。请安装 FFmpeg，或在设置里填写 ffmpeg.exe 的路径。</p></section>'}
+    ${info.ffmpeg ? '' : `<section class="sec"><div><h2>FFmpeg</h2></div><p class="err">找不到 FFmpeg。${info.is_mac ? '可以用 Homebrew 安装（brew install ffmpeg），' : '请安装 FFmpeg，'}或在设置里填写 ${esc(info.ffmpeg_name)} 的路径。</p></section>`}
     <section class="sec">
-      <div><h2>3. 下载</h2><p class="desc">中途关掉程序也没关系，下次再点下载会接着下。</p></div>
+      <div><h2>${num()}下载</h2><p class="desc">中途关掉程序也没关系，下次再点下载会接着下。</p></div>
       <div class="stack">
         <div id="setst" class="setst"></div>
         <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn solid" type="button" id="setgo">开始下载</button><a class="btn ghost" href="#settings">跳过，在设置里自己填路径</a></div>
@@ -1845,6 +1858,7 @@ async function renderSetup() {
     </section>
   </div>`;
   $$('[name="rt"]').forEach((r) => { r.onchange = () => { S.pick = r.value; renderSetup(); }; });
+  $$('[name="main"]').forEach((r) => { r.onchange = async () => { await api().save_config({ asr_main: r.value }); S.cfg = await api().config(); renderSetup(); }; });
   $('#msrc').onchange = (e) => { S.src = e.target.value; };
   $('#rsrc').onchange = (e) => { S.rsrc = e.target.value; };
   $('#setgo').onclick = async () => {

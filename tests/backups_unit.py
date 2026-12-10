@@ -40,7 +40,13 @@ assert models.backups_for(dict(cfg, backups={"zh": ["whisper", "mimo"]}), "zh") 
 assert models.backups_for(dict(cfg, backups={"ja": ["mimo", "whisper"]}), "ja") == ["mimo", "whisper"]
 assert models.backups_for(dict(cfg, backups={"ja": ["mimo"]}), "zh") == []  # 只为日语勾选时不用于中文
 assert models.backups_for(dict(cfg, whisper_model="missing.bin", backups={"zh": ["whisper"]}), "zh") == []
-assert models.backups_for(dict(cfg, backups={}), "ja") == ["whisper"]  # nothing picked yet: the defaults
+# 还没勾选时用默认（小内存 Mac 默认云端 Gemini，没有密钥就算没装）
+assert models.backups_for(dict(cfg, backups={}), "ja") == [k for k in models.DEFAULT_BACKUPS["ja"] if models.installed(cfg, k)]
+
+# 本机主模型按统一内存推荐：小于 16 GB 的 Mac 用 SenseVoice，Windows 和大内存 Mac 用 Qwen
+assert models.recommend_main(8, True) == "sensevoice"
+assert models.recommend_main(16, True) == models.recommend_main(36, True) == "qwen"
+assert models.recommend_main(8, False) == "qwen"
 
 # 设置里还留着已经去掉的模型（parakeet）时，读设置会把它去掉；某种语言只剩它的，改回默认。
 import json, os, tempfile
@@ -50,7 +56,7 @@ from core import store
 importlib.reload(store)
 store.HOME.mkdir(parents=True, exist_ok=True)
 store.CONFIG.write_text(json.dumps({"backups": {"zh": ["mimo"], "ja": ["parakeet"]}}), encoding="utf-8")
-assert store.load_config()["backups"] == {"zh": ["mimo"], "ja": ["whisper"]}
+assert store.load_config()["backups"] == {"zh": ["mimo"], "ja": models.DEFAULT_BACKUPS["ja"]}
 store.CONFIG.write_text(json.dumps({"backups": {"zh": [], "ja": ["whisper", "parakeet"]}}), encoding="utf-8")
 assert store.load_config()["backups"] == {"zh": [], "ja": ["whisper"]}
 # 有模式之前的设置：按两个开关推出模式；新设置默认精准；已有的模式不动

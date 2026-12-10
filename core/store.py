@@ -1,4 +1,4 @@
-"""本机设置、经 DPAPI 加密的 API 密钥（每个校对接口一份）和任务文件。"""
+"""本机设置、加密保存的 API 密钥（每个校对接口一份；Windows 用 DPAPI，Mac 用钥匙串，见 core/platform.py）和任务文件。"""
 import json
 import os
 import shutil
@@ -8,30 +8,29 @@ import time
 import uuid
 from pathlib import Path
 
-import win32crypt
+from . import models, platform
 
-from . import models
-
-HOME = Path(os.environ.get("CAPTIONJURY_HOME") or Path(os.environ["LOCALAPPDATA"]) / "CaptionJury")
-# 改名前的数据目录，启动时把里面的东西搬到 HOME（_migrate）
-OLD_HOME = Path(os.environ["LOCALAPPDATA"]) / "Tingxie"
+HOME = platform.data_home()
+# 改名前的数据目录，启动时把里面的东西搬到 HOME（_migrate）；只有 Windows 上有
+OLD_HOME = platform.old_home()
 JOBS = HOME / "jobs"
 REC_DIR = HOME / "recordings"  # 实时转写的录音
 CONFIG = HOME / "config.json"
 KEYFILE = HOME / "deepseek.key"  # DeepSeek 的密钥沿用原来的文件名，其他接口的放在 keys 目录
 MODELS_DIR = HOME / "models"
 RUNTIME_DIR = HOME / "runtime"
-# 安装版自带的 ffmpeg，放在 exe 旁边的 ffmpeg 文件夹里；源码运行时用 PATH 里的 ffmpeg
-BUNDLED_FFMPEG = Path(sys.executable).parent / "ffmpeg" / "ffmpeg.exe"
+# 安装版自带的 ffmpeg，放在程序旁边的 ffmpeg 文件夹里；源码运行时用 PATH 里的 ffmpeg
+BUNDLED_FFMPEG = platform.bundled_ffmpeg()
 
 DEFAULTS = {
     # auto 按显卡自动挑（core/runtime.py），也可以是 models.RUNTIMES 里的某一个；gpu_device 是 auto 或显卡编号
     "gpu_backend": "auto",
     "gpu_device": "auto",
     **{"runtime_" + k: str(RUNTIME_DIR / r["dir"]) for k, r in models.RUNTIMES.items()},
-    "ffmpeg": "ffmpeg",
+    "ffmpeg": platform.default_ffmpeg(),
     **models.default_paths(MODELS_DIR),
     "backups": models.DEFAULT_BACKUPS,
+    "asr_main": models.recommend_main(),  # 本机主模型：qwen 或 sensevoice（models.recommend_main，引导页可以改）
     # 校对：api 走服务商接口（OpenAI 兼容格式）；agent 把提示词交给用户，复制给订阅制 Agent 再粘贴回来
     "proof_mode": "api",
     "proof_provider": "deepseek",
@@ -85,6 +84,8 @@ def migrate(old=None, new=None):
     同一个盘里只是改名，不复制。新目录里已有同名项时不覆盖、留在旧目录；正被占用的
     （比如正在运行的开发用 venv）移不动也留下。旧目录空了就删掉。返回没搬走的项。
     """
+    if not (old or OLD_HOME):
+        return []
     old, new = Path(old or OLD_HOME), Path(new or HOME)
     if not old.is_dir() or old.resolve() == new.resolve():
         return []
@@ -162,7 +163,7 @@ def load_config():
         kept = [k for k in names if k in models.BACKUPS]
         backups[lang] = kept if kept or not names else list(models.DEFAULT_BACKUPS.get(lang, []))
     cfg["backups"] = backups or models.DEFAULT_BACKUPS
-    if cfg["ffmpeg"] == "ffmpeg" and getattr(sys, "frozen", False) and BUNDLED_FFMPEG.is_file():
+    if cfg["ffmpeg"] in ("ffmpeg", DEFAULTS["ffmpeg"]) and getattr(sys, "frozen", False) and BUNDLED_FFMPEG.is_file():
         cfg["ffmpeg"] = str(BUNDLED_FFMPEG)
     return cfg
 
@@ -202,7 +203,7 @@ def _migrate_custom_key(apis):
     for a in apis:
         new = HOME / "keys" / f"custom{a['id']}.key"
         if a.get("provider") == "custom" and old.exists() and not new.exists():
-            shutil.copyfile(old, new)
+            platform.copy_secret(old, new)
 
 
 def key_file(provider=None):
@@ -217,19 +218,13 @@ def key_file(provider=None):
 
 
 def set_key(key, provider=None):
-    """用 Windows DPAPI 加密：只有当前 Windows 账户能解开这个文件。"""
+    """Windows 用 DPAPI 加密（只有当前 Windows 账户能解开），Mac 存进钥匙串（core/platform.py）。"""
     _ensure()
-    f = key_file(provider)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    blob = win32crypt.CryptProtectData(key.strip().encode("utf-8"), "CaptionJury API key", None, None, None, 0)
-    f.write_bytes(blob)
+    platform.save_secret(key_file(provider), key.strip())
 
 
 def get_key(provider=None):
-    f = key_file(provider)
-    if not f.exists():
-        return None
-    return win32crypt.CryptUnprotectData(f.read_bytes(), None, None, None, 0)[1].decode("utf-8")
+    return platform.load_secret(key_file(provider))
 
 
 def has_key(provider=None):
@@ -237,7 +232,7 @@ def has_key(provider=None):
 
 
 def delete_key(provider=None):
-    key_file(provider).unlink(missing_ok=True)
+    platform.delete_secret(key_file(provider))
 
 
 def new_job_dir():

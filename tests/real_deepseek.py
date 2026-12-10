@@ -2,9 +2,10 @@
 import json, os, shutil, sys, tempfile, time
 from pathlib import Path
 
-saved = Path(os.environ["LOCALAPPDATA"]) / "CaptionJury"
-os.environ["CAPTIONJURY_HOME"] = tempfile.mkdtemp(prefix="captionjury-test-")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from core import platform  # noqa: E402  只读系统差异，不碰数据目录
+saved = platform.data_home(real=True)
+os.environ["CAPTIONJURY_HOME"] = tempfile.mkdtemp(prefix="captionjury-test-")
 sys.stdout.reconfigure(encoding="utf-8")
 from core import deepseek, pipeline, store
 import local_models
