@@ -6,6 +6,8 @@
 import math
 from pathlib import Path
 
+from . import platform
+
 GITHUB_BACKUP = "https://github.com/xy-tsuki/CaptionJury/releases/download/models-v1/"
 PART = 1_900_000_000  # GitHub Release 附件单个最大 2 GB，更大的文件在备份里分成编号的几卷
 
@@ -113,7 +115,7 @@ def _rt(label, short, dir_, desc, gpu, backend, path, size, sha256, min_driver=0
             "backend": backend, "min_driver": min_driver, "file": {"path": path, "size": size, "sha256": sha256}}
 
 
-RUNTIMES = {
+WIN_RUNTIMES = {
     "cuda": _rt("CUDA 13", "CUDA 13", "crispasr-cuda13", "NVIDIA 显卡用，速度最快。需要 580 以上版本的显卡驱动。", True, "cuda",
                 "crispasr-windows-x86_64-cuda13.zip", 569609379, "f26ded177372f584f87f2644340d94ece7346ce7b7b8bc4c068a09333bd6b120", 580),
     "cuda12": _rt("CUDA 12.6", "CUDA 12.6", "crispasr-cuda126", "较老驱动（528 以上）的 NVIDIA 显卡用，速度和 CUDA 13 相近。", True, "cuda",
@@ -125,6 +127,12 @@ RUNTIMES = {
     "cpu_legacy": _rt("CPU Legacy", "CPU Legacy", "crispasr-cpu-legacy", "不支持 AVX2 的老电脑用，最慢。", False, "cpu",
                       "crispasr-windows-x86_64-cpu-legacy.zip", 8836447, "4f5d6ef087a6bd6ba5d88fcecb4485320a88c7b762aee1a4b856350484f39ba7"),
 }
+# Mac（苹果芯片）：官方的 macos-arm64 包，同一个程序带 Metal 和 CPU 后端，只用 Metal（统一内存，不会显存不够换 CPU）
+MAC_RUNTIMES = {
+    "metal": _rt("Metal", "Metal", "crispasr-metal", "苹果芯片的 Mac 用，在 GPU 上跑。", True, "metal",
+                 "crispasr-macos-arm64.tar.gz", 18613233, "5a09eb645748a060a6c2c40e74df95ab61390374e2e11100889ce4cbc1b0fc97"),
+}
+RUNTIMES = MAC_RUNTIMES if platform.IS_MAC else WIN_RUNTIMES
 # 运行库的下载来源：官方 GitHub，以及几个 GitHub 加速镜像（第三方服务，中国大陆下载快）。
 # 镜像只是转发官方文件，下完一样按 SHA-256 校验，内容对不上就删掉重下，不会装上被改过的文件。
 RUNTIME_SOURCES = {

@@ -1,6 +1,5 @@
 """The transcription queue: audio extraction, segmentation, ASR, proofreading, export."""
 import array
-import ctypes
 import difflib
 import hashlib
 import os
@@ -14,16 +13,15 @@ import uuid
 import wave
 from pathlib import Path
 
-from . import chunks, deepseek, lines, models, progress, runtime, sensevoice, sentences, speakers, store, subtitles, usage
+from . import chunks, deepseek, lines, models, platform, progress, runtime, sensevoice, sentences, speakers, store, subtitles, usage
 
-NO_WINDOW = 0x08000000
 PUNCT = re.compile(r"[\s\W_]+", re.UNICODE)
 SLICES_DONE = re.compile(r"\((\d+)/\d+ slices\)")
 OUT_TIME = re.compile(r"out_time_(?:us|ms)=(\d+)")
 LOAD_SHARE = 8  # part of a model's bar reserved for loading it
 HINT_MAX = 40  # 交给 Qwen 的提示最多带几个词
 # 各模型在日志里说明用上了显卡的写法；Whisper 写的是 "using CUDA0 backend"
-ON_GPU = re.compile(r"preferred GPU backend|backend=(CUDA|Vulkan)|on gpu|using (CUDA|Vulkan)\d* backend")
+ON_GPU = re.compile(r"preferred GPU backend|backend=(CUDA|Vulkan|Metal)|on gpu|using (CUDA|Vulkan|Metal|MTL)\d* backend")
 NAMES = {
     "extract": "提取音频", "vad": "语音检测", "qwen": "Qwen3-ASR", "qwen2": "Qwen3-ASR 复核", "mimo": "MiMo-V2.5-ASR",
     "whisper": "Whisper large-v3", "deepseek": "AI 校对", "moss": "MOSS 说话人",
@@ -132,7 +130,7 @@ def _group_slices(groups, total):
 
 def _duration(cfg, path):
     ffprobe = str(Path(cfg["ffmpeg"]).with_name("ffprobe"))
-    r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)], capture_output=True, creationflags=NO_WINDOW)
+    r = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)], capture_output=True, **platform.SUBPROCESS_KW)
     try:
         return float(r.stdout.decode().strip())
     except ValueError:
@@ -140,9 +138,7 @@ def _duration(cfg, path):
 
 
 def _suspend(proc, on):
-    ntdll = ctypes.WinDLL("ntdll")
-    handle = int(proc._handle)
-    (ntdll.NtSuspendProcess if on else ntdll.NtResumeProcess)(ctypes.c_void_p(handle))
+    platform.suspend(proc, on)
 
 
 class Queue:
@@ -525,7 +521,7 @@ class Queue:
 
     def _spawn(self, cmd, cwd, on_err=None, on_out=None, what="语音识别进程退出"):
         self._check()
-        p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+        p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **platform.SUBPROCESS_KW)
         self.proc = p
         tail = []
 

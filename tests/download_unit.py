@@ -61,7 +61,7 @@ def local_urls(f, source):
 
 models.urls = local_urls
 models.PART = 100_000  # 让测试文件也分成三卷
-spec = {"path": r"t\model.gguf", "repo": "x/y", "size": len(DATA), "sha256": hashlib.sha256(DATA).hexdigest()}
+spec = {"path": "t/model.gguf", "repo": "x/y", "size": len(DATA), "sha256": hashlib.sha256(DATA).hexdigest()}
 tmp = Path(tempfile.mkdtemp())
 
 # 1. 正常下载，校验通过后才出现正式文件
@@ -97,7 +97,7 @@ assert not (tmp / "d.gguf").exists() and not (tmp / "d.gguf.part").exists()
 # 5. 下载器：选的来源没有这个文件时自动换下一个来源，并记下原因
 name = "whisper"
 real = models.MODELS[name]["files"]["whisper_model"]
-models.MODELS[name]["files"]["whisper_model"] = dict(spec, path=r"whisper\model.gguf")
+models.MODELS[name]["files"]["whisper_model"] = dict(spec, path="whisper/model.gguf")
 cfg = {"whisper_model": str(tmp / "w" / "model.gguf")}
 dl = download.Downloader(lambda: cfg, lambda c: None)
 del FILES["/gh/model.gguf.001"]  # GitHub 备份缺一卷
@@ -123,44 +123,57 @@ err = dl.status()["failed"][name]
 assert "所有来源都下载失败" in err and "Hugging Face" in err and "GitHub" in err, err
 models.MODELS[name]["files"]["whisper_model"] = real
 
-# 7. 运行库：下载 zip、校验、解压到设置里的目录（zip 里多一层文件夹），删掉 zip
-import io, zipfile
+# 7. 运行库：下载压缩包（Windows 是 zip，Mac 是 tar.gz）、校验、解压到设置里的目录（包里多一层文件夹），删掉压缩包
+import io, tarfile, zipfile
+from core import platform
+RK = next(iter(models.RUNTIMES))  # Windows 上是 cuda，Mac 上是 metal
+rt = models.RUNTIMES[RK]["file"]
+EXTRA = "ggml.dll" if platform.IS_WIN else "libc2pa_c.dylib"
 buf = io.BytesIO()
-with zipfile.ZipFile(buf, "w") as z:
-    z.writestr("crispasr-windows-x86_64-vulkan/crispasr.exe", b"exe")
-    z.writestr("crispasr-windows-x86_64-vulkan/ggml.dll", b"dll")
+if rt["path"].endswith(".tar.gz"):
+    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+        for n, b in ((platform.EXE, b"exe"), (EXTRA, b"dll")):
+            info = tarfile.TarInfo("crispasr-pkg/" + n)
+            info.size = len(b)
+            t.addfile(info, io.BytesIO(b))
+else:
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("crispasr-pkg/" + platform.EXE, b"exe")
+        z.writestr("crispasr-pkg/" + EXTRA, b"dll")
 ZIP = buf.getvalue()
-rt = models.RUNTIMES["vulkan"]["file"]
 real_rt = dict(rt)
-rt.update(size=len(ZIP), sha256=hashlib.sha256(ZIP).hexdigest(), url=base + "/rt/vulkan.zip")
-FILES["/rt/vulkan.zip"] = ZIP
-cfg["runtime_vulkan"] = str(tmp / "runtime" / "crispasr-vulkan")
-(tmp / "runtime" / "crispasr-vulkan").mkdir(parents=True)
-(tmp / "runtime" / "crispasr-vulkan" / "old.dll").write_bytes(b"old")  # 旧版本留下的文件要清掉
-dl.add("runtime_vulkan", "hf")
+rt.update(size=len(ZIP), sha256=hashlib.sha256(ZIP).hexdigest(), url=base + "/rt/pkg")
+FILES["/rt/pkg"] = ZIP
+rdir = tmp / "runtime" / models.RUNTIMES[RK]["dir"]
+cfg["runtime_" + RK] = str(rdir)
+rdir.mkdir(parents=True)
+(rdir / "old.dll").write_bytes(b"old")  # 旧版本留下的文件要清掉
+dl.add("runtime_" + RK, "hf")
 for _ in range(100):
     if not dl._thread.is_alive():
         break
     time.sleep(0.05)
 st = dl.status()
-assert "runtime_vulkan" in st["done"], st
-d = Path(cfg["runtime_vulkan"])
-assert sorted(p.name for p in d.iterdir()) == ["crispasr.exe", "ggml.dll"], list(d.iterdir())
-assert not any(p.suffix in (".zip", ".part") or p.name.endswith(".unzip") for p in d.parent.iterdir()), list(d.parent.iterdir())
+assert "runtime_" + RK in st["done"], st
+d = Path(cfg["runtime_" + RK])
+assert sorted(p.name for p in d.iterdir()) == sorted([platform.EXE, EXTRA]), list(d.iterdir())
+if not platform.IS_WIN:  # Mac 上解压出来的程序要能执行
+    assert os.access(d / platform.EXE, os.X_OK)
+assert not any(p.name.endswith((".zip", ".tar.gz", ".part", ".unzip")) for p in d.parent.iterdir()), list(d.parent.iterdir())
 rt.clear(); rt.update(real_rt)
 
 # 8. 运行库的加速镜像：地址是镜像前缀加官方地址；选了镜像先试它，其余来源依次排在后面
-f = models.RUNTIMES["cuda12"]["file"]
+f = models.RUNTIMES[RK]["file"]
 assert models.urls(f, "official") == [f["url"]]
 assert models.urls(f, "ghfast") == ["https://ghfast.top/" + f["url"]]
 import threading
 hold = threading.Event()
 dl._thread = threading.Thread(target=hold.wait, daemon=True)  # 占着下载线程，add 只排队、不真的下载
 dl._thread.start()
-dl.add("runtime_cuda12", "ghproxy")
-assert dl._sources["runtime_cuda12"][0] == "ghproxy" and set(dl._sources["runtime_cuda12"]) == set(models.RUNTIME_SOURCES)
-dl.add("runtime_cpu", "hf")  # 模型的来源名对运行库无效：从官方开始
-assert dl._sources["runtime_cpu"][0] == "official"
+dl.add("runtime_" + RK, "ghproxy")
+assert dl._sources["runtime_" + RK][0] == "ghproxy" and set(dl._sources["runtime_" + RK]) == set(models.RUNTIME_SOURCES)
+dl.cancel(); dl.add("runtime_" + RK, "hf")  # 模型的来源名对运行库无效：从官方开始
+assert dl._sources["runtime_" + RK][0] == "official"
 dl.cancel()
 hold.set()
 
@@ -175,7 +188,7 @@ def wait(cond, secs=10):
 
 BIG = os.urandom(2_000_000)
 FILES["/hf/x/y/resolve/main/big.gguf"] = BIG
-models.MODELS[name]["files"]["whisper_model"] = {"path": r"whisper\big.gguf", "repo": "x/y", "size": len(BIG), "sha256": hashlib.sha256(BIG).hexdigest()}
+models.MODELS[name]["files"]["whisper_model"] = {"path": "whisper/big.gguf", "repo": "x/y", "size": len(BIG), "sha256": hashlib.sha256(BIG).hexdigest()}
 download.CHUNK = 16384  # 每读 16 KB 检查一次是否要停
 SLOW[0] = True
 cfg = {"whisper_model": str(tmp / "p" / "big.gguf")}

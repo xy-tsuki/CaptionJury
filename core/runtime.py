@@ -12,9 +12,8 @@ import subprocess
 import threading
 from pathlib import Path
 
-from . import models
+from . import models, platform
 
-NO_WINDOW = 0x08000000
 MIN_VRAM_MB = 4000  # 模型清单里没写 vram 时的默认值：Qwen3-ASR 1.7B q8_0 加对齐模型大约要 3.5 GB 显存
 # --diagnostics 里每个设备一行："[0] gpu    name=CUDA0 desc=NVIDIA GeForce RTX 3060 Laptop GPU mem=11250/12287 MiB id=..."
 DEVICE = re.compile(r"^\s*\[\d+\]\s+gpu\s+name=(\S+)\s+desc=(.*?)\s+mem=(\d+)/(\d+)\s*MiB", re.M)
@@ -27,11 +26,11 @@ CRASH_CODES = {0xC0000135: "缺少运行库文件", 0xC000001D: "CPU 不支持�
 PF_AVX2 = 40  # IsProcessorFeaturePresent 的 PF_AVX2_INSTRUCTIONS_AVAILABLE
 
 _lock = threading.Lock()
-_diag = {}  # crispasr.exe 路径和修改时间 -> 诊断结果；驱动或运行库变了路径/时间就变，自然重新检测
+_diag = {}  # crispasr 程序路径和修改时间 -> 诊断结果；驱动或运行库变了路径/时间就变，自然重新检测
 
 
 def exe(cfg, key):
-    return Path(cfg["runtime_" + key]) / "crispasr.exe"
+    return Path(cfg["runtime_" + key]) / platform.EXE
 
 
 def installed(cfg, key):
@@ -43,10 +42,12 @@ def label(key):
 
 
 def nvidia():
-    """nvidia-smi 查到的第一块 NVIDIA 显卡：{"name", "driver"}；没有 NVIDIA 显卡或查不到时返回 None。"""
+    """nvidia-smi 查到的第一块 NVIDIA 显卡：{"name", "driver"}；没有 NVIDIA 显卡或查不到时返回 None。Mac 上总是 None。"""
+    if not platform.IS_WIN:
+        return None
     try:
         r = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader"],
-                           capture_output=True, text=True, timeout=10, creationflags=NO_WINDOW)
+                           capture_output=True, text=True, timeout=10, **platform.SUBPROCESS_KW)
         if r.returncode == 0 and r.stdout.strip():
             name, driver = [x.strip() for x in r.stdout.strip().splitlines()[0].split(",")[:2]]
             return {"name": name, "driver": driver}
@@ -63,6 +64,8 @@ def driver_major(gpu):
 
 
 def has_avx2():
+    if not platform.IS_WIN:  # 苹果芯片没有 AVX2，也用不上（Mac 只有 Metal 运行库）
+        return True
     try:
         return bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(PF_AVX2))
     except (AttributeError, OSError):
@@ -70,7 +73,9 @@ def has_avx2():
 
 
 def order(gpu, avx2):
-    """自动模式下依次尝试的运行库（不管装没装）。最后总有 CPU，CPU Legacy 兜底。"""
+    """自动模式下依次尝试的运行库（不管装没装）。最后总有 CPU，CPU Legacy 兜底。Mac 上只有 Metal。"""
+    if platform.IS_MAC:
+        return list(models.RUNTIMES)
     keys = []
     if gpu:
         major = driver_major(gpu)
@@ -95,12 +100,12 @@ def diagnose(path):
     try:
         stamp = (str(path), path.stat().st_mtime)
     except OSError:
-        return {"devices": [], "crash": "找不到 crispasr.exe", "gpu_error": None}
+        return {"devices": [], "crash": f"找不到 {platform.EXE}", "gpu_error": None}
     with _lock:
         if stamp in _diag:
             return _diag[stamp]
     try:
-        r = subprocess.run([str(path), "--diagnostics"], capture_output=True, timeout=60, cwd=path.parent, creationflags=NO_WINDOW)
+        r = subprocess.run([str(path), "--diagnostics"], capture_output=True, timeout=60, cwd=path.parent, **platform.SUBPROCESS_KW)
         text = (r.stdout + r.stderr).decode("utf-8", "replace")
         devices = [{"name": m[0], "desc": m[1].strip(), "free": int(m[2]), "total": int(m[3])} for m in DEVICE.findall(text)]
         crash = (crash_reason(r.returncode) or f"诊断时退出（{r.returncode}）") if r.returncode else None

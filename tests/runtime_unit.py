@@ -7,7 +7,15 @@ from pathlib import Path
 os.environ["CAPTIONJURY_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core import runtime  # noqa: E402
+from core import models, platform, runtime  # noqa: E402
+
+# Mac 上只有 Metal 一个运行库
+if platform.IS_MAC:
+    assert list(models.RUNTIMES) == ["metal"] and runtime.order(None, True) == ["metal"]
+    assert runtime.exe({"runtime_metal": "/x"}, "metal") == Path("/x/crispasr")
+# 下面测 Windows 的候选和回退逻辑，在哪个系统上都按 Windows 的运行库表跑
+models.RUNTIMES = models.WIN_RUNTIMES
+platform.IS_MAC = False
 
 # ---------- 候选顺序：驱动版本只用来筛选 ----------
 assert runtime.order({"name": "RTX 3060", "driver": "621.01"}, True) == ["cuda", "cuda12", "vulkan", "cpu", "cpu_legacy"]

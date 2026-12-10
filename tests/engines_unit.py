@@ -9,7 +9,9 @@ os.environ["CAPTIONJURY_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.stdout.reconfigure(encoding="utf-8")
 
-from core import engines, store, translate, usage  # noqa: E402
+from core import engines, platform, store, translate, usage  # noqa: E402
+
+platform.memory_secrets()  # Mac 上不碰真的钥匙串（Windows 照旧用 DPAPI 文件）
 
 # 旧设置（只有一个接口、复制给 Agent）读进来：变成接口列表的第一个，校对仍是 Agent
 store.CONFIG.write_text(json.dumps({"proof_mode": "agent", "proof_provider": "moonshot", "proof_url": "https://api.moonshot.cn/v1",
@@ -20,12 +22,16 @@ assert c["proof_engine"] == "agent" and c["proof_mode"] == "agent"
 
 # 旧版的自定义地址接口：密钥原来在 keys\custom.key，升级后复制成 a1 的（Codex 审查 P2）
 (store.HOME / "keys").mkdir(parents=True, exist_ok=True)
-(store.HOME / "keys" / "custom.key").write_bytes(b"blob")
+if platform.IS_WIN:
+    (store.HOME / "keys" / "custom.key").write_bytes(b"blob")
+else:  # Mac：密钥在钥匙串里（测试换成内存），文件里只有占位
+    platform.save_secret(store.HOME / "keys" / "custom.key", "blob")
 store.CONFIG.write_text(json.dumps({"proof_mode": "api", "proof_provider": "custom", "proof_url": "https://llm.example.com/v1",
                                     "proof_model": "m"}), encoding="utf-8")
 c = store.load_config()
 assert c["apis"][0]["provider"] == "custom" and c["proof_key"] == "customa1", c
-assert store.has_key() and (store.HOME / "keys" / "customa1.key").read_bytes() == b"blob"
+assert store.has_key()
+assert (store.HOME / "keys" / "customa1.key").read_bytes() == b"blob" if platform.IS_WIN else store.get_key() == "blob"
 store.CONFIG.write_text(json.dumps({"proof_mode": "agent", "proof_provider": "moonshot", "proof_url": "https://api.moonshot.cn/v1",
                                     "proof_model": "kimi-k2"}), encoding="utf-8")
 

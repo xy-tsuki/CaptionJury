@@ -1,7 +1,8 @@
 pywebview
 httpx
-pywin32
+pywin32; sys_platform == "win32"
+keyring; sys_platform == "darwin"
 jieba==0.42.1
 tinysegmenter==0.4
-PyAudioWPatch
+PyAudioWPatch; sys_platform == "win32"
 sherpa-onnx==2.0.3
