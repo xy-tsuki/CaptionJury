@@ -19,10 +19,10 @@ SUBPROCESS_KW = {"creationflags": 0x08000000} if IS_WIN else {}
 EXE = "crispasr.exe" if IS_WIN else "crispasr"
 
 
-def data_home():
+def data_home(real=False):
     """数据目录：Windows 是 %LOCALAPPDATA%\\CaptionJury，Mac 是 ~/Library/Application Support/CaptionJury。
-    设了 CAPTIONJURY_HOME 时用它（测试用）。"""
-    if os.environ.get("CAPTIONJURY_HOME"):
+    设了 CAPTIONJURY_HOME 时用它（测试用）；real=True 时不管它，返回本机真实的数据目录。"""
+    if os.environ.get("CAPTIONJURY_HOME") and not real:
         return Path(os.environ["CAPTIONJURY_HOME"])
     if IS_WIN:
         return Path(os.environ["LOCALAPPDATA"]) / "CaptionJury"

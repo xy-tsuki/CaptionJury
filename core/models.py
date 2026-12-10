@@ -4,7 +4,7 @@
 每个文件都记了 Hugging Face 仓库、大小和 SHA-256，从任何来源下载都能校验。
 """
 import math
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from . import platform
 
@@ -148,7 +148,9 @@ for _r in RUNTIMES.values():
 
 def default_paths(models_dir):
     """每个模型文件的配置键 -> 默认路径。"""
-    return {key: str(models_dir / f["path"]) for m in MODELS.values() for key, f in m["files"].items()}
+    # 清单里的路径按 Windows 写法（反斜杠），拆开再拼，Mac 上才是子文件夹而不是带反斜杠的文件名
+    return {key: str(Path(models_dir).joinpath(*PureWindowsPath(f["path"]).parts))
+            for m in MODELS.values() for key, f in m["files"].items()}
 
 
 def installed(cfg, name):
@@ -163,7 +165,7 @@ def urls(f, source):
     """从某个来源下载一个文件要用的 URL，按顺序排列（只有 GitHub 分卷时才有多个）。"""
     if "url" in f:  # 运行库：官方地址，或者加速镜像前缀加官方地址
         return [f["url"]] if source == "official" else [GH_PROXIES[source] + f["url"]]
-    name = Path(f["path"]).name
+    name = PureWindowsPath(f["path"]).name
     if source == "hf":
         return [f"https://huggingface.co/{f['repo']}/resolve/main/{name}"]
     if source == "mirror":
