@@ -165,6 +165,11 @@ rt.clear(); rt.update(real_rt)
 # 8. 运行库的加速镜像：地址是镜像前缀加官方地址；选了镜像先试它，其余来源依次排在后面
 f = models.RUNTIMES[RK]["file"]
 assert models.urls(f, "official") == [f["url"]]
+# 上游原地换过文件的模型固定到提交号（Qwen 0.6B，2026-12-08）；其他照旧用 main
+q06 = models.MODELS["qwen06"]["files"]["qwen06_model"]
+assert models_urls(q06, "hf") == ["https://huggingface.co/cstr/qwen3-asr-0.6b-GGUF/resolve/58bd3202f835f46b24b17142cb503b0860c737a5/qwen3-asr-0.6b-q4_k.gguf"]
+assert "/resolve/58bd3202" in models_urls(q06, "mirror")[0]
+assert "/resolve/main/" in models_urls(models.MODELS["qwen"]["files"]["qwen_model"], "hf")[0]
 assert models.urls(f, "ghfast") == ["https://ghfast.top/" + f["url"]]
 import threading
 hold = threading.Event()

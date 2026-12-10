@@ -214,5 +214,5 @@
   - 小内存 Mac 的默认备用模型是云端 Gemini（中日都行，一个密钥），不在本机跑第二个大模型。
   - Qwen 的功能都留着，16 GB 以上的 Mac（比如 M5 Pro 的 MacBook Pro）照常推荐 Qwen 1.7B。
   - 显存不足时 crispasr 不退出的问题：stderr 里出现 `kIOGPUCommandBufferCallbackErrorOutOfMemory` 或 `backend is in error state` 就杀掉进程、按“显存不足”处理（`runtime.FATAL`），不再把乱码当结果。
-- 另外发现：Qwen3-ASR 0.6B 的上游仓库 2026-12-08 重新量化了 q4_k（现在 669367968 字节），和程序里记的大小、SHA-256 对不上，从程序里下载会失败（Windows 的 v0.3.1 也一样）。这次是按旧提交 `58bd3202` 的地址手动下载的，还没修。
+- 另外发现：Qwen3-ASR 0.6B 的上游仓库 2026-12-08 重新量化了 q4_k（现在 669367968 字节），和程序里记的大小、SHA-256 对不上，从程序里下载会失败（Windows 的 v0.3.1 也一样）。已修：`models._f` 加了 `rev`，0.6B 的下载地址固定到旧提交 `58bd3202`（Hugging Face 和 hf-mirror 都验证过返回旧文件）。
 - 什么时候重新考虑：拿到 16 GB 的 Mac 实测 Qwen 1.7B 的速度和内存；或者 CrispASR 的 Metal 版内存占用明显下降。
