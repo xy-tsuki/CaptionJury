@@ -517,7 +517,7 @@ def word_times(job):
                 w["est"] = True
             ws.append(w)
         row = {"id": s["id"], "start": round(a, 2), "end": round(b, 2), "text": text, "words": ws}
-        if s.get("speaker") is not None:
+        if s.get("speaker"):  # 没开说话人区分时是空的，不写
             row["speaker"] = s["speaker"]
         out.append(row)
     return json.dumps({"source": job.get("name") or Path(job["source"]).name, "duration": job.get("duration"),

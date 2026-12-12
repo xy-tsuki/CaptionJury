@@ -186,6 +186,7 @@ class Queue:
         self.holds = set()  # 计时停住的原因：用户点了暂停（pause）、等用户粘贴 Agent 的回复（agent）
         self.agent_prompt = None  # 正在等用户粘贴时，交给 Agent 的提示词
         self.agent_box = queue.Queue()  # 用户粘贴的回复（已解析的 JSON 和原文），None 表示跳过
+        self.sv_box = None  # 和 Qwen 同时跑的 SenseVoice 对照（_side_sensevoice）的结果和停止标记
         self.handoff = False  # 命令行跑的：Agent 校对按批交接（core/handoff.py），不等粘贴
         self.owner = "桌面端转写"  # 拿着显卡锁时写给另一边看的说明
 
@@ -283,6 +284,8 @@ class Queue:
             self.state["error"] = str(e)
             self._interrupted("failed", str(e))
         finally:
+            if self.sv_box is not None:  # 主线程出错退出时，后台的 SenseVoice 对照也停下，不白占 CPU
+                self.sv_box["stop"] = True
             self.proc = None
             self.state["running"] = False
             store.GPU.release()
@@ -397,6 +400,8 @@ class Queue:
         # "auto" made Qwen translate some Japanese into English; "zh" keeps both languages as spoken.
         asr_lang = {"zh": "zh", "ja": "ja", "mix": "zh"}[lang]
         turns = self._moss(cfg, d, slices, asr_lang, job) if diarize else None
+        # SenseVoice 对照用 CPU，Qwen 用显卡：按语音检测的段先在后台线程里识别，和 Qwen 同时跑，断句后再按时间分给各句组
+        sv_side = self._side_sensevoice(cfg, d) if compare and "sensevoice" in serves else None
         qwen, words = self._asr(cfg, "qwen", d, slices, asr_lang, context=_hint(deepseek.glossary(cfg)))
         who = speakers.resolve(qwen, *turns) if turns else None
         segs = sentences.build(sentences.stitch(slices, qwen, words, who), lang)
@@ -439,8 +444,17 @@ class Queue:
                     continue
                 if models.MODELS[name].get("cloud"):
                     continue
-                if name == "sensevoice":  # 在本进程里跑，不走 crispasr
-                    res, _ = self._sensevoice(cfg, d, gslices, list(range(len(gslices))), None, lane="sensevoice")
+                if name == "sensevoice":  # 和 Qwen 同时跑完了（_side_sensevoice），这里按时间分给句组
+                    th, box = sv_side
+                    th.join()
+                    if isinstance(box.get("error"), Cancelled):
+                        raise box["error"]
+                    if "error" in box:  # 对照模型出错不让整个任务失败
+                        job["warnings"].append(f"SenseVoice 对照失败：{str(box['error'])[:160]}")
+                        self.tracker.finish(name, "失败", learn=False)
+                        continue
+                    allw = [w for ws in box["words"].values() for w in ws]
+                    res = {i: sensevoice.text_between(allw, a, b) for i, (a, b, _) in enumerate(gslices)}
                 else:
                     res, _ = self._asr(cfg, name, d, gslices, langs[0] if len(langs) == 1 else "auto")
                 for i, g in enumerate(gs):
@@ -757,7 +771,23 @@ class Queue:
         self.tracker.finish(key)
         return texts, words
 
-    def _sensevoice(self, cfg, d, slices, idx, lang, lane="qwen"):
+    def _side_sensevoice(self, cfg, d):
+        """在后台线程里用 SenseVoice 识别语音检测切出的每一段（纯 CPU），返回 (线程, 结果)；结果里是 words（按段编号的
+        逐词时间）或 error。取消时 _check 在线程里抛 Cancelled，也放进 error，由主线程再抛。"""
+        slices = [(s["t0_cs"] / 100, s["t1_cs"] / 100, s) for s in self.vad_raw]
+        box = self.sv_box = {}
+
+        def run():
+            try:
+                box["texts"], box["words"] = self._sensevoice(cfg, d, slices, list(range(len(slices))), None,
+                                                              lane="sensevoice", box=box)
+            except BaseException as e:  # noqa: BLE001  取消（Cancelled）也要带回主线程
+                box["error"] = e
+        th = threading.Thread(target=run, daemon=True)
+        th.start()
+        return th, box
+
+    def _sensevoice(self, cfg, d, slices, idx, lang, lane="qwen", box=None):
         """SenseVoiceSmall 在本进程里逐块识别，返回值和 _asr 一样（文字、逐词时间，按块编号）。
 
         lane 是进度条上的哪一栏：轻量模式没有显卡时它当主模型（qwen），多模型对照时当备用模型（sensevoice）。"""
@@ -771,15 +801,18 @@ class Queue:
         texts, words = {}, {}
         for n, i in enumerate(idx):
             self._check()
+            if box is not None and box.get("stop"):
+                raise Cancelled()
             a, b = slices[i][0], slices[i][1]
             text, w = rec.transcribe(sensevoice.piece(data, a, b), a, b)
             if text:
                 texts[i], words[i] = text, w
             done += lengths[n]
             t.set(lane, 1 + 98 * done / total)
-        cur = self.state["current"]
-        cur["stream_name"] = "SenseVoiceSmall"
-        cur["stream"] = [{"t": slices[i][0], "text": texts[i]} for i in sorted(texts)[-6:]]
+        if lane == "qwen":  # 当对照时和 Qwen 同时跑，进度页的文字流留给 Qwen
+            cur = self.state["current"]
+            cur["stream_name"] = "SenseVoiceSmall"
+            cur["stream"] = [{"t": slices[i][0], "text": texts[i]} for i in sorted(texts)[-6:]]
         t.finish(lane)
         return texts, words
 

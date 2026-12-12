@@ -48,6 +48,12 @@ def tidy(tokens, stamps, start, end):
     return text, words
 
 
+def text_between(words, a, b):
+    """逐词时间里中点落在 [a, b) 秒的词拼成文字。SenseVoice 当对照模型时按语音检测的段识别，再按 Qwen 的句组分。"""
+    picked = sorted((w for w in words if a <= (w["t0"] + w["t1"]) / 200 < b), key=lambda w: w["t0"])
+    return CJK_GAP.sub("", "".join(w["text"] for w in picked)).strip()
+
+
 class Recognizer:
     def __init__(self, model, tokens, threads=4, lang="auto"):
         import sherpa_onnx

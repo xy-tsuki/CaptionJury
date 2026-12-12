@@ -40,4 +40,12 @@ sensevoice.available = real
 for m in models.MODELS.values():
     for f in m.get("files", {}).values():
         assert all(ord(c) >= 32 for c in f["path"]), repr(f["path"])
+# 当对照模型时：按语音检测的段识别，再按句组的时间范围分（词的中点落在哪段就归哪段，不重复）
+ws = [{"text": "你好", "t0": 100, "t1": 150}, {"text": "世界", "t0": 150, "t1": 210},
+      {"text": " hello", "t0": 300, "t1": 340}, {"text": " world", "t0": 340, "t1": 390}]
+assert sensevoice.text_between(ws, 1.0, 1.8) == "你好"  # 世界 的中点 1.8 秒：不在 [1.0, 1.8) 里
+assert sensevoice.text_between(ws, 1.0, 1.81) == "你好世界"
+assert sensevoice.text_between(ws, 1.0, 1.79) == "你好"
+assert sensevoice.text_between(ws, 2.5, 5) == "hello world"
+assert sensevoice.text_between(ws, 5, 6) == ""
 print("sensevoice_unit: 全部通过")
