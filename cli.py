@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import time
+import traceback
 from pathlib import Path
 
 from core import deepseek, engines, handoff, lines, models, pipeline, platform, relisten, sentences, store, subtitles, translate
@@ -50,11 +51,16 @@ def _ids(text):
         part = part.strip()
         if not part:
             continue
-        if "-" in part:
-            a, b = part.split("-", 1)
-            got += list(range(int(a), int(b) + 1))
-        else:
-            got.append(int(part))
+        try:
+            if "-" in part:
+                a, b = (int(x) for x in part.split("-", 1))
+            else:
+                a = b = int(part)
+        except ValueError:
+            raise Fail(f"编号写法不对：{part}（应该像 3、3-5、3,4,7）") from None
+        if a > b:
+            raise Fail(f"编号范围写反了：{part}，应该写成 {b}-{a}")
+        got += list(range(a, b + 1))
     return got
 
 
@@ -66,6 +72,21 @@ def _job(jid):
 
 def _dir(jid):
     return store.JOBS / jid
+
+
+def _beat(jid, **extra):
+    """写进度文件：带进程号和时间。status 靠它判断后台进程还在不在（store.job_state）。"""
+    try:
+        (_dir(jid) / PROGRESS).write_text(json.dumps({"pid": os.getpid(), "updated": time.time(), "pct": 0, **extra},
+                                                     ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _queue_job(j):
+    """把任务记成排队，等后台进程来跑。queued_at：后台进程一直没起来时，store.job_state 过一会儿算它中断。"""
+    j.update(state="queued", error="", queued_at=time.time())
+    store.save_job(j)
 
 
 def _progress(jid):
@@ -227,7 +248,7 @@ def cmd_submit(a):
     jobs = []
     for p in files:
         jid, _ = store.new_job_dir()
-        job = {"id": jid, "source": str(p), "name": p.name, "created": time.time(), "state": "queued", "cli": True,
+        job = {"id": jid, "source": str(p), "name": p.name, "created": time.time(), "state": "queued", "queued_at": time.time(), "cli": True,
                "lang": a.lang, "opt": opt, "compare": compare, "duration": 0, "segments": [], "warnings": [], "speakers": {},
                "params": {"lang": a.lang, "opt": opt, "formats": formats, "diarize": bool(a.diarize), "compare": compare,
                           "terms": terms, "rest": [], "light": light, "opts": opts}}
@@ -242,8 +263,10 @@ def cmd_submit(a):
                 "next": f"python cli.py wait {' '.join(jobs)}"})
 
 
-def _run_one(jid, quiet=True):
-    """在本进程里跑一个任务（沿用任务目录里跑完的步骤），一直到做完、出错、取消或停在等 Agent。"""
+def _run_one(jid, quiet=True, beat=lambda: None):
+    """在本进程里跑一个任务（沿用任务目录里跑完的步骤），一直到做完、出错、取消或停在等 Agent。
+
+    beat 每秒调一次：给排在后面的任务刷新进度文件，好让它们不被当成中断。"""
     job = store.load_job(jid)
     p = job["params"]
     q = pipeline.Queue()
@@ -276,6 +299,7 @@ def _run_one(jid, quiet=True):
         if not quiet:
             sys.stderr.write(f"\r{job['name']}  {data['pct']:5.1f}%   ")
             sys.stderr.flush()
+        beat()
         q.thread.join(1.0)
     if not quiet:
         sys.stderr.write("\n")
@@ -293,19 +317,22 @@ def _work(ids, quiet=True):
     def all_cancelled():
         return all((_dir(j) / CANCEL).exists() or store.load_job(j).get("state") not in ("queued", "running") for j in ids)
 
-    for jid in ids:  # 等锁期间也写进度，status 能看出它还活着
-        (_dir(jid) / PROGRESS).write_text(json.dumps({"pid": os.getpid(), "updated": time.time(), "pct": 0, "waiting_gpu": True}),
-                                          encoding="utf-8")
-    if not store.GPU.acquire("命令行转写", wait=True, stop=all_cancelled):
+    def waiting_gpu():  # 等锁期间每秒刷新进度文件，status 能看出它还活着
+        for jid in ids:
+            _beat(jid, waiting_gpu=True)
+        return all_cancelled()
+
+    if not store.GPU.acquire("命令行转写", wait=True, stop=waiting_gpu):
         _cancel_queued(ids)
         return
     try:
-        for jid in ids:
+        for n, jid in enumerate(ids):
             j = store.load_job(jid)
             if (_dir(jid) / CANCEL).exists() or j.get("state") not in ("queued", "running"):
                 _cancel_queued([jid])
                 continue
-            _run_one(jid, quiet)
+            later = ids[n + 1:]
+            _run_one(jid, quiet, beat=lambda later=later: [_beat(x, waiting_job=jid) for x in later])
     finally:
         store.GPU.release()
 
@@ -360,10 +387,14 @@ def cmd_wait(a):
 
 
 def cmd_cancel(a):
-    done = []
+    done, skipped = [], []
     for jid in a.ids:
         j = _job(jid)
         st = _state(j)
+        if st in ("done", "failed", "stopped"):
+            skipped.append({"id": jid, "state": st, "why": {"done": "已经做完", "failed": "已经出错停下",
+                                                            "stopped": "已经停下，可以 resume"}[st]})
+            continue
         if st == "queued":
             j.update(state="stopped", error="")
             store.save_job(j)
@@ -375,7 +406,7 @@ def cmd_cancel(a):
             j.update(state="stopped", error="")
             store.save_job(j)
         done.append({"id": jid, "was": st})
-    return out({"ok": True, "cancelled": done})
+    return out({"ok": True, "cancelled": done, "skipped": skipped})
 
 
 def cmd_resume(a):
@@ -396,8 +427,8 @@ def cmd_resume(a):
         opts = dict(p.get("opts") or {})
         opts["cli"] = True
         p["opts"] = opts
-        j.update(state="queued", error="", cli=True)
-        store.save_job(j)
+        j["cli"] = True
+        _queue_job(j)
         todo.append(jid)
     if a.wait:
         _work(todo, quiet=False)
@@ -495,7 +526,10 @@ def cmd_proof_submit(a):
     if _state(job) != "waiting":
         raise Fail("这个任务现在不等 Agent 的回答")
     if a.file and a.file != "-":
-        text = Path(a.file).read_text(encoding="utf-8-sig")
+        try:
+            text = Path(a.file).read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as e:
+            raise Fail(f"读不了回复文件 {a.file}：{getattr(e, 'strerror', None) or e}")
     else:
         text = sys.stdin.buffer.read().decode("utf-8-sig")
     d = _dir(a.id)
@@ -512,9 +546,7 @@ def cmd_proof_submit(a):
         res["next"] = f"python cli.py proof-next {a.id}" if left else f"python cli.py resume {a.id}"
         return out(res, EXIT["waiting"])
     # 都交齐了：接着跑（沿用已经跑完的识别，用交回的结果校对）
-    job = store.load_job(a.id)
-    job.update(state="queued", error="")
-    store.save_job(job)
+    _queue_job(store.load_job(a.id))
     if a.wait:
         _work([a.id], quiet=False)
         return _report([a.id])
@@ -534,14 +566,16 @@ def cmd_relisten(a):
     except ValueError as e:
         raise Fail(str(e))
     name = a.model or "qwen"
-    if not store.GPU.acquire("命令行重听", wait=a.wait_gpu):
-        raise Fail(f"{store.GPU.other() or '另一个程序'}正在用显卡，结束后再重听（加 --wait-gpu 排队等）")
+    gpu = name in relisten.LOCAL and name != "sensevoice"  # 云端和 SenseVoice（纯 CPU）不占显卡，和桌面端一样
+    if gpu and not store.GPU.acquire("命令行重听", wait=a.wait_gpu):
+        raise Fail(f"{store.GPU.other() or '另一个程序'}正在用显卡，结束后再重听（加 --wait-gpu 排队等，或者用云端模型）")
     try:
         got = relisten.Runner().run(cfg, job, name, rng["a"], rng["b"], a.pad)
     except (ValueError, RuntimeError) as e:
         raise Fail(str(e))
     finally:
-        store.GPU.release()
+        if gpu:
+            store.GPU.release()
     job = store.load_job(a.id)  # 识别期间桌面端可能改过
     cand = relisten.add(job, rng, name, got)
     res = {"ok": True, "id": a.id, "candidate": relisten.view(job, cand)}
@@ -737,6 +771,9 @@ def main(argv=None):
         return out({"ok": False, "error": str(e)}, EXIT["error"])
     except KeyboardInterrupt:
         return out({"ok": False, "error": "已中断"}, EXIT["stopped"])
+    except Exception as e:  # 没预料到的错：照样只输出一个 JSON，详细的报错写到标准错误
+        traceback.print_exc()
+        return out({"ok": False, "error": f"程序出错：{type(e).__name__}: {e}"[:500]}, EXIT["error"])
 
 
 if __name__ == "__main__":

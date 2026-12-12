@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -89,7 +90,7 @@ dead = make("running")
 code, r = run("status", dead)
 assert r["jobs"][0]["state"] == "stopped" and code == cli.EXIT["stopped"]
 alive = make("running")
-(store.JOBS / alive / cli.PROGRESS).write_text(json.dumps({"pid": os.getpid(), "pct": 42.0}), encoding="utf-8")
+(store.JOBS / alive / cli.PROGRESS).write_text(json.dumps({"pid": os.getpid(), "pct": 42.0, "updated": time.time()}), encoding="utf-8")
 code, r = run("wait", alive, "--timeout", 0.1)
 assert code == cli.EXIT["running"] and r["jobs"][0]["progress"]["pct"] == 42.0
 code, r = run("cancel", alive)
@@ -99,6 +100,30 @@ code, r = run("cancel", q)
 assert store.load_job(q)["state"] == "stopped"
 code, r = run("resume", jid)
 assert code == 1 and "做完" in r["error"]
+code, r = run("cancel", jid)  # 做完的不算取消
+assert code == 0 and r["cancelled"] == [] and r["skipped"][0]["state"] == "done"
+
+# 进程号还在、但很久没写进度（进程号被别的程序重新用了）：算中断
+stale = make("running")
+(store.JOBS / stale / cli.PROGRESS).write_text(json.dumps({"pid": os.getpid(), "updated": time.time() - store.CLI_STALE - 5}),
+                                               encoding="utf-8")
+assert store.job_state(store.load_job(stale)) == "stopped"
+# 排队很久、后台进程一次进度都没写（没起来）：算中断；刚排上的不算
+never = make("queued", queued_at=time.time() - store.CLI_STALE - 5)
+assert store.job_state(store.load_job(never)) == "stopped"
+fresh = make("queued", queued_at=time.time())
+assert store.job_state(store.load_job(fresh)) == "queued"
+# running 又没有进度文件：桌面端「继续转写」在跑，照记的算
+desk = make("running")
+assert store.job_state(store.load_job(desk)) == "running"
+
+# 编号写错：照样是 JSON，不抛 Python 报错
+code, r = run("segments", jid, "--ids", "abc")
+assert code == 1 and "编号写法不对" in r["error"]
+code, r = run("segments", jid, "--ids", "3-1")
+assert code == 1 and "写反" in r["error"]
+code, r = run("proof-submit", jid, "--file", tmp / "没有.json")
+assert code == 1 and r["ok"] is False
 
 # ---------- Agent 交接：取材料、交回 ----------
 w = make("waiting")
@@ -146,6 +171,21 @@ code, r = run("relisten", jid, "--ids", "1,3")
 assert code == 1 and "相邻" in r["error"]
 code, r = run("relisten", jid, "--ids", "1", "--model", "nope")
 assert code == 1 and "没有" in r["error"]
+
+# 云端和 SenseVoice 重听不拿显卡锁（桌面端在转写时也能用）；本机显卡模型才拿
+calls = []
+real_acquire, real_run = store.GPU.acquire, relisten.Runner.run
+store.GPU.acquire = lambda *a, **k: calls.append("gpu") or False  # 假装显卡被别人占着
+relisten.Runner.run = lambda self, cfg, job, name, a, b, pad=1.0: {"text": "大家好呀。", "ct": [], "pad": 0, "lang": "zh"}
+try:
+    for name in ("grok", "sensevoice"):
+        code, r = run("relisten", jid, "--ids", "1", "--model", name)
+        assert code == 0 and r["candidate"]["text"] == "大家好呀。", r
+    assert calls == []
+    code, r = run("relisten", jid, "--ids", "1", "--model", "qwen")
+    assert code == 1 and calls == ["gpu"] and "显卡" in r["error"]
+finally:
+    store.GPU.acquire, relisten.Runner.run = real_acquire, real_run
 
 # ---------- 逐字时间码（WORDS）和 --backups ----------
 from core import models, subtitles  # noqa: E402

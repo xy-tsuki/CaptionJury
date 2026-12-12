@@ -359,6 +359,10 @@ class Api:
             return {"error": "这个任务不能接着跑（旧版本建的或已经做完），可以点「重新转写」"}
         if not Path(job["source"]).is_file():
             return {"error": f"找不到源文件：{job['source']}"}
+        if job.get("cli") and store.job_state(job) in ("queued", "running"):
+            return {"error": "命令行正在跑这个任务，先在命令行里 cancel"}
+        # 命令行后台进程留下的进度文件：桌面端接着跑时不用它判断状态（见 store.job_state）
+        (store.JOBS / jid / "progress.json").unlink(missing_ok=True)
         cfg = store.load_config()
         opts = p.get("opts") or {}  # 命令行提交时的选项：字幕布局、输出文件夹、校对方式
         if opts.get("proof"):

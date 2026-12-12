@@ -348,6 +348,9 @@ def rename_source(jid):
     return str(dst)
 
 
+CLI_STALE = 120  # 秒：命令行后台进程这么久没写进度文件，就当它不在了
+
+
 def job_state(j):
     """任务现在的状态：queued 排队、running 在跑、waiting 等 Agent 交回校对结果、done、stopped、failed。
 
@@ -356,11 +359,16 @@ def job_state(j):
     st = j.get("state", "done" if "written" in j else "failed")
     if st in ("queued", "running") and j.get("cli"):
         try:
-            pid = json.loads((JOBS / j["id"] / "progress.json").read_text(encoding="utf-8")).get("pid")
-        except (OSError, ValueError, AttributeError):
-            pid = None
-        if pid and not platform.pid_alive(pid):
-            return "stopped"
+            p = json.loads((JOBS / j["id"] / "progress.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            p = None
+        if isinstance(p, dict) and p.get("pid"):
+            # 后台进程每秒写一次；进程不在了，或者很久没写（进程号被别的程序重新用了）都算中断
+            if not platform.pid_alive(p["pid"]) or time.time() - (p.get("updated") or 0) > CLI_STALE:
+                return "stopped"
+        elif st == "queued" and j.get("queued_at") and time.time() - j["queued_at"] > CLI_STALE:
+            return "stopped"  # 排了这么久，后台进程一次进度都没写：没起来
+        # running 又没有进度文件：桌面端在跑（历史页「继续转写」），照它记的算
     return st
 
 
