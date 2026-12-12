@@ -31,17 +31,16 @@ jobs:
           if ("v$v" -ne "${{ github.ref_name }}") { throw "tag ${{ github.ref_name }} 和 core/version.py 里的 $v 不一致" }
 
       - name: 单元测试
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
         run: |
           pip install -r requirements.txt
-          python tests/speakers_unit.py
-          python tests/deepseek_unit.py
-          python tests/backups_unit.py
-          python tests/download_unit.py
-          python tests/extras_unit.py
-          python tests/align_unit.py
-          python tests/runtime_unit.py
-          python tests/resume_unit.py
-          python tests/migrate_unit.py
+          # 和 ci.yml 一样跑 tests/ 下全部 *_unit.py
+          foreach ($t in Get-ChildItem tests/*_unit.py | Sort-Object Name) {
+            python $t.FullName
+            if ($LASTEXITCODE -ne 0) { throw "$($t.Name) 失败" }
+          }
 
       - name: 准备 Inno Setup 6.5 以上
         shell: pwsh

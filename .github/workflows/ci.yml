@@ -4,10 +4,17 @@ on:
     branches: [main, dev]
   pull_request:
 
+# 同一个分支或 PR 推了新提交，就取消还在跑的旧检查
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
-    # DPAPI (pywin32) and WebView2 are Windows-only
+    # DPAPI（pywin32）、WASAPI 录音和 WebView2 都只有 Windows 有
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"  # 测试会打印中文，Runner 的控制台默认不是 UTF-8
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -15,11 +22,28 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: pip install -r requirements.txt
-      - run: python -m compileall -q app.py core tests
-      # Unit tests only: they need no models, GPU or network
-      - run: python tests/speakers_unit.py
-      - run: python tests/deepseek_unit.py
-      - run: python tests/backups_unit.py
-      - run: python tests/download_unit.py
-      - run: python tests/migrate_unit.py
-      - run: python tests/sensevoice_unit.py
+
+      - name: Python 语法检查
+        run: python -m compileall -q app.py core tests
+
+      - name: 前端脚本语法检查
+        shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem ui/*.js) {
+            node --check $f.FullName
+            if ($LASTEXITCODE -ne 0) { throw "$($f.Name) 语法错误" }
+          }
+
+      # 只跑单元测试：不需要模型、显卡和网络。tests/ 下新加的 *_unit.py 会自动跑到
+      - name: 单元测试
+        shell: pwsh
+        run: |
+          $failed = @()
+          foreach ($t in Get-ChildItem tests/*_unit.py | Sort-Object Name) {
+            Write-Host "::group::$($t.Name)"
+            python $t.FullName
+            $code = $LASTEXITCODE
+            Write-Host "::endgroup::"
+            if ($code -ne 0) { $failed += $t.Name; Write-Host "::error::$($t.Name) 失败（退出码 $code）" }
+          }
+          if ($failed.Count) { throw "失败的测试：$($failed -join '、')" }
