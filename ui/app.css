@@ -267,6 +267,30 @@ mark:empty{display:none}
 .final>span{font-size:12px;color:var(--fg2)}
 .final textarea{resize:none;font-size:15px}
 .tim-acts{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;align-items:center}
+/* 局部重听（issue #24） */
+.rl{margin-top:12px;padding-top:10px;border-top:1px dashed var(--line2);display:flex;flex-direction:column;gap:8px}
+.rl:empty{display:none}
+.rl-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--fg2)}
+.rl-h>span:first-child{display:inline-flex;align-items:center;gap:5px;font-weight:500;color:var(--fg)}
+.rl-w{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+.rl-w .pick{height:28px;font-size:12px}
+.rl-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--fg2)}
+.rl-row label{display:inline-flex;align-items:center;gap:6px}
+.rl-row .pick{height:28px;font-size:12px;max-width:220px}
+.rl-row .field{width:56px;height:28px;padding:0 6px;font-size:12px}
+.rl-row .btn{margin-left:auto}
+.rl-run{margin-left:auto;color:var(--fg3)}
+.rl-run+.btn{margin-left:0}
+.rl-list{display:flex;flex-direction:column;gap:8px}
+.rlc{border:1px solid var(--line);padding:8px 10px;display:flex;flex-direction:column;gap:4px;background:var(--panel)}
+.rlc.rl-applied{border-color:var(--fix)}
+.rlc.rl-kept{opacity:.7}
+.rlc-h{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--fg3);flex-wrap:wrap}
+.rlc-h b{color:var(--fg);font-weight:500}
+.rlc-h .chip{margin-left:auto}
+.rlc-t{display:grid;grid-template-columns:40px minmax(0,1fr);gap:8px;font-size:13.5px;line-height:1.6}
+.rlc-t .who{font-size:12px;color:var(--fg3)}
+.rlc-a{display:flex;gap:6px;justify-content:flex-end;margin-top:2px}
 .edit-acts{margin-top:6px}
 .edit-acts .danger{margin-left:auto}
 .tim-acts .dur{font-size:12px;color:var(--fg3);margin-right:auto}

@@ -19,7 +19,7 @@ from webview.dom import DOMEventHandler
 
 import queue
 
-from core import bench, cloud_asr, deepseek, download, engines, lines, live, live_ai, live_cloud, models, pipeline, platform, runtime, store, subtitles, translate, usage, winpos, words
+from core import bench, cloud_asr, deepseek, download, engines, lines, live, live_ai, live_cloud, models, pipeline, platform, relisten, runtime, store, subtitles, translate, usage, winpos, words
 from core.version import VERSION
 
 # 打包成 exe 后，界面文件在 PyInstaller 解出的目录（sys._MEIPASS）里
@@ -292,6 +292,8 @@ class Api:
         self._window = None
         self._downloads = download.Downloader(store.load_config, store.save_config)
         self._live = live.Session()
+        self._rl = {"running": False}  # 局部重听的状态（relisten_status 轮询）
+        self._rl_runner = None
         self._overlay = None
         self._ov_hwnd = None  # 悬浮窗的窗口句柄和物理像素矩形，关掉时矩形存进设置 live.overlay_rect
         self._ov_rect = None
@@ -358,12 +360,17 @@ class Api:
         if not Path(job["source"]).is_file():
             return {"error": f"找不到源文件：{job['source']}"}
         cfg = store.load_config()
-        if p["opt"] and cfg.get("proof_mode") != "agent" and not store.has_key():
+        opts = p.get("opts") or {}  # 命令行提交时的选项：字幕布局、输出文件夹、校对方式
+        if opts.get("proof"):
+            cfg["proof_engine"] = opts["proof"]
+            engines.apply_proof(cfg)
+        key = store.has_key(cfg.get("proof_key") or cfg.get("proof_provider"))
+        if p["opt"] and cfg.get("proof_mode") != "agent" and not key:
             return {"error": f"AI 精度优化需要 {deepseek.label(cfg)} 的密钥，请先在设置里保存"}
         files = [job["source"]] + [f for f in p.get("rest", []) if Path(f).is_file()]
         try:
             self._queue.start(files, p["lang"], p["opt"], p["formats"], p["diarize"], p["compare"], p["terms"], resume=jid,
-                              light=p.get("light", False))
+                              light=p.get("light", False), opts=opts)
         except RuntimeError as e:
             return {"error": str(e)}
         return {}
@@ -493,6 +500,9 @@ class Api:
         c = self._queue.state.get("current") or {}
         if self._queue.state["running"] and c.get("id") == jid:
             return {"error": "这个任务正在运行，结束后才能删除"}
+        j = store.load_job(jid)
+        if j.get("cli") and store.job_state(j) in ("queued", "running"):
+            return {"error": "命令行正在跑这个任务，先在命令行里 cancel"}
         store.delete_job(jid)
         return {}
 
@@ -545,6 +555,101 @@ class Api:
         translate.annotate(j["segments"])
         return {"cuts": {s["id"]: subtitles.breaks(s, n) for s in j["segments"]},
                 "stale": [s["id"] for s in j["segments"] if s.get("tr_stale")]}
+
+    # ---------- 局部重听（core/relisten.py，issue #24） ----------
+    def relisten_models(self):
+        """能用来重听的模型（本机装好的、填了密钥的云端），和默认前后多听几秒。"""
+        return {"models": relisten.choices(store.load_config()), "pad": relisten.PAD, "pad_max": relisten.PAD_MAX}
+
+    def relisten_start(self, jid, ids=None, a=None, b=None, model="qwen", pad=relisten.PAD):
+        """开始重听：ids 是相邻的几条字幕的编号，或者 a、b 是起止时间（秒）。在后台线程里跑，进度用 relisten_status 取。"""
+        if self._rl.get("running"):
+            return {"error": "正在重听，等这次结束再开始"}
+        cur = (self._queue.state.get("current") or {}).get("id")
+        if self._queue.state["running"] and cur == jid:
+            return {"error": "这个任务还在转写，跑完再重听"}
+        cfg = store.load_config()
+        job = store.load_job(jid)
+        try:
+            rng = relisten.plan(job, ids, a, b)
+        except ValueError as e:
+            return {"error": str(e)}
+        gpu = model in relisten.LOCAL and model != "sensevoice"  # 云端和 SenseVoice（纯 CPU）不占显卡
+        if gpu:
+            if self._queue.state["running"]:
+                return {"error": "正在转写别的文件，结束后再用本机模型重听（两边会抢显卡）；也可以选云端模型"}
+            if self._live.gpu_busy() or self._bench.state["running"]:
+                return {"error": "正在实时转写或测速，结束后再用本机模型重听；也可以选云端模型"}
+            if not store.GPU.acquire("桌面端重听"):
+                return {"error": f"{store.GPU.other() or '另一个程序'}正在用显卡，结束后再重听；也可以选云端模型"}
+        runner = self._rl_runner = relisten.Runner()
+        self._rl = {"running": True, "jid": jid, "range": rng, "model": model, "label": relisten.label(model), "error": None,
+                    "cand": None, "started": time.time()}
+
+        def work():
+            try:
+                got = runner.run(cfg, job, model, rng["a"], rng["b"], pad)
+                j = store.load_job(jid)  # 识别期间用户可能改过别的条目：读最新的再存
+                cand = relisten.add(j, rng, model, got)
+                store.save_job(j)
+                self._rl["cand"] = relisten.view(j, cand)
+            except relisten.Cancelled:
+                self._rl["error"] = None
+                self._rl["cancelled"] = True
+            except Exception as e:  # 显示在校对页；原稿不受影响
+                self._rl["error"] = str(e)[:300]
+            finally:
+                if gpu:
+                    store.GPU.release()
+                self._rl["running"] = False
+        threading.Thread(target=work, daemon=True).start()
+        return {"range": rng}
+
+    def relisten_status(self):
+        return dict(self._rl)
+
+    def relisten_cancel(self):
+        if self._rl_runner:
+            self._rl_runner.cancel()
+
+    def relisten_list(self, jid):
+        j = store.load_job(jid)
+        return [relisten.view(j, c) for c in j.get("relisten") or []]
+
+    def relisten_apply(self, jid, cid):
+        """采用一条重听结果：只改选中范围里的几条。返回值和 merge_segments 一样（撤销时 replace_segments 换回去）。"""
+        if self._tr.state.get("running"):
+            return {"error": "正在翻译，等翻完再采用"}
+        j = store.load_job(jid)
+        try:
+            r = relisten.apply(j, cid)
+        except ValueError as e:
+            return {"error": str(e)}
+        store.save_job(j)
+        segs = j["segments"]
+        return r | {"sel": segs[r["index"]]["id"] if r["index"] < len(segs) else None}
+
+    def relisten_discard(self, jid, cid, delete=False):
+        """保留原稿（这条候选标成不用）；delete 时从列表里删掉。"""
+        j = store.load_job(jid)
+        try:
+            (relisten.remove if delete else relisten.discard)(j, cid)
+        except ValueError as e:
+            return {"error": str(e)}
+        store.save_job(j)
+        return {}
+
+    def relisten_reopen(self, jid, cid):
+        """撤销采用后，把候选的状态改回「新」，可以再采用一次。"""
+        j = store.load_job(jid)
+        try:
+            c = relisten.find(j, cid)
+        except ValueError:
+            return {}
+        c["state"] = "new"
+        c.pop("applied", None)
+        store.save_job(j)
+        return {}
 
     # ---------- 翻译 ----------
     def translate_start(self, jid, target, only="new", ids=None, engine=None):

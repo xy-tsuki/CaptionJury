@@ -20,12 +20,13 @@ const I = {
   down: svg('<path d="M8 2.5V11M4.5 7.5L8 11l3.5-3.5M2.5 13.5h11"/>'),
   lock: svg('<rect x="3" y="7" width="10" height="6.5"/><path d="M5.2 7V5a2.8 2.8 0 015.6 0v2"/>'),
   undo: svg('<path d="M5.5 3L2.5 6l3 3M2.5 6h7a4 4 0 010 8H6"/>'),
+  ear: svg('<path d="M4.5 6.5a3.5 3.5 0 017 0c0 2.2-2.2 2.8-2.2 4.8a2 2 0 01-3.8.8M6.8 6.6a1.3 1.3 0 012.4.6"/>'),
   merge: svg('<path d="M2.5 3v3.5a1.5 1.5 0 001.5 1.5h8a1.5 1.5 0 011.5 1.5V13M2.5 13V9.5M13.5 3v3.5"/>'),
   split: svg('<path d="M8 2v12M3 5L1.5 8 3 11M13 5l1.5 3L13 11M1.5 8H6M10 8h4.5"/>'),
   tr: svg('<path d="M1.8 3.2h6.4M5 2v1.2M3.2 3.2c.5 2.2 1.8 3.7 3.8 4.6M6.8 3.2C6.3 5.6 4.6 7.2 2.2 8.2M8.6 14l2.6-6.4 2.6 6.4M9.6 11.8h3.2"/>'),
 };
 
-const S = { cfg: null, terms: '', tf: { topic: '', field: '', people: '', files: true }, files: [], lang: 'mix', mode: 'accurate', opt: true, compare: true, dia: false, formats: ['SRT', 'ASS'], status: null, job: null, sel: 1, flt: 'all', pollT: null, hq: '' };
+const S = { rl: { range: null, n: 1, model: '', pad: null, models: null, poll: null }, cfg: null, terms: '', tf: { topic: '', field: '', people: '', files: true }, files: [], lang: 'mix', mode: 'accurate', opt: true, compare: true, dia: false, formats: ['SRT', 'ASS'], status: null, job: null, sel: 1, flt: 'all', pollT: null, hq: '' };
 const api = () => window.pywebview.api;
 const FORMATS = ['SRT', 'ASS', 'VTT', 'TXT'];
 const LINE_KINDS = { wide: '横屏 · 每条≤18字（日语27字）', tall: '竖屏 · 每条≤12字（日语18字）', full: '不限字数', custom: '自定义字数' };
@@ -690,7 +691,7 @@ async function renderReview() {
     toast(n ? `替换了 ${n} 处` : '没有找到');
   };
   scrubber($('#ov'), (x) => x * total());
-  scrubber($('#wc'), (x) => windowStart() + x * SPAN);
+  scrubber($('#wc'), (x) => windowStart() + x * SPAN, frameRange);
   window.onresize = () => { if ($('#wc')) drawWave(); };
   bindExport($('.e-bar'));
   bindTrMenu();
@@ -866,7 +867,7 @@ async function trFinished(st) {
 }
 
 async function openJob(id) {
-  if (!S.job || S.job.id !== id) { S.undo = []; S.w0 = null; }  // 撤销只在同一个任务里有效
+  if (!S.job || S.job.id !== id) { S.undo = []; S.w0 = null; S.rl.range = null; }  // 撤销只在同一个任务里有效
   S.job = await api().job(id);
   if (!S.job.segments.some((s) => s.id === S.sel)) S.sel = S.job.segments[0]?.id ?? 1;
 }
@@ -1072,7 +1073,9 @@ function drawCmp() {
     <div class="final"><div class="final-h"><span>最终字幕</span><span class="fh-r"><span id="trupd"></span><button class="btn sm ghost" type="button" id="cutseg" title="在光标处把这一条拆成两条（这句话在这里断开）">${I.split}在光标处拆开</button></span></div><textarea class="field" id="final" rows="2" lang="${langAttr(s.lang)}" aria-label="最终字幕">${esc(s.text)}</textarea></div>
     <div id="cmptr"></div>
     <div class="tim-acts"><span class="dur mono" title="出入点在底部时间条上拖方块的左右边缘来改">${hms(s.a, true)} → ${hms(s.b, true)} · ${(s.b - s.a).toFixed(2)} 秒</span><button class="btn sm" type="button" id="playseg">${I.play}播放这一条</button>${s.status !== 'keep' ? '<button class="btn sm" type="button" id="ok" title="文字没问题，不用改">标为已确认</button>' : ''}</div>
-    <div class="tim-acts edit-acts"><button class="btn sm ghost" type="button" id="joinprev" ${first ? 'disabled' : ''} title="和上一条合成一条">${I.merge}并入上一条</button><button class="btn sm ghost" type="button" id="joinnext" ${last ? 'disabled' : ''} title="和下一条合成一条">${I.merge}和下一条合并</button><button class="btn sm ghost danger" type="button" id="del">${I.trash}删除这条</button></div>`;
+    <div class="tim-acts edit-acts"><button class="btn sm ghost" type="button" id="joinprev" ${first ? 'disabled' : ''} title="和上一条合成一条">${I.merge}并入上一条</button><button class="btn sm ghost" type="button" id="joinnext" ${last ? 'disabled' : ''} title="和下一条合成一条">${I.merge}和下一条合并</button><button class="btn sm ghost danger" type="button" id="del">${I.trash}删除这条</button></div>
+    <div class="rl" id="rl"></div>`;
+  drawRl(s);
   // 处理函数都用画面上的这一条 s，不用 current()：播放、点别的条目以后，保存时选中的可能已经换了
   $$('[data-adopt]').forEach((b) => { b.onclick = () => setText(b.dataset.adopt, s); });
   const fin = $('#final');
@@ -1100,6 +1103,135 @@ function drawCmp() {
     await api().rename_speaker(S.job.id, s.speaker, e.target.value);
     pushUndo(`说话人改名「${names[s.speaker] || ''}」`, () => restore(before, names), s.id);
     await reloadSpeakers();
+  };
+}
+
+/* ---------- 局部重听（issue #24）：选中几条相邻字幕或波形上框选一段时间，换个模型再听一遍，结果作为候选比对 ---------- */
+const RL_COVER = 0.5;  // 和 core/relisten.py 的 COVER 一样：和范围重叠超过自己一半的字幕算选中
+const RL_STATE = { new: '待定', applied: '已采用', kept: '保留原稿' };
+function rlCovered(a, b) {
+  return S.job.segments.filter((x) => { const lap = Math.min(b, x.b) - Math.max(a, x.a); return lap > 0 && lap >= RL_COVER * Math.max(x.b - x.a, 0.01); });
+}
+/* 现在要重听的范围：波形上框选的时间，或者从这一条起的 n 条 */
+function rlPick(s) {
+  if (S.rl.range) return { a: S.rl.range.a, b: S.rl.range.b, segs: rlCovered(S.rl.range.a, S.rl.range.b) };
+  const segs = S.job.segments, i = segs.indexOf(s);
+  const g = segs.slice(i, i + Math.max(1, S.rl.n));
+  return { ids: g.map((x) => x.id), a: g[0].a, b: g[g.length - 1].b, segs: g };
+}
+async function rlModels() {
+  if (!S.rl.models) {
+    const r = await api().relisten_models();
+    S.rl.models = r.models;
+    if (S.rl.pad == null) S.rl.pad = r.pad;
+    if (!S.rl.models.some((m) => m.key === S.rl.model)) S.rl.model = (S.rl.models[0] || {}).key || '';
+  }
+  return S.rl.models;
+}
+function drawRl(s) {
+  const box = $('#rl');
+  if (!box || !s) return;
+  if (!S.rl.models) { rlModels().then(() => { if (current() === s) drawRl(s); }); return; }
+  const p = rlPick(s), st = S.rlState || {};
+  const busy = st.running && st.jid === S.job.id;
+  const ms = S.rl.models, m = ms.find((x) => x.key === S.rl.model);
+  const where = S.rl.range
+    ? `框选 ${hms(p.a, true)} → ${hms(p.b, true)}（${(p.b - p.a).toFixed(1)} 秒，${p.segs.length ? `第 ${p.segs[0].id}–${p.segs[p.segs.length - 1].id} 条` : '这段还没有字幕'}）<button class="ilink" type="button" id="rlclr">清除框选</button>`
+    : `<select class="pick" id="rln" aria-label="重听哪几条">${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${S.rl.n === n ? 'selected' : ''}>${n === 1 ? '只这一条' : `这一条和后面 ${n - 1} 条`}</option>`).join('')}</select><span class="faint small">也可以在下面的波形上按住 Shift 拖动框选</span>`;
+  // 只列和这一条（或框选范围）有重叠的候选，新的在前
+  const a0 = S.rl.range ? p.a : s.a, b0 = S.rl.range ? p.b : s.b;
+  const cands = (S.job.relisten || []).filter((c) => c.a < b0 && c.b > a0).slice().reverse();
+  const cards = cands.map((c) => {
+    const now = rlCovered(c.a, c.b).map((x) => x.text).join('');
+    return `<div class="rlc rl-${c.state}">
+      <div class="rlc-h"><b>${esc(c.label)}</b><span class="mono">${hms(c.a, true)} → ${hms(c.b, true)}</span>${c.pad ? `<span class="faint">前后各多听 ${c.pad} 秒</span>` : ''}<span class="chip">${RL_STATE[c.state] || ''}</span></div>
+      <div class="rlc-t"><span class="who">原稿</span><span class="txt" lang="${langAttr(s.lang)}">${now ? markDiff(now, c.text) : '<span class="faint">（这段没有字幕）</span>'}</span></div>
+      <div class="rlc-t"><span class="who">重听</span><span class="txt" lang="${langAttr(c.lang || s.lang)}">${c.text ? markDiff(c.text, now) : '<span class="faint">没有听到文字</span>'}</span></div>
+      <div class="rlc-a"><button class="btn sm" type="button" data-rlplay="${c.id}">${I.play}回听</button>${c.text && c.state !== 'applied' ? `<button class="btn sm solid" type="button" data-rlapply="${c.id}" title="只改这段时间里的字幕文字，出入点不动">采用</button>` : ''}${c.state === 'new' ? `<button class="btn sm" type="button" data-rlkeep="${c.id}">保留原稿</button>` : ''}<button class="btn sm ghost danger" type="button" data-rldel="${c.id}" aria-label="删除这条重听结果" title="删除这条重听结果">${I.trash}</button></div>
+    </div>`;
+  }).join('');
+  box.innerHTML = `<div class="rl-h"><span>${I.ear}局部重听</span><span class="rl-w">${where}</span></div>
+    ${ms.length ? `<div class="rl-row"><label>模型<select class="pick" id="rlm">${ms.map((x) => `<option value="${x.key}" ${x.key === S.rl.model ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select></label>
+      <label title="多听一点前后文，识别更准；识别完只留选中范围里的字。只有能给出逐字时间的模型（Qwen、SenseVoice）用得上">前后多听<input class="field" type="number" id="rlpad" min="0" max="5" step="0.5" value="${S.rl.pad}" ${m && m.timed ? '' : 'disabled'}>秒</label>
+      ${busy ? `<span class="rl-run">正在用 ${esc(st.label)} 重听…</span><button class="btn sm" type="button" id="rlstop">取消</button>` : `<button class="btn sm solid" type="button" id="rlgo" ${p.b - p.a < 0.2 ? 'disabled' : ''}>${I.ear}重听</button>`}</div>`
+    : '<p class="faint small">没有能用的识别模型：先在设置里下载本机模型，或者填好云端转写的密钥。</p>'}
+    ${st.error && st.jid === S.job.id ? `<p class="why">重听失败：${esc(st.error)}（原稿没有改动）</p>` : ''}
+    ${cards ? `<div class="rl-list">${cards}</div>` : ''}`;
+  if ($('#rln')) $('#rln').onchange = (e) => { S.rl.n = +e.target.value; drawRl(s); };
+  if ($('#rlclr')) $('#rlclr').onclick = () => { S.rl.range = null; drawRl(s); drawWave(); };
+  if ($('#rlm')) $('#rlm').onchange = (e) => { S.rl.model = e.target.value; drawRl(s); };
+  if ($('#rlpad')) $('#rlpad').onchange = (e) => { S.rl.pad = Math.min(5, Math.max(0, +e.target.value || 0)); };
+  if ($('#rlgo')) $('#rlgo').onclick = () => rlStart(s);
+  if ($('#rlstop')) $('#rlstop').onclick = () => api().relisten_cancel();
+  $$('[data-rlplay]', box).forEach((b) => { b.onclick = () => { const c = rlFind(b.dataset.rlplay), md = $('#media'); md.currentTime = c.a; S.stopAt = c.b; md.play(); }; });
+  $$('[data-rlapply]', box).forEach((b) => { b.onclick = () => rlApply(b.dataset.rlapply); });
+  $$('[data-rlkeep]', box).forEach((b) => { b.onclick = () => rlDiscard(b.dataset.rlkeep, false); });
+  $$('[data-rldel]', box).forEach((b) => { b.onclick = () => rlDiscard(b.dataset.rldel, true); });
+}
+const rlFind = (id) => (S.job.relisten || []).find((c) => c.id === id);
+async function rlStart(s) {
+  await S.saving;
+  const p = rlPick(s);
+  const r = await api().relisten_start(S.job.id, p.ids || null, p.ids ? null : p.a, p.ids ? null : p.b, S.rl.model, S.rl.pad);
+  if (r.error) { toast(r.error); return; }
+  S.rlState = { running: true, jid: S.job.id, label: (S.rl.models.find((x) => x.key === S.rl.model) || {}).label };
+  drawRl(s);
+  clearInterval(S.rl.poll);
+  S.rl.poll = setInterval(async () => {
+    const st = await api().relisten_status();
+    S.rlState = st;
+    if (st.running) return;
+    clearInterval(S.rl.poll);
+    if (!S.job || st.jid !== S.job.id) return;
+    if (st.cand) {
+      const now = await api().job(S.job.id);  // 只换候选列表，不动别的（用户这期间可能在改）
+      S.job.relisten = now.relisten;
+      toast(st.cand.text ? `${st.label} 重听完了，在左边比对后决定要不要采用` : `${st.label} 这段没有听到文字`);
+    } else if (st.cancelled) toast('已取消重听');
+    if (current()) drawRl(current());
+  }, 500);
+}
+async function rlApply(id) {
+  await S.saving;
+  const jid = S.job.id;
+  const r = await api().relisten_apply(jid, id);
+  if (r.error) { toast(r.error); return; }
+  const c = rlFind(id);
+  pushUndo(`采用 ${c ? c.label : ''} 的重听结果`, async () => {
+    await api().replace_segments(jid, r.index, r.count, r.old, r.ids);
+    await api().relisten_reopen(jid, id);
+  }, r.sel);
+  S.caret = null;
+  await openJob(jid);
+  if (r.sel != null) S.sel = r.sel;
+  drawFilters(); drawList(); drawCmp(); drawWave(); drawTrMenu();
+  await refreshCuts();
+  const now = current();
+  if (now && now.tr_stale && !S.trRunning) toast('原文改了，译文需要更新', { label: '更新译文', fn: () => startTr({ ids: [now.id] }) });
+}
+async function rlDiscard(id, del) {
+  const r = await api().relisten_discard(S.job.id, id, del);
+  if (r.error) { toast(r.error); return; }
+  if (del) S.job.relisten = (S.job.relisten || []).filter((c) => c.id !== id);
+  else { const c = rlFind(id); if (c) c.state = 'kept'; }
+  drawRl(current());
+}
+/* 波形上按住 Shift 拖动：框选一段时间来重听 */
+function frameRange(e, el) {
+  e.preventDefault();
+  const r = el.getBoundingClientRect();
+  const at = (ev) => windowStart() + Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)) * SPAN;
+  const t0 = at(e);
+  el.setPointerCapture(e.pointerId);
+  const set = (ev) => { const t = at(ev); S.rl.range = { a: Math.min(t0, t), b: Math.max(t0, t) }; drawWave(); };
+  set(e);
+  el.onpointermove = set;
+  el.onpointerup = el.onpointercancel = (ev) => {
+    el.onpointermove = el.onpointerup = el.onpointercancel = null;
+    set(ev);
+    if (S.rl.range.b - S.rl.range.a < 0.2) S.rl.range = null;
+    drawWave();
+    if (current()) drawRl(current());
   };
 }
 
@@ -1284,9 +1416,10 @@ function follow(t, back = 2) {
 }
 
 /* 进度条：在 el 上点击或拖动跳到那个时间（at 把 0–1 的横向位置换成秒）。拖动时只跳播放位置，松手选中那里的条目 */
-function scrubber(el, at) {
+function scrubber(el, at, onShift) {
   el.onpointerdown = (e) => {
     if (e.button !== 0) return;
+    if (e.shiftKey && onShift) { onShift(e, el); return; }
     e.preventDefault();
     const m = $('#media');
     if (!m) return;
@@ -1333,6 +1466,13 @@ function drawWave() {
     const h = Math.max(1, p / 100 * (H - 4));
     g.fillStyle = s && t >= s.a && t <= s.b ? cs.getPropertyValue('--fg') : cs.getPropertyValue('--line2');
     g.fillRect(x, H / 2 - h / 2, 2, h);
+  }
+  const fr = S.rl.range;  // 局部重听在波形上框选的时间
+  if (fr && fr.b > t0 && fr.a < t0 + SPAN) {
+    g.fillStyle = cs.getPropertyValue('--acc');
+    g.globalAlpha = 0.18;
+    g.fillRect((fr.a - t0) / SPAN * w, 0, (fr.b - fr.a) / SPAN * w, H);
+    g.globalAlpha = 1;
   }
   $('#wt').innerHTML = [0, 8, 16, 24, 32].map((d) => `<span>${hms(t0 + d)}</span>`).join('');
   const vis = S.job.segments.filter((x) => x.b > t0 && x.a < t0 + SPAN);
@@ -1454,16 +1594,19 @@ function drawHistory() {
   const rows = S.history.filter((j) => !q || j.name.toLowerCase().includes(q));
   $('#hn').textContent = q ? `${rows.length} / ${S.history.length} 个` : `${S.history.length} 个`;
   const live = S.status && S.status.running && S.status.current ? S.status.current.id : null;
-  const chips = (j) => [LANGS[j.lang], j.compare && '对照', j.opt && 'AI 优化', j.speakers && '说话人'].filter(Boolean).map((t) => `<span class="chip">${t}</span>`).join('');
+  const chips = (j) => [LANGS[j.lang], j.compare && '对照', j.opt && 'AI 优化', j.speakers && '说话人', j.cli && '命令行'].filter(Boolean).map((t) => `<span class="chip">${t}</span>`).join('');
   // 操作区每行同样的四个格位（主操作 | 导出 | 重新转写、实时页查看上下叠放 | 文件夹、删除），缺的按钮留空位，
   // 不然各行按钮多少不同，整列对不齐（2026-12-03 用户反馈）
   const acts = (j) => {
     const icons = `<div class="h-a4"><button class="btn sm ghost" type="button" data-reveal="${esc(j.source)}" title="在资源管理器里显示源文件" aria-label="打开源文件所在文件夹">${I.folder}</button>
       <button class="btn sm ghost danger" type="button" data-del="${j.id}" title="删除这条记录" aria-label="删除这条记录">${I.trash}</button></div>`;
     if (j.id === live) return '<div class="h-a1"><span class="undone">正在转写</span></div><div></div><div></div><div></div>';
+    // 命令行（cli.py）在后台进程里跑的任务：这里不能动，等它跑完或在命令行里 cancel
+    if (j.cli && (j.state === 'running' || j.state === 'queued')) return `<div class="h-a1"><span class="undone" title="命令行提交的任务，用 python cli.py status ${j.id} 查看进度，cancel 取消">${j.state === 'running' ? '命令行正在转写' : '命令行排队中'}</span></div><div></div><div></div><div></div>`;
     const usable = j.done && j.count > 0 || !j.params && j.count > 0;  // 没做完、能接着跑的不打开校对，免得改了又被覆盖
     const resumable = !j.done && j.params;
-    return `<div class="h-a1">${resumable ? `<button class="btn sm solid" type="button" data-resume="${j.id}" title="已经跑完的模型不重跑，从停下的那一步开始">继续转写</button>` : usable ? `<button class="btn sm" type="button" data-open="${j.id}">打开校对</button>` : ''}</div>
+    const tip = j.state === 'waiting' ? '在等 Agent 交回校对结果：点了在进度页复制提示词、粘贴回复；也可以在命令行用 proof-next / proof-submit' : '已经跑完的模型不重跑，从停下的那一步开始';
+    return `<div class="h-a1">${resumable ? `<button class="btn sm solid" type="button" data-resume="${j.id}" title="${tip}">继续转写</button>` : usable ? `<button class="btn sm" type="button" data-open="${j.id}">打开校对</button>` : ''}</div>
       <div class="h-a2">${usable ? exportMenu(j.id) : ''}</div>
       <div class="h-a3"><button class="btn sm ghost" type="button" data-again="${j.id}" title="用同一个源文件重新转写，可以先改设置">重新转写</button>${j.live && j.done ? `<button class="btn sm ghost" type="button" data-liveview="${j.id}" title="回到实时页看这次的文字稿、纪要要点和导图，以及当时的背景信息和词库">实时页查看</button>` : ''}</div>
       ${icons}`;
@@ -1474,7 +1617,7 @@ function drawHistory() {
       <span class="h-when mono small dim">${when(j.created)}</span>
       <span class="h-dur mono small dim">${hms(j.duration)}</span>
       <div class="h-chips">${chips(j)}</div>
-      <div class="h-count">${j.done || j.id === live ? `<span>${j.count} 条</span>` : `<span class="undone" title="${esc(j.error || '')}">${{ stopped: '已取消，没有做完', failed: '出错，没有做完', running: '中途被关掉，没有做完' }[j.state] || '没有做完'}</span>`}${j.ask ? `<span class="a st-ask"><i class="dot"></i>存疑 ${j.ask}</span>` : ''}${j.fix ? `<span class="f st-fix"><i class="dot"></i>已修正 ${j.fix}</span>` : ''}${usageChip(j.usage)}</div>
+      <div class="h-count">${j.done || j.id === live ? `<span>${j.count} 条</span>` : `<span class="undone" title="${esc(j.error || '')}">${{ stopped: '已取消，没有做完', failed: '出错，没有做完', running: '中途被关掉，没有做完', queued: '排队中', waiting: '等 Agent 交回校对结果' }[j.state] || '没有做完'}</span>`}${j.ask ? `<span class="a st-ask"><i class="dot"></i>存疑 ${j.ask}</span>` : ''}${j.fix ? `<span class="f st-fix"><i class="dot"></i>已修正 ${j.fix}</span>` : ''}${usageChip(j.usage)}</div>
       <div class="h-acts">${acts(j)}</div>
     </div>`).join('')
     + (rows.length ? '' : '<p class="none-hit" style="padding:28px 32px">没有文件名包含这个词的记录。</p>');
