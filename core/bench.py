@@ -70,6 +70,8 @@ class Bench:
     def start(self, model="qwen"):
         if self.state["running"]:
             return self.status()
+        if not store.GPU.acquire("桌面端测速"):  # 命令行（另一个进程）正在转写
+            return {"error": f"{store.GPU.other() or '另一个程序'}正在用显卡，结束后再测速"}
         self.state = {"running": True, "note": "准备中", "results": {}, "fastest": None, "error": None}
         self._thread = threading.Thread(target=self._run, args=(model,), daemon=True)
         self._thread.start()
@@ -83,6 +85,7 @@ class Bench:
         finally:
             self.state["running"] = False
             self.state["note"] = ""
+            store.GPU.release()
 
     def _bench(self, model):
         cfg = store.load_config()

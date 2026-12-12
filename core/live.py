@@ -438,6 +438,10 @@ class Session:
         if self.dual and not models.installed(cfg, "qwen"):
             raise RuntimeError("本机对照要用 Qwen3-ASR 1.7B，找不到模型，请在设置里检查路径，或者关掉「本机 Qwen 对照」")
         self.engine = engine
+        if engine == "local" or self.dual:  # 用本机显卡：命令行（另一个进程）正在转写时不能开始
+            if not store.GPU.acquire("桌面端实时转写"):
+                raise RuntimeError(f"{store.GPU.other() or '另一个程序'}正在用显卡，结束后再开始；也可以改用云端识别")
+            self.gpu_held = True
         self.stream = None
         self.n = 0
         self.cfg = cfg
@@ -995,6 +999,9 @@ class Session:
         return jid
 
     def _teardown(self):
+        if getattr(self, "gpu_held", False):  # 可能被调两次（录音出错后又收尾），只放一次锁
+            self.gpu_held = False
+            store.GPU.release()
         if self.ai:
             self.ai.ending.set()
             self.ai.wake()

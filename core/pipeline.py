@@ -13,7 +13,7 @@ import uuid
 import wave
 from pathlib import Path
 
-from . import chunks, deepseek, lines, models, platform, progress, runtime, sensevoice, sentences, speakers, store, subtitles, usage
+from . import chunks, deepseek, handoff, lines, models, platform, progress, runtime, sensevoice, sentences, speakers, store, subtitles, usage
 
 PUNCT = re.compile(r"[\s\W_]+", re.UNICODE)
 SLICES_DONE = re.compile(r"\((\d+)/\d+ slices\)")
@@ -33,6 +33,12 @@ CLOUD_PAR = 4  # 云端转写同时发几段
 
 class Cancelled(Exception):
     pass
+
+
+class AwaitingAgent(Cancelled):
+    """命令行交接（core/handoff.py）：要 Agent 回答的材料已经登记好，任务先停下，交齐了再接着跑。
+
+    是 Cancelled 的子类：大纲、校对里 `except Cancelled: raise` 的地方照样往外抛，不会被当成 AI 出错吞掉。"""
 
 
 def _fingerprint(*parts):
@@ -80,9 +86,34 @@ class _Agent:
 
     def __init__(self, owner, step):
         self.owner, self.step = owner, step
+        self.dir = store.JOBS / owner.job["id"]
 
     def ask(self, system, payload, history=()):
-        return self.owner._wait_agent(self.step, deepseek.prompt_text(system, payload))
+        k = handoff.key(self.step, system, payload, history)
+        got = handoff.reply(self.dir, k)  # 命令行已经交过这一批（proof-submit）：不用再粘贴
+        if got:
+            return got
+        got = self.owner._wait_agent(self.step, handoff.prompt(system, payload, history))
+        handoff.save_reply(self.dir, k, got[0], got[1], "app")  # 存下来，接着跑时不用再粘贴
+        return got
+
+
+class _Handoff(_Agent):
+    """命令行的 Agent：没有人在旁边粘贴，登记材料后整个任务停下（AwaitingAgent），交齐后接着跑时直接用存好的回复。
+
+    按批交接（batch 句一批，0 是全文一次）；校验没过的条目由 deepseek._proof_batch 再要一次（attempts 2）。"""
+    attempts = 2
+
+    def __init__(self, owner, step, batch=handoff.BATCH):
+        super().__init__(owner, step)
+        self.batch = batch or None
+
+    def ask(self, system, payload, history=()):
+        got = handoff.reply(self.dir, handoff.key(self.step, system, payload, history))
+        if got:
+            return got
+        handoff.add(self.dir, self.step, system, payload, history)
+        raise AwaitingAgent()
 
 
 def _norm(t):
@@ -155,6 +186,8 @@ class Queue:
         self.holds = set()  # 计时停住的原因：用户点了暂停（pause）、等用户粘贴 Agent 的回复（agent）
         self.agent_prompt = None  # 正在等用户粘贴时，交给 Agent 的提示词
         self.agent_box = queue.Queue()  # 用户粘贴的回复（已解析的 JSON 和原文），None 表示跳过
+        self.handoff = False  # 命令行跑的：Agent 校对按批交接（core/handoff.py），不等粘贴
+        self.owner = "桌面端转写"  # 拿着显卡锁时写给另一边看的说明
 
     def _clock(self):
         """干活的时间（秒）：暂停和等用户粘贴时停住，所以不算进已用时间、剩余时间和速度统计。"""
@@ -174,10 +207,16 @@ class Queue:
                 self.paused_at = None
 
     # ---------- control ----------
-    def start(self, files, lang, opt, formats, diarize=False, compare=False, terms=(), resume=None, light=False):
-        """开始转写一串文件。resume 是没跑完的任务编号：第一个文件沿用那个任务的目录，跑过的步骤不重跑。"""
+    def start(self, files, lang, opt, formats, diarize=False, compare=False, terms=(), resume=None, light=False, opts=None):
+        """开始转写一串文件。resume 是没跑完的任务编号：第一个文件沿用那个任务的目录，跑过的步骤不重跑。
+
+        opts 是命令行多给的选项（都可以不给）：line_max / line_zh / line_ja 字幕布局，out_dir 字幕写到哪个文件夹，
+        proof 校对方式（agent 或 engines 的编号，不给时按设置），proof_batch 交给 Agent 时每批几句。
+        """
         if self.state["running"]:
             raise RuntimeError("已有任务正在运行")
+        if not store.GPU.acquire(self.owner):  # 命令行在另一个进程里转写时不能同时跑，两边会抢显卡
+            raise RuntimeError(f"{store.GPU.other() or '另一个程序'}正在用显卡，结束后再开始")
         self.cancel = False
         self.paused = False
         self.paused_for, self.paused_at = 0.0, None
@@ -188,8 +227,13 @@ class Queue:
         }
         self.resume_id = resume
         self.light = light  # 轻量模式：主模型换成 Qwen3-ASR 0.6B，不做对照、AI 校对和说话人区分
+        self.opts = dict(opts or {})
         self.thread = threading.Thread(target=self._run, args=(files, lang, opt, formats, diarize, compare, list(terms)), daemon=True)
-        self.thread.start()
+        try:
+            self.thread.start()
+        except RuntimeError:
+            store.GPU.release()
+            raise
 
     def set_paused(self, paused):
         self._hold("pause", paused)
@@ -223,10 +267,15 @@ class Queue:
             for i, f in enumerate(files):
                 self.state["index"] = i
                 job = self._one(f, lang, opt, formats, self.durations[i], diarize, compare, terms,
-                                rest=list(files[i + 1:]), resume=self.resume_id if i == 0 else None, light=self.light)
+                                rest=list(files[i + 1:]), resume=self.resume_id if i == 0 else None, light=self.light,
+                                opts=self.opts)
                 self.state["done"].append(job["id"])
             self.state["queue_pct"] = 100
             self.state["finished"] = self.state["done"][-1] if self.state["done"] else None
+        except AwaitingAgent:  # 命令行：材料登记好了，等 Agent 交回结果
+            self.state["error"] = None
+            self.state["waiting"] = getattr(self, "job", {}).get("id")
+            self._interrupted("waiting", "")
         except Cancelled:
             self.state["error"] = None
             self._interrupted("stopped", "")
@@ -236,6 +285,7 @@ class Queue:
         finally:
             self.proc = None
             self.state["running"] = False
+            store.GPU.release()
 
     def _interrupted(self, state, error):
         """任务停下或出错：记进任务文件，历史页可以从这里接着跑。"""
@@ -260,8 +310,14 @@ class Queue:
             time.sleep(0.25)
 
     # ---------- one file ----------
-    def _one(self, source, lang, opt, formats, duration, diarize, compare=False, terms=(), rest=(), resume=None, light=False):
+    def _one(self, source, lang, opt, formats, duration, diarize, compare=False, terms=(), rest=(), resume=None, light=False,
+             opts=None):
         cfg = store.load_config()
+        opts = dict(opts or {})
+        if opts.get("proof"):  # 命令行指定的校对方式：agent，或设置里某个接口的编号
+            from . import engines
+            cfg["proof_engine"] = opts["proof"]
+            engines.apply_proof(cfg)
         if light:
             opt = compare = diarize = False
         # 设置里主模型选了 SenseVoice（统一内存小的 Mac）：哪种模式都用它，对照和 AI 校对照做，只是没有 Qwen 复核
@@ -280,11 +336,16 @@ class Queue:
             "id": jid, "source": str(src), "name": src.name, "created": created, "state": "running",
             # 接着跑时照原样再来一遍要用的参数；rest 是排在它后面、还没开始的文件
             "params": {"lang": lang, "opt": opt, "formats": list(formats), "diarize": diarize, "compare": compare,
-                       "terms": list(terms), "rest": list(rest), "light": light},
+                       "terms": list(terms), "rest": list(rest), "light": light, **({"opts": opts} if opts else {})},
             "light": light,
             "lang": lang, "opt": opt, "compare": compare, "terms": list(terms), "duration": 0, "segments": [], "warnings": [], "speakers": {}, "speaker_tags": False, "no_punct": False,
-            "line_max": cfg.get("line_max", "wide"), "line_zh": cfg.get("line_zh"), "line_ja": cfg.get("line_ja"),
+            "line_max": opts.get("line_max") or cfg.get("line_max", "wide"),
+            "line_zh": opts.get("line_zh") or cfg.get("line_zh"), "line_ja": opts.get("line_ja") or cfg.get("line_ja"),
         }
+        if opts.get("cli"):
+            job["cli"] = True  # 命令行提交的任务（历史页照样能打开、校对）
+        self.proof_batch = opts.get("proof_batch", handoff.BATCH)
+        handoff.clear(d)  # 上一轮登记、还没回答的材料：这一轮跑到时会重新登记
         self.state["current"] = {"id": jid, "name": src.name, "lang": lang, "opt": opt, "compare": compare, "diarize": diarize, "pct": 0, "elapsed": 0, "remaining": None, "duration": duration, "lanes": [], "stream": [], "stream_name": ""}
         keys = ["extract", "vad"] + (["moss"] if diarize else []) + ["qwen"]
         # Which backup models hear which language's sentences, as the user picked them.
@@ -422,10 +483,11 @@ class Queue:
         if self.meter.rows:
             job["usage"] = self.meter.summary()
         store.save_job(job)  # 先存一份，导出出错也不丢结果
-        job["written"] = subtitles.export(job, formats)
-        moved = [p for p in job["written"] if Path(p).parent != Path(job["source"]).parent]
+        job["written"] = subtitles.export(job, formats, out_dir=opts.get("out_dir"))
+        want = Path(opts["out_dir"]) if opts.get("out_dir") else Path(job["source"]).parent
+        moved = [p for p in job["written"] if Path(p).parent != want]
         if moved:
-            job["warnings"].append(f"源文件所在的文件夹没有写入权限，字幕存到了 {Path(moved[0]).parent}")
+            job["warnings"].append(f"{want} 没有写入权限，字幕存到了 {Path(moved[0]).parent}")
         job["state"] = "done"
         store.save_job(job)
         if self.rt["key"] == self.rt_first:  # 中途换过运行库时速度混在一起，不记；轻量模式单独记
@@ -825,8 +887,8 @@ class Queue:
     def _chat(self, cfg, step):
         """这一步用的校对方式：Agent（等用户粘贴）或服务商接口。"""
         if cfg.get("proof_mode") == "agent":
-            return _Agent(self, step)
-        key = store.get_key()
+            return _Handoff(self, step, self.proof_batch) if self.handoff else _Agent(self, step)
+        key = store.get_key(cfg.get("proof_key") or cfg.get("proof_provider"))
         if not key:
             raise RuntimeError(f"没有保存 {deepseek.label(cfg)} 的密钥，请先在设置里填写")
         return usage.attach(deepseek.Chat(cfg, key), self.meter, step)

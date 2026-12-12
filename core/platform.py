@@ -161,3 +161,135 @@ def suspend(proc, on):
         (ntdll.NtSuspendProcess if on else ntdll.NtResumeProcess)(ctypes.c_void_p(handle))
     else:
         os.kill(proc.pid, signal.SIGSTOP if on else signal.SIGCONT)
+
+
+# ---------- 显卡锁：桌面端和命令行（cli.py）是两个进程，同一时间只让一边用显卡 ----------
+class GpuLock:
+    """跨进程的显卡锁：锁住数据目录里的 gpu.lock 文件（Windows 用 msvcrt.locking，Mac 用 fcntl.flock）。
+
+    同一个进程里可以重复 acquire（计数），最后一次 release 才放开。进程退出（包括被强行结束）时系统自动放开，
+    所以不会留下锁死的文件。谁拿着锁写在旁边的 gpu.owner 里（锁住的字节在 Windows 上别的进程读不了）。
+    """
+
+    def __init__(self, path):
+        import threading
+        self.path = Path(path)
+        self.n = 0
+        self.f = None
+        self.mu = threading.Lock()
+
+    def _try(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        f = open(self.path, "a+b")
+        try:
+            if IS_WIN:
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close()
+            return None
+        return f
+
+    def acquire(self, owner="", wait=False, poll=1.0, stop=lambda: False):
+        """拿到锁返回 True。wait 为 False 时拿不到马上返回 False；为 True 时一直等（stop() 为真时放弃，返回 False）。"""
+        import time
+        while True:
+            with self.mu:
+                if self.n:
+                    self.n += 1
+                    return True
+                f = self._try()
+                if f:
+                    self.f, self.n = f, 1
+                    try:
+                        self.path.with_name("gpu.owner").write_text(f"{owner}\n{os.getpid()}", encoding="utf-8")
+                    except OSError:
+                        pass
+                    return True
+            if not wait or stop():
+                return False
+            time.sleep(poll)
+
+    def release(self):
+        with self.mu:
+            if not self.n:
+                return
+            self.n -= 1
+            if self.n:
+                return
+            f, self.f = self.f, None
+            self._close(f)
+
+    def mine(self):
+        return self.n > 0
+
+    def other(self):
+        """别的进程拿着锁时返回它写的说明（例如「命令行转写」），没人拿着或是本进程拿着时返回 None。"""
+        if self.n:
+            return None
+        with self.mu:
+            f = self._try()
+            if f:
+                self._close(f)
+                return None
+        try:
+            return self.path.with_name("gpu.owner").read_text(encoding="utf-8").splitlines()[0] or "另一个程序"
+        except (OSError, IndexError):
+            return "另一个程序"
+
+    @staticmethod
+    def _close(f):
+        """放开锁、关掉文件（Mac 上关掉文件就放开了 flock）。"""
+        if IS_WIN:
+            import msvcrt
+            try:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        f.close()
+
+
+def spawn_detached(cmd, log=None):
+    """在后台起一个和当前进程无关的子进程（命令行提交任务后马上返回，转写在它里面跑）。返回进程号。"""
+    out = open(log, "ab") if log else subprocess.DEVNULL
+    kw = {"stdin": subprocess.DEVNULL, "stdout": out, "stderr": out, "close_fds": True}
+    if IS_WIN:
+        # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW：关掉命令行窗口也不会把它带走
+        kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000
+    else:
+        kw["start_new_session"] = True
+    p = subprocess.Popen(cmd, **kw)
+    if log:
+        out.close()
+    return p.pid
+
+
+def pid_alive(pid):
+    """这个进程还在不在。"""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if IS_WIN:
+        k = ctypes.WinDLL("kernel32")
+        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+        k.CloseHandle(h)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True

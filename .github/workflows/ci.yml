@@ -24,7 +24,7 @@ jobs:
       - run: pip install -r requirements.txt
 
       - name: Python 语法检查
-        run: python -m compileall -q app.py core tests
+        run: python -m compileall -q app.py cli.py core tests
 
       - name: 前端脚本语法检查
         shell: pwsh

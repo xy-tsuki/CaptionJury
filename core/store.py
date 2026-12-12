@@ -19,6 +19,8 @@ CONFIG = HOME / "config.json"
 KEYFILE = HOME / "deepseek.key"  # DeepSeek 的密钥沿用原来的文件名，其他接口的放在 keys 目录
 MODELS_DIR = HOME / "models"
 RUNTIME_DIR = HOME / "runtime"
+# 显卡锁：桌面端和命令行（cli.py）共用一个数据目录，同一时间只让一边转写、实时识别或测速
+GPU = platform.GpuLock(HOME / "gpu.lock")
 # 安装版自带的 ffmpeg，放在程序旁边的 ffmpeg 文件夹里；源码运行时用 PATH 里的 ffmpeg
 BUNDLED_FFMPEG = platform.bundled_ffmpeg()
 
@@ -346,6 +348,22 @@ def rename_source(jid):
     return str(dst)
 
 
+def job_state(j):
+    """任务现在的状态：queued 排队、running 在跑、waiting 等 Agent 交回校对结果、done、stopped、failed。
+
+    命令行（cli.py）的任务在后台进程里跑，进程每秒把进程号写进任务目录的 progress.json；任务文件里还是
+    queued / running、但那个进程已经不在了（被结束、电脑重启）时算 stopped，可以接着跑。"""
+    st = j.get("state", "done" if "written" in j else "failed")
+    if st in ("queued", "running") and j.get("cli"):
+        try:
+            pid = json.loads((JOBS / j["id"] / "progress.json").read_text(encoding="utf-8")).get("pid")
+        except (OSError, ValueError, AttributeError):
+            pid = None
+        if pid and not platform.pid_alive(pid):
+            return "stopped"
+    return st
+
+
 def list_jobs():
     """历史记录：每个任务的概要，新的在前。"""
     _ensure()
@@ -367,7 +385,9 @@ def list_jobs():
             "ask": sum(s.get("status") == "ask" for s in segs),
             "done": "written" in j, "written": j.get("written", []),
             # 没做完的任务：running（跑着或程序被关掉）、stopped（用户取消）、failed（出错）；有 params 的才能接着跑
-            "state": j.get("state", "done" if "written" in j else "failed"), "error": j.get("error", ""),
+            # 命令行的还有 queued（排队）和 waiting（等 Agent 交回校对结果，见 core/handoff.py）
+            "state": job_state(j), "error": j.get("error", ""), "cli": bool(j.get("cli")),
+            "relisten": len(j.get("relisten") or []),
             "params": j.get("params"), "diarize": bool(j.get("speakers")) or bool((j.get("params") or {}).get("diarize")),
             "no_punct": bool(j.get("no_punct")), "speaker_tags": bool(j.get("speaker_tags")),  # 导出选项，历史页的导出菜单用
             "live": bool(j.get("live")),

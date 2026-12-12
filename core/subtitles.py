@@ -475,14 +475,18 @@ def _target(src, ext, content, job):
     return src.with_suffix(ext)
 
 
-def export(job, formats, content=None):
-    """写出各格式的字幕，返回写好的路径。优先写在源文件旁边，写不进去就写到 FALLBACK。
+def export(job, formats, content=None, out_dir=None):
+    """写出各格式的字幕，返回写好的路径。优先写在源文件旁边（给了 out_dir 时写在那里），写不进去就写到 FALLBACK。
 
     content 是 orig / both / tr，不给时用任务里记的 tr_export（没有译文时总是原文）。
     """
     src = Path(job["source"])
     if job.get("name"):  # 历史页改过名字时按新名字导出（实时转写的录音名是时间码），仍写在源文件旁边
         src = src.with_name(Path(job["name"]).stem + src.suffix)
+    if out_dir:  # 命令行指定的输出文件夹
+        out_dir = Path(out_dir).resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        src = out_dir / src.name
     content = content or job.get("tr_export") or "both"
     if not has_translation(job):
         content = "orig"
@@ -491,6 +495,8 @@ def export(job, formats, content=None):
     for fmt in formats:
         ext = WRITERS[fmt][1]
         slot = fmt if content == "orig" else f"{fmt}:{content}"
+        if out_dir:  # 每个文件夹各记各的：同一个任务导出到别处时不覆盖源文件旁边那份，反过来也一样
+            slot += "@" + str(out_dir)
         path = Path(known[slot]) if slot in known else _free_path(_target(src, ext, content, job))
         text, enc = render(job, fmt, content), "utf-8-sig" if fmt in ("SRT", "ASS") else "utf-8"  # SRT 和 ASS 带 BOM，不少 Windows 播放器没有它会读错
         try:
