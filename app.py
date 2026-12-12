@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import shutil
+import socketserver
 import subprocess
 import sys
 import threading
@@ -18,7 +19,7 @@ from webview.dom import DOMEventHandler
 
 import queue
 
-from core import bench, cloud_asr, deepseek, download, engines, lines, live, live_ai, live_cloud, models, pipeline, runtime, store, subtitles, translate, usage, winpos, words
+from core import bench, cloud_asr, deepseek, download, engines, lines, live, live_ai, live_cloud, models, pipeline, platform, runtime, store, subtitles, translate, usage, winpos, words
 from core.version import VERSION
 
 # 打包成 exe 后，界面文件在 PyInstaller 解出的目录（sys._MEIPASS）里
@@ -26,7 +27,6 @@ ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 UI = ROOT / "ui"
 TOKEN = secrets.token_urlsafe(16)
 OVERLAY_MIN = (320, 70)  # 悬浮字幕窗最小的宽和高
-NO_WINDOW = 0x08000000
 MIN_LEN = 0.2  # 一条字幕最短 0.2 秒
 def open_ok(url):
     """open_url 放不放行：https、有主机名、不含空白和控制字符。"""
@@ -313,7 +313,7 @@ class Api:
                 continue
             r = subprocess.run(
                 [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", p],
-                capture_output=True, creationflags=NO_WINDOW,
+                capture_output=True, **platform.SUBPROCESS_KW,
             )
             try:
                 dur = float(r.stdout.decode().strip())
@@ -469,11 +469,13 @@ class Api:
         return s
 
     def _gpu_memory(self):
+        if not platform.IS_WIN:  # 苹果芯片是统一内存，没有单独的显存可查
+            return None
         t, value = self._vram
         if time.time() - t > 2:
             r = subprocess.run(
                 ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
-                capture_output=True, creationflags=NO_WINDOW,
+                capture_output=True, **platform.SUBPROCESS_KW,
             )
             try:
                 used, total = (int(x) for x in r.stdout.decode().split(","))
@@ -809,7 +811,7 @@ class Api:
     def reveal(self, path):
         if not Path(path).exists():
             return {"error": "找不到这个文件，可能已经移走或删除"}
-        subprocess.Popen(["explorer", "/select,", path])
+        platform.reveal(path)
         return {}
 
     def open_url(self, url):
@@ -817,7 +819,7 @@ class Api:
         url = str(url or "")
         if not open_ok(url):
             return {"error": "只能打开 https 开头的网址"}
-        os.startfile(url)
+        platform.open_url(url)
         return {}
 
     # ---------- settings ----------
@@ -1057,6 +1059,8 @@ class Api:
 
     # ---------- 实时转写（core/live.py） ----------
     def live_devices(self):
+        if not platform.IS_WIN:
+            return {"mic": [], "loop": [], "error": "Mac 版暂时还不支持实时转写"}
         try:
             return live.devices()
         except Exception as e:  # 没装录音库、或者音频服务出错
@@ -1064,6 +1068,8 @@ class Api:
 
     def live_start(self, sources, lang, terms="", engine="local", info="", dual=False):
         """engine 是识别引擎：local（本机 Qwen，占显卡）或云端（live_cloud.ENGINES，不占显卡，可以和文件转写同时跑）。"""
+        if not platform.IS_WIN:
+            return {"error": "Mac 版暂时还不支持实时转写（录音和悬浮字幕在做），请先用文件转写"}
         gpu = engine == "local" or dual  # 云端加本机对照也要用显卡
         if gpu and self._queue.state["running"]:
             return {"error": "有任务正在转写，结束后再开始实时转写（两边会抢显卡）；也可以改用云端识别" + ("、关掉本机对照" if dual else "")}
@@ -1164,6 +1170,8 @@ class Api:
             return False
         if self._overlay:
             return True
+        if not platform.IS_WIN:  # 悬浮窗的摆放和拖动用的是 Win32 API（core/winpos.py），Mac 版还没做
+            return False
         # 窗口一出现就按物理像素摆到该放的地方（core/winpos.py：混合缩放的多屏下 pywebview 的坐标换算会把窗口放到屏幕外）。
         # 不能用 hidden=True 建：pywebview 的透明窗口靠“先显示再隐藏、开始加载时再显示”这套流程，隐藏着建会丢掉透明，
         # 变成一整块灰底、圆角外露白边。
@@ -1239,18 +1247,31 @@ class Api:
             gpu["cuda12"] = runtime.driver_major(gpu) >= models.RUNTIMES["cuda12"]["min_driver"]
         runtimes = [{"key": k, "label": r["label"], "desc": r["desc"], "size": r["file"]["size"],
                      "installed": runtime.installed(cfg, k)} for k, r in models.RUNTIMES.items()]
-        need = [m for m in models.MODELS if models.MODELS[m]["role"] == "main"]
+        # 必装模型跟着本机主模型走：SenseVoice 只要它自己（运行库照样要，人声检测用它）
+        main = cfg.get("asr_main", "qwen")
+        need = ["sensevoice"] if main == "sensevoice" else [m for m in models.MODELS if models.MODELS[m]["role"] == "main"]
         return {"gpu": gpu, "avx2": avx2, "recommend": runtime.recommend(gpu, avx2), "backend": cfg["gpu_backend"],
                 "runtimes": runtimes,
+                # Mac 上让用户选本机主模型，按统一内存推荐（models.recommend_main）
+                "is_mac": platform.IS_MAC, "mem_gb": platform.memory_gb(), "main": main,
+                "recommend_main": models.recommend_main(), "main_min_gb": models.MAIN_MIN_GB,
+                "data_dir": str(store.HOME), "ffmpeg_name": "ffmpeg.exe" if platform.IS_WIN else "ffmpeg",
                 "models": [{"name": m, "label": models.MODELS[m]["label"], "size": models.size(m),
                             "installed": models.installed(cfg, m)} for m in need],
                 "ffmpeg": bool(shutil.which(cfg["ffmpeg"]) or Path(cfg["ffmpeg"]).is_file())}
 
 
+class Server(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        """跳过 HTTPServer 自带的 socket.getfqdn：它对 127.0.0.1 做反向域名查询，有的 Mac 上要等三十多秒。"""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def main():
     api = Api()
     words.warm()  # 分词词典在后台先读好，打开任务按字数拆条时不用等
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = Server(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/{TOKEN}/"
     if "--serve-only" in sys.argv:  # used for browser testing without a window

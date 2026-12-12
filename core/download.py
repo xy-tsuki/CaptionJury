@@ -6,13 +6,14 @@ GitHub 备份里超过 2 GB 的文件分成几卷，按顺序接在同一个 .pa
 import hashlib
 import shutil
 import threading
+import tarfile
 import zipfile
 import time
 from pathlib import Path
 
 import httpx
 
-from . import models
+from . import models, platform
 
 CHUNK = 1 << 20  # 每次读写 1 MB
 
@@ -250,12 +251,17 @@ class Downloader:
         self.state["current"]["note"] = "正在解压"
         tmp = target.with_name(target.name + ".unzip")
         shutil.rmtree(tmp, ignore_errors=True)
-        with zipfile.ZipFile(zpath) as z:
-            z.extractall(tmp)
-        exe = next(tmp.rglob("crispasr.exe"), None)
+        if zpath.name.endswith(".tar.gz"):  # Mac 的运行库是 tar.gz
+            with tarfile.open(zpath) as t:
+                t.extractall(tmp, filter="data")
+        else:
+            with zipfile.ZipFile(zpath) as z:
+                z.extractall(tmp)
+        exe = next(tmp.rglob(platform.EXE), None)
         if not exe:
             shutil.rmtree(tmp, ignore_errors=True)
-            raise IOError("压缩包里没有 crispasr.exe")
+            raise IOError(f"压缩包里没有 {platform.EXE}")
+        platform.make_executable(exe)
         shutil.rmtree(target, ignore_errors=True)
         exe.parent.replace(target)
         shutil.rmtree(tmp, ignore_errors=True)

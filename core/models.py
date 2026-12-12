@@ -4,14 +4,18 @@
 每个文件都记了 Hugging Face 仓库、大小和 SHA-256，从任何来源下载都能校验。
 """
 import math
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+
+from . import platform
 
 GITHUB_BACKUP = "https://github.com/xy-tsuki/CaptionJury/releases/download/models-v1/"
 PART = 1_900_000_000  # GitHub Release 附件单个最大 2 GB，更大的文件在备份里分成编号的几卷
 
 
-def _f(path, repo, size, sha256):
-    return {"path": path, "repo": repo, "size": size, "sha256": sha256}
+def _f(path, repo, size, sha256, rev="main"):
+    """rev：Hugging Face 上的分支或提交号。上游会原地替换文件（同名、内容变了），SHA-256 就对不上，
+    这时固定到当初记下 SHA-256 的那个提交。"""
+    return {"path": path, "repo": repo, "size": size, "sha256": sha256, "rev": rev}
 
 
 # role："main" 必装；"diarize" 只在区分说话人时需要；"backup" 是用户按语言勾选的备用模型，
@@ -26,9 +30,11 @@ MODELS = {
     },
     "qwen06": {
         "label": "Qwen3-ASR 0.6B（轻量）", "role": "light",
-        # 不进 GitHub 备份 models-v1（备份发布之后才加），只有 Hugging Face 和 hf-mirror 两个来源
+        # 不进 GitHub 备份 models-v1（备份发布之后才加），只有 Hugging Face 和 hf-mirror 两个来源。
+        # 上游 2026-12-08 重新量化了 q4_k（同名，669367968 字节），固定到之前的提交
         "files": {"qwen06_model": _f(r"Qwen3-ASR-0.6B\qwen3-asr-0.6b-q4_k.gguf", "cstr/qwen3-asr-0.6b-GGUF", 631026336,
-                                   "f63771c02dfa486d9399d41ab6ab8cd2d8ca24e077cd32130ea1f67f4fd8dade")},
+                                   "f63771c02dfa486d9399d41ab6ab8cd2d8ca24e077cd32130ea1f67f4fd8dade",
+                                   rev="58bd3202f835f46b24b17142cb503b0860c737a5")},
         "desc": "轻量模式用的小模型，内存和显存不够、或者只想快点出个草稿时用。比 1.7B 快，错字多一些。", "vram": 2000,
     },
     "sensevoice": {
@@ -92,7 +98,21 @@ MODELS = {
 }
 
 BACKUPS = tuple(k for k, m in MODELS.items() if m["role"] == "backup")
-DEFAULT_BACKUPS = {"zh": ["mimo"], "ja": ["whisper"]}
+# 本机主模型（设置 asr_main）：qwen 是 Qwen3-ASR 1.7B 加对齐模型，sensevoice 是 SenseVoiceSmall（纯 CPU，不用运行库）。
+# 统一内存小于 MAIN_MIN_GB 的 Mac 推荐 SenseVoice：8 GB 的 MacBook Neo 上 Qwen 0.6B 加对齐在 Metal 上就显存不足，
+# 1.7B 更不用说（2026-12-10 实测，见 decisions）；多模型对照改用云端模型，不再在本机跑第二个大模型。
+MAIN_MIN_GB = 16
+
+
+def recommend_main(mem_gb=None, is_mac=None):
+    mem = platform.memory_gb() if mem_gb is None else mem_gb
+    mac = platform.IS_MAC if is_mac is None else is_mac
+    return "sensevoice" if mac and mem and mem < MAIN_MIN_GB else "qwen"
+
+
+LOW_MEMORY = recommend_main() == "sensevoice"
+# 小内存的 Mac 默认用云端的 Gemini 做对照（中日都行，一个密钥），本机只跑 SenseVoice
+DEFAULT_BACKUPS = {"zh": ["gemini"], "ja": ["gemini"]} if LOW_MEMORY else {"zh": ["mimo"], "ja": ["whisper"]}
 
 
 SOURCES = {
@@ -113,7 +133,7 @@ def _rt(label, short, dir_, desc, gpu, backend, path, size, sha256, min_driver=0
             "backend": backend, "min_driver": min_driver, "file": {"path": path, "size": size, "sha256": sha256}}
 
 
-RUNTIMES = {
+WIN_RUNTIMES = {
     "cuda": _rt("CUDA 13", "CUDA 13", "crispasr-cuda13", "NVIDIA 显卡用，速度最快。需要 580 以上版本的显卡驱动。", True, "cuda",
                 "crispasr-windows-x86_64-cuda13.zip", 569609379, "f26ded177372f584f87f2644340d94ece7346ce7b7b8bc4c068a09333bd6b120", 580),
     "cuda12": _rt("CUDA 12.6", "CUDA 12.6", "crispasr-cuda126", "较老驱动（528 以上）的 NVIDIA 显卡用，速度和 CUDA 13 相近。", True, "cuda",
@@ -125,6 +145,12 @@ RUNTIMES = {
     "cpu_legacy": _rt("CPU Legacy", "CPU Legacy", "crispasr-cpu-legacy", "不支持 AVX2 的老电脑用，最慢。", False, "cpu",
                       "crispasr-windows-x86_64-cpu-legacy.zip", 8836447, "4f5d6ef087a6bd6ba5d88fcecb4485320a88c7b762aee1a4b856350484f39ba7"),
 }
+# Mac（苹果芯片）：官方的 macos-arm64 包，同一个程序带 Metal 和 CPU 后端，只用 Metal（统一内存，不会显存不够换 CPU）
+MAC_RUNTIMES = {
+    "metal": _rt("Metal", "Metal", "crispasr-metal", "苹果芯片的 Mac 用，在 GPU 上跑。", True, "metal",
+                 "crispasr-macos-arm64.tar.gz", 18613233, "5a09eb645748a060a6c2c40e74df95ab61390374e2e11100889ce4cbc1b0fc97"),
+}
+RUNTIMES = MAC_RUNTIMES if platform.IS_MAC else WIN_RUNTIMES
 # 运行库的下载来源：官方 GitHub，以及几个 GitHub 加速镜像（第三方服务，中国大陆下载快）。
 # 镜像只是转发官方文件，下完一样按 SHA-256 校验，内容对不上就删掉重下，不会装上被改过的文件。
 RUNTIME_SOURCES = {
@@ -140,7 +166,9 @@ for _r in RUNTIMES.values():
 
 def default_paths(models_dir):
     """每个模型文件的配置键 -> 默认路径。"""
-    return {key: str(models_dir / f["path"]) for m in MODELS.values() for key, f in m["files"].items()}
+    # 清单里的路径按 Windows 写法（反斜杠），拆开再拼，Mac 上才是子文件夹而不是带反斜杠的文件名
+    return {key: str(Path(models_dir).joinpath(*PureWindowsPath(f["path"]).parts))
+            for m in MODELS.values() for key, f in m["files"].items()}
 
 
 def installed(cfg, name):
@@ -155,11 +183,11 @@ def urls(f, source):
     """从某个来源下载一个文件要用的 URL，按顺序排列（只有 GitHub 分卷时才有多个）。"""
     if "url" in f:  # 运行库：官方地址，或者加速镜像前缀加官方地址
         return [f["url"]] if source == "official" else [GH_PROXIES[source] + f["url"]]
-    name = Path(f["path"]).name
+    name = PureWindowsPath(f["path"]).name
     if source == "hf":
-        return [f"https://huggingface.co/{f['repo']}/resolve/main/{name}"]
+        return [f"https://huggingface.co/{f['repo']}/resolve/{f.get('rev', 'main')}/{name}"]
     if source == "mirror":
-        return [f"https://hf-mirror.com/{f['repo']}/resolve/main/{name}"]
+        return [f"https://hf-mirror.com/{f['repo']}/resolve/{f.get('rev', 'main')}/{name}"]
     if source == "github":
         n = math.ceil(f["size"] / PART)
         return [GITHUB_BACKUP + name] if n == 1 else [f"{GITHUB_BACKUP}{name}.{i:03d}" for i in range(1, n + 1)]
@@ -176,6 +204,12 @@ def light_model(cfg, gpu):
     if sv and (not gpu or not q):
         return "sensevoice"
     return "qwen06" if q else None
+
+
+def sensevoice_main(cfg):
+    """设置里本机主模型选了 SenseVoice，并且已经装好、能用。"""
+    from . import sensevoice
+    return cfg.get("asr_main") == "sensevoice" and installed(cfg, "sensevoice") and sensevoice.available()
 
 
 def size(name):

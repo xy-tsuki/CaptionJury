@@ -26,7 +26,7 @@ CAP = [{"text": "大家好，今天我们开组会。"},
 api._live.state.update(phase="live", items=CAP, cap=CAP,  # 悬浮窗上面是定下来的句子
                        draft={"a": 1, "b": 2, "text": "最近的中国の若者って"})  # 最下面灰色一行是正在说的
 api.live_style({"size": 30, "opacity": 0.4})
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+server = app.Server(("127.0.0.1", 0), app.Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 api._url = f"http://127.0.0.1:{server.server_port}/{app.TOKEN}/"
 main = webview.create_window("检查", api._url + "overlay.html", width=360, height=200)

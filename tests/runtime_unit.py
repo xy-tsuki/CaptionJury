@@ -7,7 +7,15 @@ from pathlib import Path
 os.environ["CAPTIONJURY_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core import runtime  # noqa: E402
+from core import models, platform, runtime  # noqa: E402
+
+# Mac 上只有 Metal 一个运行库
+if platform.IS_MAC:
+    assert list(models.RUNTIMES) == ["metal"] and runtime.order(None, True) == ["metal"]
+    assert runtime.exe({"runtime_metal": "/x"}, "metal") == Path("/x/crispasr")
+# 下面测 Windows 的候选和回退逻辑，在哪个系统上都按 Windows 的运行库表跑
+models.RUNTIMES = models.WIN_RUNTIMES
+platform.IS_MAC = False
 
 # ---------- 候选顺序：驱动版本只用来筛选 ----------
 assert runtime.order({"name": "RTX 3060", "driver": "621.01"}, True) == ["cuda", "cuda12", "vulkan", "cpu", "cpu_legacy"]
@@ -17,6 +25,12 @@ assert runtime.order({"name": "GTX 970", "driver": "472.12"}, True)[0] == "vulka
 assert runtime.order(None, True) == ["vulkan", "cpu", "cpu_legacy"]
 assert runtime.order(None, False) == ["vulkan", "cpu_legacy"]
 assert runtime.recommend({"name": "x", "driver": "坏的"}, True) == "vulkan"
+
+# ---------- Metal 显存不足：进程不退出，只在 stderr 里报（2026-12-10 MacBook Neo 8 GB 实测）----------
+OOM = "error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)"
+assert runtime.FATAL.search(OOM) and runtime.FATAL.search("ggml_metal_graph_compute: backend is in error state from a previous command buffer failure")
+assert runtime.failure(-9, ["ggml_metal_synchronize: error: command buffer 0 failed with status 5", OOM]) == "显存不足"
+assert not runtime.FATAL.search("crispasr: progress =  15% (3/20 slices)")
 
 # ---------- 诊断输出里的设备行 ----------
 DIAG = """=== ggml backends + devices ===

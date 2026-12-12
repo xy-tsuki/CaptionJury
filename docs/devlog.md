@@ -2,6 +2,30 @@
 
 新的在上面。
 
+## 2026-12-11 README 演示动画、最基础的 Mac 版
+
+做了什么
+- docs（12-06～12-07，PR #32、#33）：README 加三段演示动画（文件转写、复制给 Agent、实时转写，各不到 20 秒，`docs/demo/` 里的脚本可以重录），三张静态截图换成用演示数据重拍，README 中英日三份重新编排。
+- fix：翻译完打开导出菜单时重画双语选项，不用重新进校对页。
+- feat（12-10，PR #34）：最基础的 Mac 版（苹果芯片，`python app.py` 开发版，只有文件转写）。系统差异收进 `core/platform.py`（数据目录、钥匙串、ffmpeg、子进程等）；运行库用 CrispASR 官方 macOS arm64 包（Metal）；本机主模型按统一内存推荐（设置 `asr_main`）。
+- fix（同一个 PR，Windows 也受益）：显存不足时 crispasr 不退出、输出乱码，以前会被当成转写成功，现在立刻停掉并报错；Qwen3-ASR 0.6B 上游 12-08 原地换了文件，下载地址固定到旧提交；本机 HTTP 服务启动时跳过 `socket.getfqdn`（Mac 上卡 35 秒）。
+- docs：AGENTS.md 补上 `core/platform.py` 和 Mac 版现状（以前还写着只支持 Windows）。
+
+为什么这样做
+- README 原来只有 0.2.0 的静态截图，看不出转写、校对、翻译、实时转写和复制给 Agent 这几条流程；旧截图里还有别人的直播画面，所以全部换成演示数据。
+- Mac 版先只做文件转写：实时转写的录音和悬浮窗都是 Windows 专用代码，改动最大，先让最核心的流程在 Mac 上跑通。
+- 系统差异集中在一个模块，其他代码不再各自判断系统，以后加 Linux 或改 Mac 只动一处（12-07 收尾时的建议）。
+
+试过但放弃的
+- 演示动画先做成一整段长的，后来拆成三段；时长先压到每段 10 秒，用户觉得太赶，放宽到 20 秒以内。
+- Mac 原计划也用 Qwen：8 GB 的 MacBook Neo 上 Qwen 0.6B 加对齐在 Metal 上第 2 段就显存不足，CPU 版一直在交换内存，没跑完；改成 16 GB 以下用 SenseVoice（10 分钟视频 15.7 秒，字错率 19.6%）。
+- 原想 SenseVoice 当主模型时不装运行库，但人声检测也走 crispasr，所以照样装（18 MB）。
+
+没做完 / 已知问题
+- Mac 版：实时转写和悬浮窗、安装包（dmg）、macOS 的 CI 都还没做（issue #19）；云端 Gemini 对照和 16 GB 以上 Mac 上的 Qwen 1.7B 没测过。
+- 远端分支 `fix/agent-translate-align` 有两个提交还没合并（复制给 Agent 翻译分批、编号核对，818 句从粘贴 18 次降到 4 次），也没开 PR。
+- 远端分支 `feat/mac-live` 有两个提交还没合并、也没开 PR：Mac 上的实时转写（麦克风和系统声音录音、SenseVoice 本机识别、悬浮窗），以及导入 Windows 导出的设置和密钥迁移文件 `.cjx`（issue #30）。用户已经从 Windows 导出了一份 `captionjury.cjx`，要等这个分支合并后才能在 Mac 上导入。
+
 ## 2026-12-07 Windows 0.3 版本收尾，准备 Mac 版
 
 做了什么

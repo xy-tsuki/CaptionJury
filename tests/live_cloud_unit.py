@@ -43,8 +43,11 @@ def read_client_frame(sock):
 a, b = socket.socketpair()
 c = ws.Conn(a)
 big = "长" * 70000  # 超过 65535 字节，走 8 字节长度
-c.send(big)
+# 在后台线程里发：Mac 上 socketpair 的缓冲区只有几 KB，同一线程先发完再读会卡死
+sender = threading.Thread(target=c.send, args=(big,))
+sender.start()
 op, data = read_client_frame(b)
+sender.join()
 assert op == 1 and data.decode() == big
 # 服务端：ping、分成两片的文本、关闭
 b.sendall(server_frame(0x9, b"hi") + server_frame(0x1, "分".encode(), fin=False) + server_frame(0x0, "片".encode())
