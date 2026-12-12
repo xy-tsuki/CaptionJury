@@ -3,7 +3,7 @@
 原名「听写 / Tingxie」，2026-11-13 改名。数据目录从 `%LOCALAPPDATA%\Tingxie` 搬到 `%LOCALAPPDATA%\CaptionJury`，程序启动时自动迁移（`store.migrate`，设置里写死的旧路径一起改），代码里只有这一处还认旧名；对外文档（README、界面、安装包）不再提旧名。安装包的 `AppId`（一串 GUID）没变，按升级处理。本地开发目录 `E:\Documents\Tingxie` 暂未改名。
 
 ## 项目是什么
-Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字幕（SRT / ASS / VTT / TXT）。在本机 GPU 上跑语音识别，再由大语言模型对照几份识别结果校对（默认 DeepSeek，也可以换别家接口，或者复制给用户订阅的 Agent）。以 GPL-3.0 开源，GitHub Release 发 Windows 安装包（最新 v0.3.1，2026-12-06）；Mac 版在准备，要改的地方见 `docs/mac-port.md`。
+桌面工具（Windows；苹果芯片 Mac 有开发版，只能文件转写）：把中日混说的视频或音频转成带时间轴的字幕（SRT / ASS / VTT / TXT）。在本机 GPU 上跑语音识别，再由大语言模型对照几份识别结果校对（默认 DeepSeek，也可以换别家接口，或者复制给用户订阅的 Agent）。以 GPL-3.0 开源，GitHub Release 发 Windows 安装包（最新 v0.3.1，2026-12-06）；Mac 版（PR #34，2026-12-10）目前是 `python app.py` 跑的开发版，能做文件转写，实时转写和悬浮窗先关着，还没有安装包；剩下要做的见 `docs/mac-port.md` 和 issue #19。
 目标用户和分阶段计划见 `docs/roadmap.md`：视频创作者优先，其次是字幕组、会议和课程记录。
 
 ## 技术栈
@@ -20,6 +20,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 
 ## 目录结构
 - `app.py`：程序入口。启动本机 HTTP 服务和 WebView2 窗口，`Api` 类是前端可调用的全部接口。
+- `core/platform.py`：Windows 和 macOS 的差异都收在这里：数据目录（`data_home`）、子进程参数（`SUBPROCESS_KW`）、CrispASR 可执行文件名（`EXE`）、密钥（Windows DPAPI / Mac 钥匙串，`save_secret` / `load_secret`）、ffmpeg 位置、打开文件夹和链接、暂停子进程（`suspend`）、统一内存大小（`memory_gb`）。其他模块不再自己判断 `sys.platform`，新加系统相关的代码放这里。
 - `core/version.py`：版本号。发版时改这里，tag 必须是 `v` 加这个版本号。
 - `packaging/`：打包和安装包。`build.ps1` 是唯一的构建入口（本机和 CI 共用）；`captionjury.spec` 是 PyInstaller 配置；`installer.iss` 是 Inno Setup 安装包脚本；`collect_licenses.py` 收集第三方许可证；`make_icon.py` 生成 `icon.ico`；`release-notes.md` 是 Release 说明模板。
 - `core/pipeline.py`：任务队列和整条流水线（抽音频 → 检测人声 → 切块 → MOSS → Qwen → 断句 → 备用模型 → AI 大纲 → Qwen 复核 → AI 校对 → 写字幕），也负责调用 crispasr.exe。
@@ -133,7 +134,7 @@ Windows 桌面工具：把中日混说的视频或音频转成带时间轴的字
 - CrispASR 运行库只有官方 GitHub 一个来源，中国大陆网络可能下得很慢；以后可以考虑放进本项目的备份（要确认 NVIDIA CUDA 运行库的再分发条款）。
 - 安装包没有代码签名，Windows SmartScreen 会提示"未知发布者"。
 - 备用模型的文字按句切分靠文字对齐，没有标点的模型（Whisper）在句子边界偶尔会错位。
-- 只支持 Windows（DPAPI、WebView2、crispasr.exe、WASAPI 录音、Win32 摆放悬浮窗）。Mac 版要改的地方逐项列在 `docs/mac-port.md`。
+- Mac 版只有文件转写：实时转写（WASAPI 录音）和悬浮窗（Win32 摆放）还只在 Windows 上能用；没有 Mac 安装包，CI 也只在 Windows 上跑。本机主模型按统一内存推荐（`asr_main`，`models.recommend_main`）：8 GB 的 MacBook Neo 上 Qwen 0.6B 加对齐在 Metal 上显存不足，所以 16 GB 以下用 SenseVoiceSmall、对照交给云端（见 decisions）。剩下的逐项列在 `docs/mac-port.md`。
 - 重叠说话、小声说话识别不出来，是目前字错率的主要来源。
 - 只有一段视频有参考稿，评测样本太少，相差一两个百分点不能说明问题。
 - `core/pipeline.py` 已有 500 多行，以后继续加功能要考虑拆分。
