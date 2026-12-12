@@ -349,6 +349,8 @@ def ass(c):
 
 
 WRITERS = {"SRT": (srt, ".srt"), "VTT": (vtt, ".vtt"), "ASS": (ass, ".ass"), "TXT": (txt, ".txt")}
+# 不是字幕、只按原文导出的格式：WORDS 逐字时间码（word_times，JSON）
+EXTRA_WRITERS = {"WORDS": (None, ".words.json")}
 
 
 # ---------- 双语字幕 ----------
@@ -435,6 +437,8 @@ def has_translation(job):
 
 def render(job, fmt, content="orig"):
     """一种格式的全文。content：orig 只要原文、both 双语、tr 只要译文。"""
+    if fmt == "WORDS":
+        return word_times(job)
     names = job.get("speakers") if job.get("speaker_tags") else None
     nop, n = job.get("no_punct", False), line_max(job)
     if content == "orig" or not has_translation(job):
@@ -448,6 +452,77 @@ def render(job, fmt, content="orig"):
     if fmt == "TXT":
         return bi_txt(us, top)
     return WRITERS[fmt][0](bi_cues(us, top))
+
+
+def _token_kind(c):
+    """逐字时间里怎么分：英文字母和数字连着的算一个词，标点和空白不单独列，其他（汉字、假名）一个字一个。"""
+    if c.isspace() or not c.isalnum() and c not in "々〆ヶー":
+        return "punct"
+    return "latin" if c.isascii() else "char"
+
+
+def word_times(job):
+    """逐字时间码（导出格式 WORDS）：每条字幕的每个字（英文单词、数字算一个）的起止时间，JSON。
+
+    时间来自对齐模型（ct，和 qwen 逐字对应，改过的文字按 char_times 对回去）；对不上的字在前后两个有时间的字之间
+    按字数均分，标 "est": true。结束时间是下一个字的开始，最后一个字到这条字幕的出点。
+    """
+    import json
+    out = []
+    for s in job["segments"]:
+        text, a, b = s.get("text") or "", float(s["a"]), float(s["b"])
+        times = char_times(text, s.get("qwen") or "", s.get("ct") or [])
+        # 词（起点下标、文字）
+        toks, i = [], 0
+        while i < len(text):
+            k = _token_kind(text[i])
+            if k == "punct":
+                if toks:  # 标点跟在前一个字后面，不单独计时
+                    toks[-1][1] += text[i]
+                i += 1
+                continue
+            j = i + 1
+            if k == "latin":
+                while j < len(text) and _token_kind(text[j]) == "latin":
+                    j += 1
+            toks.append([i, text[i:j]])
+            i = j
+        starts = [times[p] for p, _ in toks]
+        starts = [t if t is not None and a - 0.05 <= t <= b + 0.05 else None for t in starts]
+        est = [t is None for t in starts]
+        # 对不上的按字数在前后有时间的字之间均分
+        n = len(starts)
+        k = 0
+        while k < n:
+            if starts[k] is not None:
+                k += 1
+                continue
+            j = k
+            while j < n and starts[j] is None:
+                j += 1
+            # 前面有带时间的字时从它之后排起（skip=1），没有时第一个字就在入点
+            lo, skip = (starts[k - 1], 1) if k else (a, 0)
+            hi = starts[j] if j < n else b
+            step = max(0.0, hi - lo) / (j - k + skip)
+            for m in range(k, j):
+                starts[m] = lo + step * (m - k + skip)
+            k = j
+        for m in range(1, n):  # 时间不往回走
+            starts[m] = max(starts[m], starts[m - 1])
+        ws = []
+        for m, (_, t) in enumerate(toks):
+            end = starts[m + 1] if m + 1 < n else b
+            w = {"text": t, "start": round(starts[m], 2), "end": round(max(end, starts[m]), 2)}
+            if est[m]:
+                w["est"] = True
+            ws.append(w)
+        row = {"id": s["id"], "start": round(a, 2), "end": round(b, 2), "text": text, "words": ws}
+        if s.get("speaker") is not None:
+            row["speaker"] = s["speaker"]
+        out.append(row)
+    return json.dumps({"source": job.get("name") or Path(job["source"]).name, "duration": job.get("duration"),
+                       "note": "start / end 是秒；est 表示这个字没有对齐时间，是按字数估的", "segments": out},
+                      ensure_ascii=False, indent=1)
 
 
 # 源文件所在的文件夹写不进去时（比如在 Program Files 里、文件夹被删了），改存到这里
@@ -493,17 +568,18 @@ def export(job, formats, content=None, out_dir=None):
     known = job.setdefault("exports", {})
     written = []
     for fmt in formats:
-        ext = WRITERS[fmt][1]
-        slot = fmt if content == "orig" else f"{fmt}:{content}"
+        ext = (WRITERS.get(fmt) or EXTRA_WRITERS[fmt])[1]
+        c = "orig" if fmt in EXTRA_WRITERS else content
+        slot = fmt if c == "orig" else f"{fmt}:{c}"
         if out_dir:  # 每个文件夹各记各的：同一个任务导出到别处时不覆盖源文件旁边那份，反过来也一样
             slot += "@" + str(out_dir)
-        path = Path(known[slot]) if slot in known else _free_path(_target(src, ext, content, job))
-        text, enc = render(job, fmt, content), "utf-8-sig" if fmt in ("SRT", "ASS") else "utf-8"  # SRT 和 ASS 带 BOM，不少 Windows 播放器没有它会读错
+        path = Path(known[slot]) if slot in known else _free_path(_target(src, ext, c, job))
+        text, enc = render(job, fmt, c), "utf-8-sig" if fmt in ("SRT", "ASS") else "utf-8"  # SRT 和 ASS 带 BOM，不少 Windows 播放器没有它会读错
         try:
             path.write_text(text, encoding=enc)
         except OSError:
             FALLBACK.mkdir(parents=True, exist_ok=True)
-            path = _free_path(FALLBACK / _target(Path(src.name), ext, content, job).name)
+            path = _free_path(FALLBACK / _target(Path(src.name), ext, c, job).name)
             path.write_text(text, encoding=enc)
         known[slot] = str(path)
         written.append(str(path))

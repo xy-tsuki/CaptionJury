@@ -26,7 +26,7 @@ NAMES = {
     "extract": "提取音频", "vad": "语音检测", "qwen": "Qwen3-ASR", "qwen2": "Qwen3-ASR 复核", "mimo": "MiMo-V2.5-ASR",
     "whisper": "Whisper large-v3", "deepseek": "AI 校对", "moss": "MOSS 说话人",
     "scribe": "Scribe v3（云端）", "bailian": "百炼 qwen3-asr-flash（云端）", "gemini": "Gemini 3.8 Flash（云端）",
-    "grok": "Grok Transcribe 2.0（云端）",
+    "grok": "Grok Transcribe 2.0（云端）", "sensevoice": "SenseVoiceSmall",
 }
 CLOUD_PAR = 4  # 云端转写同时发几段
 
@@ -318,6 +318,8 @@ class Queue:
             from . import engines
             cfg["proof_engine"] = opts["proof"]
             engines.apply_proof(cfg)
+        if opts.get("backups") is not None:  # 命令行指定的对照模型：这次中日都用这几个，不看设置里按语言的勾选
+            cfg["backups"] = {lang_: [k for k in opts["backups"] if lang_ in models.MODELS[k]["langs"]] for lang_ in ("zh", "ja")}
         if light:
             opt = compare = diarize = False
         # 设置里主模型选了 SenseVoice（统一内存小的 Mac）：哪种模式都用它，对照和 AI 校对照做，只是没有 Qwen 复核
@@ -352,6 +354,8 @@ class Queue:
         serves = {}
         for seg_lang in [x for x in ("zh", "ja") if lang in (x, "mix")]:
             for name in models.backups_for(cfg, seg_lang):
+                if name == "sensevoice" and sv_main:
+                    continue  # 它已经是主模型了
                 serves.setdefault(name, []).append(seg_lang)
         # 顺序：备用模型（多模型对照）→ AI 大纲 → Qwen 复核（带大纲里的术语）→ AI 校对（AI 精度优化）
         if compare:
@@ -435,7 +439,10 @@ class Queue:
                     continue
                 if models.MODELS[name].get("cloud"):
                     continue
-                res, _ = self._asr(cfg, name, d, gslices, langs[0] if len(langs) == 1 else "auto")
+                if name == "sensevoice":  # 在本进程里跑，不走 crispasr
+                    res, _ = self._sensevoice(cfg, d, gslices, list(range(len(gslices))), None, lane="sensevoice")
+                else:
+                    res, _ = self._asr(cfg, name, d, gslices, langs[0] if len(langs) == 1 else "auto")
                 for i, g in enumerate(gs):
                     found = sentences.attach_backup(g, "".join(s["qwen"] for s in g), res.get(i, "").strip(), langs, name)
                     self._keep_extras(segs, found, name)
@@ -750,10 +757,12 @@ class Queue:
         self.tracker.finish(key)
         return texts, words
 
-    def _sensevoice(self, cfg, d, slices, idx, lang):
-        """轻量模式没有显卡时：SenseVoiceSmall 在本进程里逐块识别，返回值和 _asr 一样（文字、逐词时间，按块编号）。"""
+    def _sensevoice(self, cfg, d, slices, idx, lang, lane="qwen"):
+        """SenseVoiceSmall 在本进程里逐块识别，返回值和 _asr 一样（文字、逐词时间，按块编号）。
+
+        lane 是进度条上的哪一栏：轻量模式没有显卡时它当主模型（qwen），多模型对照时当备用模型（sensevoice）。"""
         t = self.tracker
-        t.set("qwen", 1, "加载中")
+        t.set(lane, 1, "加载中")
         rec = sensevoice.Recognizer(cfg["sensevoice_model"], cfg["sensevoice_tokens"], runtime.threads(),
                                     self.job["lang"])
         data = sensevoice.read_wav(d / "audio.wav")
@@ -767,11 +776,11 @@ class Queue:
             if text:
                 texts[i], words[i] = text, w
             done += lengths[n]
-            t.set("qwen", 1 + 98 * done / total)
+            t.set(lane, 1 + 98 * done / total)
         cur = self.state["current"]
         cur["stream_name"] = "SenseVoiceSmall"
         cur["stream"] = [{"t": slices[i][0], "text": texts[i]} for i in sorted(texts)[-6:]]
-        t.finish("qwen")
+        t.finish(lane)
         return texts, words
 
     def _cloud(self, cfg, name, d, slices, job):

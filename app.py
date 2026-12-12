@@ -1069,6 +1069,7 @@ class Api:
             "size": sum(f["size"] for k, f in m["files"].items() if not Path(cfg[k]).is_file()),
             "use": [lang for lang in m.get("langs", ()) if name in picked.get(lang, [])],
             "cloud": bool(m.get("cloud")),
+            "backup": name in models.BACKUPS,  # 能按语言勾选当备用模型（SenseVoice 是轻量模型，也能当备用）
             "short": m.get("short", m["label"]),
             "provider": cloud_asr.SERVICES[m["cloud"]][0] if m.get("cloud") else "",  # 云端转写是哪家服务商，教程按它打开
         } for name, m in models.MODELS.items()]

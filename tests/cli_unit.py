@@ -146,4 +146,31 @@ code, r = run("relisten", jid, "--ids", "1,3")
 assert code == 1 and "相邻" in r["error"]
 code, r = run("relisten", jid, "--ids", "1", "--model", "nope")
 assert code == 1 and "没有" in r["error"]
+
+# ---------- 逐字时间码（WORDS）和 --backups ----------
+from core import models, subtitles  # noqa: E402
+wj = {"name": "a.mp4", "source": str(src), "duration": 5, "segments": [
+    {"id": 1, "a": 1.0, "b": 3.0, "text": "我用GPT写，好吗？", "qwen": "我用GPT写好吗", "ct": [1.0, 1.2, 1.4, 1.5, 1.6, 2.0, None, 2.6]},
+    {"id": 2, "a": 3.0, "b": 4.0, "text": "测试", "qwen": "", "ct": []}]}
+d = json.loads(subtitles.word_times(wj))
+ws = d["segments"][0]["words"]
+assert [w["text"] for w in ws] == ["我", "用", "GPT", "写，", "好", "吗？"], ws  # 英文连成一个词，标点跟在前一个字后面
+assert ws[2]["start"] == 1.4 and ws[2]["end"] == 2.0 and ws[0]["end"] == 1.2
+assert ws[4].get("est") and 2.0 < ws[4]["start"] < 2.6 and ws[-1]["end"] == 3.0  # 对不上的字在前后之间均分
+ws = d["segments"][1]["words"]
+assert ws[0]["start"] == 3.0 and ws[1]["start"] == 3.5 and all(w["est"] for w in ws)  # 没有时间时按字数铺满整条
+out_dir = tmp / "words"
+paths = subtitles.export(dict(wj, segments=wj["segments"]), ["SRT", "WORDS"], out_dir=out_dir)
+assert [Path(x).name for x in paths] == ["a.srt", "a.words.json"], paths
+cfg = store.load_config()
+try:
+    cli._backups(cfg, "grok,nope")
+    raise AssertionError
+except cli.Fail as e:
+    assert "nope" in str(e)
+assert cli._backups(cfg, "") == []
+from core import pipeline, progress  # noqa: E402
+for k in models.BACKUPS:  # 每个备用模型都要有进度估算的默认值和显示名（漏了 SenseVoice 时任务一开始就 KeyError）
+    assert k in progress.STARTUP and k in progress.RATES and k in pipeline.NAMES, k
+assert "sensevoice" in models.BACKUPS and "sensevoice" in models.MODELS and models.MODELS["sensevoice"]["role"] == "light"
 print("cli_unit: 全部通过")

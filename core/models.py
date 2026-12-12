@@ -38,7 +38,9 @@ MODELS = {
         "desc": "轻量模式用的小模型，内存和显存不够、或者只想快点出个草稿时用。比 1.7B 快，错字多一些。", "vram": 2000,
     },
     "sensevoice": {
-        "label": "SenseVoiceSmall（无显卡轻量）", "role": "light", "cpu": True,
+        "label": "SenseVoiceSmall（无显卡轻量）", "short": "SenseVoice", "role": "light", "cpu": True,
+        # 也能当备用模型（as_backup）：纯 CPU、不占显卡，错误和 Qwen 不同，适合投票；它自己当主模型时不再当备用
+        "as_backup": True, "langs": ("zh", "ja"),
         # sherpa-onnx 转换的 int8 版，在本进程里跑（core/sensevoice.py），不走 CrispASR；不进 GitHub 备份
         "files": {"sensevoice_model": _f(r"SenseVoiceSmall\model.int8.onnx", "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
                                        239233841, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
@@ -97,7 +99,7 @@ MODELS = {
     },
 }
 
-BACKUPS = tuple(k for k, m in MODELS.items() if m["role"] == "backup")
+BACKUPS = tuple(k for k, m in MODELS.items() if m["role"] == "backup" or m.get("as_backup"))
 # 本机主模型（设置 asr_main）：qwen 是 Qwen3-ASR 1.7B 加对齐模型，sensevoice 是 SenseVoiceSmall（纯 CPU，不用运行库）。
 # 统一内存小于 MAIN_MIN_GB 的 Mac 推荐 SenseVoice：8 GB 的 MacBook Neo 上 Qwen 0.6B 加对齐在 Metal 上就显存不足，
 # 1.7B 更不用说（2026-12-10 实测，见 decisions）；多模型对照改用云端模型，不再在本机跑第二个大模型。

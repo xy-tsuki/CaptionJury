@@ -27,7 +27,7 @@ EXIT = {
 }
 MODES = ("accurate", "fast", "light", "custom")
 LAYOUTS = tuple(subtitles.LINE_MAX) + ("custom",)
-FORMATS = tuple(subtitles.WRITERS)
+FORMATS = tuple(subtitles.WRITERS) + tuple(subtitles.EXTRA_WRITERS)  # WORDS 是逐字时间码（JSON）
 CANCEL = "cancel"  # 任务目录里有这个文件时，后台进程停掉这个任务
 PROGRESS = "progress.json"  # 后台进程每秒写一次的进度
 LOG = "cli.log"
@@ -176,6 +176,21 @@ def _proof_check(cfg, proof, opt):
     return proof
 
 
+def _backups(cfg, text):
+    """--backups：逗号分开的对照模型编号（`models` 列出的 backups），空字符串表示这次不跑对照。"""
+    names = [x.strip().lower() for x in text.split(",") if x.strip()]
+    bad = [x for x in names if x not in models.BACKUPS]
+    if bad:
+        raise Fail(f"没有这个对照模型：{'、'.join(bad)}，可以用 {'、'.join(models.BACKUPS)}")
+    missing = [x for x in names if not models.installed(cfg, x)]
+    if missing:
+        what = "、".join(models.MODELS[x]["short"] if "short" in models.MODELS[x] else x for x in missing)
+        raise Fail(f"{what} 还不能用：本机模型先在桌面端设置里下载，云端模型先在设置里填密钥")
+    if "sensevoice" in names and models.sensevoice_main(cfg):
+        raise Fail("SenseVoice 已经是主识别模型，不能再当对照模型")
+    return names
+
+
 def cmd_submit(a):
     cfg = store.load_config()
     files = []
@@ -205,6 +220,9 @@ def cmd_submit(a):
         opts["proof"] = proof
     if a.batch is not None:
         opts["proof_batch"] = max(0, a.batch)
+    if a.backups is not None:
+        opts["backups"] = _backups(cfg, a.backups)
+        compare = bool(opts["backups"]) and not light
     terms = _terms(a)
     jobs = []
     for p in files:
@@ -567,7 +585,10 @@ def cmd_models(a):
     cfg = store.load_config()
     return out({"ok": True, "version": VERSION, "data_dir": str(store.HOME),
                 "relisten_models": relisten.choices(cfg),
-                "backups": {lang: list(models.backups_for(cfg, lang)) for lang in ("zh", "ja")},
+                "backups": {lang: list(models.backups_for(cfg, lang)) for lang in ("zh", "ja")},  # 设置里按语言勾选的
+                # submit --backups 能用的对照模型
+                "backup_models": [{"key": k, "label": models.MODELS[k]["label"], "cloud": bool(models.MODELS[k].get("cloud")),
+                                   "ready": models.installed(cfg, k)} for k in models.BACKUPS],
                 "light_ok": bool(models.light_model(cfg, True)),
                 "gpu_busy": store.GPU.other()})
 
@@ -593,6 +614,8 @@ def parser():
     s.add_argument("--opt", action="store_true", help="custom 模式：AI 精度优化（大纲、Qwen 复核、AI 校对）")
     s.add_argument("--compare", action="store_true", help="custom 模式：多模型对照（跑设置里勾选的备用模型）")
     s.add_argument("--diarize", action="store_true", help="区分说话人（要装 MOSS）")
+    s.add_argument("--backups", help="这次用哪些对照模型，逗号分开（`models` 列出的 backups，例如 grok,sensevoice）；"
+                                     "给了就会跑多模型对照，不看设置里按语言的勾选；给空字符串表示不跑")
     s.add_argument("--layout", choices=LAYOUTS, help="字幕布局：wide 横屏、tall 竖屏、full 不限、custom 配合 --line-zh/--line-ja；不给时用设置")
     s.add_argument("--line-zh", type=int, help="custom 布局：中文每条最多几个字")
     s.add_argument("--line-ja", type=int, help="custom 布局：日语每条最多几个字")

@@ -44,8 +44,9 @@ cli status 3a03a5d46ad6
 | `--lang` | `mix` 中日混说（默认）、`zh`、`ja` |
 | `--mode` | `accurate` 精准（默认：多模型对照 + AI 精度优化）、`fast` 快速、`light` 轻量、`custom`（配合 `--opt`、`--compare`） |
 | `--diarize` | 区分说话人（要装 MOSS） |
+| `--backups` | 这次用哪些对照模型，逗号分开，例如 `grok,sensevoice`（`cli models` 的 `backup_models`：本机的 `sensevoice`、`mimo`、`whisper`，云端的 `scribe`、`bailian`、`gemini`、`grok`）。给了就跑多模型对照，不看设置里按语言的勾选；`""` 表示这次不跑 |
 | `--layout` | 字幕布局：`wide` 横屏、`tall` 竖屏、`full` 不限，`custom` 配合 `--line-zh`、`--line-ja`；不给时用设置里的 |
-| `--formats` | `SRT`、`ASS`、`VTT`、`TXT`，逗号分开 |
+| `--formats` | `SRT`、`ASS`、`VTT`、`TXT`、`WORDS`，逗号分开。`WORDS` 是逐字时间码（`视频名.words.json`，见下） |
 | `--out` | 字幕写到这个文件夹；不给时写在源文件旁边 |
 | `--terms` | 词库：直接写词，或 `@词库.txt`；可以给多次 |
 | `--proof` | 校对方式：`agent`（交给你的 Agent，见下），或 `cli engines` 列出的接口编号；不给时用设置里的 |
@@ -69,6 +70,12 @@ cli export 3a03a5d46ad6 --formats SRT --layout wide --out D:\字幕 --content bo
 ```
 
 `segments` 每条带时间（秒）、文字、状态、存疑原因、说话人，`candidates` 是各模型的写法（`qwen` 主模型、`qwen2` 复核、`moss`、备用模型和云端转写），`tr_stale` 表示原文改过、译文需要重翻。
+
+逐字时间码（`--formats WORDS`，`export` 也能单独导出）：每条字幕一项，`words` 里是每个字（英文单词、数字算一个，标点跟在前一个字后面）的 `start` / `end`（秒）。时间来自对齐模型；AI 改过、对不上的字在前后两个有时间的字之间按字数均分，标 `"est": true`。
+
+```json
+{"id": 12, "start": 63.4, "end": 66.1, "text": "今天聊聊京都。", "words": [{"text": "今", "start": 63.4, "end": 63.62}, …]}
+```
 
 `export` 可以换格式、布局、文件夹；`--content both` 双语、`tr` 只要译文（要先在桌面端校对页翻译）。同一个任务导出到同一个文件夹会覆盖它自己上次写的文件，不覆盖别人的。
 
