@@ -5,4 +5,5 @@ keyring; sys_platform == "darwin"
 jieba==0.42.1
 tinysegmenter==0.4
 PyAudioWPatch; sys_platform == "win32"
+audioop-lts==0.2.2; python_version >= "3.13"
 sherpa-onnx==2.0.3

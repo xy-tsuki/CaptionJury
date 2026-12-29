@@ -4,10 +4,11 @@
 录音（Capture）用 PyAudioWPatch（带 WASAPI loopback 的 PyAudio 分支），只在开始实时转写时才导入。
 """
 import array
-import audioop  # Python 3.11 还有（3.13 才去掉），重采样和混音用它比纯 Python 快得多
 import math
 import threading
 import time
+
+from . import pcm16
 
 RATE = 16000
 FRAME = 480  # 30 毫秒一帧，按帧判断有没有人声
@@ -207,13 +208,10 @@ class Capture:
         self.thread.start()
 
     def _callback(self, k, ch, rate, cont):
-        state = [None]
+        convert = pcm16.converter(ch, rate, RATE)
 
         def cb(data, frames, info, status):
-            if ch == 2:
-                data = audioop.tomono(data, 2, 0.5, 0.5)
-            if rate != RATE:
-                data, state[0] = audioop.ratecv(data, 2, 1, rate, RATE, state[0])
+            data = convert(data)
             with self.lock:
                 self.bufs[k] += data
             return (None, cont)
@@ -237,9 +235,7 @@ class Capture:
                     take = bytes(b[:nbytes])
                     del b[:nbytes]
                     parts.append(take + b"\0" * (nbytes - len(take)))
-            out = parts[0]
-            for p in parts[1:]:
-                out = audioop.add(out, p, 2)
+            out = pcm16.mix(parts)
             sent += due
             try:
                 self.on_pcm(out)

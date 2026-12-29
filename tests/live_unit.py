@@ -13,7 +13,7 @@ os.environ["CAPTIONJURY_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.stdout.reconfigure(encoding="utf-8")
 
-from core import live, live_audio  # noqa: E402
+from core import live, live_audio, pcm16  # noqa: E402
 from core.live_audio import RATE, Segmenter  # noqa: E402
 
 PACK = live.PACK_CHARS
@@ -92,8 +92,31 @@ assert a == b
 s, ev = run(noise(4, 400) + voice(1.5, 6000) + noise(2, 400))
 assert len(segs(ev)) == 1, segs(ev)
 
-# 混音用到的 audioop 在 3.11 上可用
-assert live_audio.audioop.add(b"\x10\x00", b"\x10\x00", 2) == b"\x20\x00"
+# 以下期望值来自 Python 3.11 的标准库。只给回调喂合成样本，不打开录音设备。
+def pcm16_bytes(*samples):
+    return array.array("h", samples).tobytes()
+
+
+# 左右声道等权，负数遇到半个采样值向下取整。
+cap = live_audio.Capture([0, 1, 2], None)
+stereo = cap._callback(0, 2, RATE, 0)
+stereo(pcm16_bytes(-32768, 32767, -2, -1, 0, 1, 1, 2, 32767, 32767), 5, None, 0)
+assert cap.bufs[0] == pcm16_bytes(-1, -2, 0, 1, 32767)
+
+# 两个音源交替送入不等长的块，升、降采样都要保留各自的插值相位和上一采样值。
+down = cap._callback(1, 1, 44100, 0)
+up = cap._callback(2, 1, 8000, 0)
+down(pcm16_bytes(-32768, -32768, -32768), 3, None, 0)
+up(pcm16_bytes(-100), 1, None, 0)
+down(pcm16_bytes(32767, 32767, 32767, -33, -33, -33, -33, 20000, 20000, 20000), 10, None, 0)
+up(pcm16_bytes(3, -200), 2, None, 0)
+assert cap.bufs[1] == pcm16_bytes(-32768, 16792, 15957, -33, 20000)
+assert cap.bufs[2] == pcm16_bytes(-100, -49, 3, -99, -200)
+
+# 每叠加一个音源就限幅，不能等最后一次加完才截断。
+assert pcm16.mix([pcm16_bytes(16), pcm16_bytes(16)]) == pcm16_bytes(32)
+assert pcm16.mix([pcm16_bytes(32766, -32767, -10), pcm16_bytes(20, -20, 30),
+                  pcm16_bytes(-10, 10, 40)]) == pcm16_bytes(32757, -32758, 60)
 
 # WAV 打包
 w = live.wav_bytes(voice(0.5))

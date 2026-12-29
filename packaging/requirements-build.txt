@@ -8,3 +8,4 @@ jieba==0.42.1
 tinysegmenter==0.4
 sherpa-onnx==2.0.3
 PyAudioWPatch==0.2.12.9
+audioop-lts==0.2.2; python_version >= "3.13"
